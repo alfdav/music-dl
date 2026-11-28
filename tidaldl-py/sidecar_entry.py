@@ -64,7 +64,6 @@ def _pid_exists(pid: int) -> bool:
 
         synchronize = 0x00100000
         process_query_limited_information = 0x1000
-        wait_timeout = 258
         handle = kernel32.OpenProcess(
             synchronize | process_query_limited_information, False, pid
         )
@@ -74,8 +73,9 @@ def _pid_exists(pid: int) -> bool:
         try:
             # A terminated process keeps its PID and object alive while any
             # handle is open, so OpenProcess alone reports a dead parent as
-            # running. The wait signals once the process has exited.
-            return kernel32.WaitForSingleObject(handle, 0) == wait_timeout
+            # running. Only a signaled wait means it has exited; a failed wait
+            # must not be read as dead, or a live parent's sidecar would exit.
+            return kernel32.WaitForSingleObject(handle, 0) != 0
         finally:
             kernel32.CloseHandle(handle)
     try:
