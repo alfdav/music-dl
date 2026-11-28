@@ -6,7 +6,7 @@ authors = ["alfdav"]
 license = "Apache-2.0"
 repository = "https://github.com/alfdav/music-dl"
 edition = "2021"
-rust-version = "1.77.2"
+rust-version = "1.90"
 
 [lib]
 name = "app_lib"
@@ -27,4 +27,4 @@ tauri-plugin-deep-link = "2.4.10"
 [target.'cfg(any(target_os = "macos", windows, target_os = "linux"))'.dependencies]
 tauri-plugin-process = "2.3.1"
 tauri-plugin-single-instance = { version = "2.4.4", features = ["deep-link"] }
-tauri-plugin-updater = "2.12.0"
+tauri-plugin-updater = "2.14.1"
