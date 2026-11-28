@@ -23,6 +23,7 @@ tauri = { version = "2.11.5", features = [] }
 tauri-plugin-log = "2.9.1"
 tauri-plugin-shell = "2.3.6"
 tauri-plugin-deep-link = "2.4.10"
+tauri-plugin-window-state = "2.5.0"
 
 [target.'cfg(any(target_os = "macos", windows, target_os = "linux"))'.dependencies]
 tauri-plugin-process = "2.3.1"
