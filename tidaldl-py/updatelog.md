@@ -30,6 +30,7 @@ uv tool install --from git+https://github.com/alfdav/music-dl.git#subdirectory=t
 - Account-quality refresh now re-reads the saved token under the file lock. A login, refresh, or reset in another process during the subscription lookup is kept instead of being overwritten by the stale in-memory copy.
 - The GUI no longer creates its UI secret when it listens on all interfaces ([#197](https://github.com/alfdav/music-dl/pull/197)).
 - The desktop window remembers its size, position, and maximized state between launches and updates.
+- The desktop app stops its background server when it quits, including a server it adopted from an earlier version, and the server exits by itself if the app disappears without a clean shutdown. No more orphaned `music-dl-server` processes after a quit, update, or force-close.
 - Update checks and download progress stay in the Settings About / Updates card, and a Settings badge marks an available update instead of a full-width banner.
 - Library album cards are rebuilt once after catalog enrichment instead of after every lookup, and still rebuild if enrichment fails partway. Fixes [#219](https://github.com/alfdav/music-dl/issues/219) ([#220](https://github.com/alfdav/music-dl/pull/220)).
 - Security: the desktop app's rustls dependency is updated to 0.23.46 for a published advisory ([#224](https://github.com/alfdav/music-dl/pull/224)).
