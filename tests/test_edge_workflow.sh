@@ -23,7 +23,7 @@ assert_contains() {
 workflow_contents="$(<"$WORKFLOW")"
 
 assert_contains "$workflow_contents" "branches: [master]" "edge workflow runs on master pushes"
-assert_contains "$workflow_contents" "macos-14" "edge workflow builds macOS on arm64 runner"
+assert_contains "$workflow_contents" "macos-15" "edge workflow builds macOS on arm64 runner"
 assert_contains "$workflow_contents" "ubuntu-22.04" "edge workflow builds Linux"
 assert_contains "$workflow_contents" "windows-latest" "edge workflow builds Windows"
 assert_contains "$workflow_contents" "scripts/edge_channel.py prepare" "edge workflow stamps edge app version"

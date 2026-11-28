@@ -32,7 +32,7 @@ readme_contents="$(<"$README")"
 install_doc_contents="$(<"$INSTALL_DOC")"
 gui_js_source_contents="$(<"$GUI_JS_SOURCE")"
 
-assert_contains "$workflow_contents" "macos-14" "stable workflow builds macOS on arm64 runner"
+assert_contains "$workflow_contents" "macos-15" "stable workflow builds macOS on arm64 runner"
 assert_contains "$workflow_contents" "--bundles app,dmg" "stable workflow creates macOS updater archive and DMG"
 assert_contains "$workflow_contents" 'APPLE_SIGNING_IDENTITY: "-"' "stable workflow ad-hoc signs macOS app bundle"
 assert_contains "$workflow_contents" '"hardenedRuntime":false' "stable workflow keeps ad-hoc PyInstaller sidecar loadable"
