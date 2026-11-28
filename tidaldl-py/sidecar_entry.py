@@ -54,15 +54,30 @@ def _pid_exists(pid: int) -> bool:
     if sys.platform == "win32":
         import ctypes
 
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.OpenProcess.restype = ctypes.c_void_p
+        kernel32.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
+        kernel32.WaitForSingleObject.restype = ctypes.c_uint32
+        kernel32.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+        kernel32.CloseHandle.restype = ctypes.c_int
+        kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+
+        synchronize = 0x00100000
         process_query_limited_information = 0x1000
-        handle = ctypes.windll.kernel32.OpenProcess(
-            process_query_limited_information, False, pid
+        wait_timeout = 258
+        handle = kernel32.OpenProcess(
+            synchronize | process_query_limited_information, False, pid
         )
-        if handle:
-            ctypes.windll.kernel32.CloseHandle(handle)
-            return True
-        # ERROR_ACCESS_DENIED means the process exists but is not queryable.
-        return ctypes.windll.kernel32.GetLastError() == 5
+        if not handle:
+            # ERROR_ACCESS_DENIED means the process exists but is not queryable.
+            return ctypes.get_last_error() == 5
+        try:
+            # A terminated process keeps its PID and object alive while any
+            # handle is open, so OpenProcess alone reports a dead parent as
+            # running. The wait signals once the process has exited.
+            return kernel32.WaitForSingleObject(handle, 0) == wait_timeout
+        finally:
+            kernel32.CloseHandle(handle)
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
