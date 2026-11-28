@@ -729,6 +729,30 @@ class Tidal(BaseConfig[ModelToken]):
             self.set_option("expiry_time", _exp.timestamp() if hasattr(_exp, "timestamp") else _exp)
             self.save()
 
+    def _save_account_quality(self, quality: str) -> None:
+        """Cache quality only for the credentials that produced it.
+
+        The subscription read can outlive a login, refresh, or reset in
+        another process. Re-read the token under the file lock and discard
+        the result when the credentials changed or the token is gone.
+        """
+        path = Path(self.file_path)
+        with exclusive_file_lock(token_lock_path(path)):
+            try:
+                stored = self.cls_model.from_json(path.read_text(encoding="utf-8"))
+            except (OSError, JSONDecodeError, TypeError, ValueError):
+                return
+            if not self._model_has_payload(stored):
+                return
+            if (
+                _nonempty_secret(stored.access_token) != _nonempty_secret(self.data.access_token)
+                or _nonempty_secret(stored.refresh_token) != _nonempty_secret(self.data.refresh_token)
+            ):
+                return
+            stored.account_quality = quality
+            self.data = stored
+            self.save()
+
     def refresh_account_quality(self) -> str | None:
         """Read the account's highest Tidal quality and cache it on the token."""
         cached = getattr(self.data, "account_quality", None) or None
@@ -744,8 +768,7 @@ class Tidal(BaseConfig[ModelToken]):
                 return cached
             quality = str(data.get("highestSoundQuality") or "").upper() or None
             if quality:
-                self.set_option("account_quality", quality)
-                self.save()
+                self._save_account_quality(quality)
             return quality or cached
         except (
             OSError,
@@ -764,63 +787,62 @@ class Tidal(BaseConfig[ModelToken]):
     def _ensure_token_fresh(self, refresh_window_sec: int = 300) -> bool:
         global _refresh_inflight
         lock_path = token_lock_path(self.file_path)
-        with exclusive_file_lock(lock_path):
-            with _token_fresh_lock:
-                with _refresh_inflight_lock:
-                    _refresh_inflight += 1
+        with exclusive_file_lock(lock_path), _token_fresh_lock:
+            with _refresh_inflight_lock:
+                _refresh_inflight += 1
+            try:
+                self._reread_token_from_disk()
+                self._last_refresh_error = None
+                self._last_refresh_outcome = None
+                refresh_token = self.data.refresh_token
+                if not refresh_token:
+                    self._last_refresh_outcome = "skipped"
+                    return False
+
                 try:
-                    self._reread_token_from_disk()
-                    self._last_refresh_error = None
-                    self._last_refresh_outcome = None
-                    refresh_token = self.data.refresh_token
-                    if not refresh_token:
-                        self._last_refresh_outcome = "skipped"
-                        return False
+                    _raw_exp = getattr(self.data, "expiry_time", 0) or 0
+                    expiry_time = _raw_exp.timestamp() if hasattr(_raw_exp, "timestamp") else float(_raw_exp)
+                except (TypeError, ValueError):
+                    expiry_time = 0
+                if expiry_time > 0 and expiry_time - time.time() > refresh_window_sec:
+                    self._last_refresh_outcome = "skipped"
+                    return False
 
-                    try:
-                        _raw_exp = getattr(self.data, "expiry_time", 0) or 0
-                        expiry_time = _raw_exp.timestamp() if hasattr(_raw_exp, "timestamp") else float(_raw_exp)
-                    except (TypeError, ValueError):
-                        expiry_time = 0
-                    if expiry_time > 0 and expiry_time - time.time() > refresh_window_sec:
-                        self._last_refresh_outcome = "skipped"
+                try:
+                    refreshed = self.session.token_refresh(refresh_token)
+                    if refreshed is False:
+                        self._last_refresh_outcome = "rejected"
                         return False
-
-                    try:
-                        refreshed = self.session.token_refresh(refresh_token)
-                        if refreshed is False:
-                            self._last_refresh_outcome = "rejected"
-                            return False
-                        # tidalapi does not copy refresh_token out of the
-                        # response. Omitted (or ignored) means keep the one
-                        # we sent. A rotated value already on the session stays.
-                        if not _nonempty_secret(getattr(self.session, "refresh_token", None)):
-                            self.session.refresh_token = refresh_token
-                            self._warn_kept_refresh_token()
-                        self.token_persist()
-                        self._last_refresh_outcome = "ok"
-                        return True
-                    except (
-                        OSError,
-                        TypeError,
-                        ValueError,
-                        RuntimeError,
-                        KeyError,
-                        AttributeError,
-                        JSONDecodeError,
-                        requests.RequestException,
-                        TidalAPIError,
-                        AuthenticationError,
-                    ) as exc:
-                        self._last_refresh_error = exc
-                        self._last_refresh_outcome = "failed"
-                        _console.print(
-                            "[yellow]Warning:[/yellow] Token refresh failed; proceeding with current token."
-                        )
-                        return False
-                finally:
-                    with _refresh_inflight_lock:
-                        _refresh_inflight = max(0, _refresh_inflight - 1)
+                    # tidalapi does not copy refresh_token out of the
+                    # response. Omitted (or ignored) means keep the one
+                    # we sent. A rotated value already on the session stays.
+                    if not _nonempty_secret(getattr(self.session, "refresh_token", None)):
+                        self.session.refresh_token = refresh_token
+                        self._warn_kept_refresh_token()
+                    self.token_persist()
+                    self._last_refresh_outcome = "ok"
+                    return True
+                except (
+                    OSError,
+                    TypeError,
+                    ValueError,
+                    RuntimeError,
+                    KeyError,
+                    AttributeError,
+                    JSONDecodeError,
+                    requests.RequestException,
+                    TidalAPIError,
+                    AuthenticationError,
+                ) as exc:
+                    self._last_refresh_error = exc
+                    self._last_refresh_outcome = "failed"
+                    _console.print(
+                        "[yellow]Warning:[/yellow] Token refresh failed; proceeding with current token."
+                    )
+                    return False
+            finally:
+                with _refresh_inflight_lock:
+                    _refresh_inflight = max(0, _refresh_inflight - 1)
 
     def switch_to_atmos_session(self) -> bool:
         """Re-authenticate the session with Dolby Atmos credentials.
