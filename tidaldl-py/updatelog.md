@@ -29,6 +29,7 @@ uv tool install --from git+https://github.com/alfdav/music-dl.git#subdirectory=t
 - Tidal sign-in is sturdier: a stored refresh token is kept when a refresh reply leaves it out, a download started with no session is reported as needing attention instead of queued, a skipped token refresh no longer ends in 401 errors, the login confirm step is bound to the login that started it, and log redaction formatting is fixed. Healthy sessions are left alone ([#197](https://github.com/alfdav/music-dl/pull/197)).
 - Account-quality refresh now re-reads the saved token under the file lock. A login, refresh, or reset in another process during the subscription lookup is kept instead of being overwritten by the stale in-memory copy.
 - The GUI no longer creates its UI secret when it listens on all interfaces ([#197](https://github.com/alfdav/music-dl/pull/197)).
+- The desktop window remembers its size, position, and maximized state between launches and updates.
 - Library album cards are rebuilt once after catalog enrichment instead of after every lookup, and still rebuild if enrichment fails partway. Fixes [#219](https://github.com/alfdav/music-dl/issues/219) ([#220](https://github.com/alfdav/music-dl/pull/220)).
 - Security: the desktop app's rustls dependency is updated to 0.23.46 for a published advisory ([#224](https://github.com/alfdav/music-dl/pull/224)).
 - Security: the desktop updater moves to tauri-plugin-updater 2.14.1, which uses `zip` 9.0.5 and clears the critical `zip <= 9.0.4` advisory (Dependabot #36). The desktop MSRV is now Rust 1.90.
