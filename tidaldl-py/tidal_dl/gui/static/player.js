@@ -2953,7 +2953,7 @@ function _sidecarWaitThenReload() {
 
 // ── Updater ──────────────────────────────────────────────────────────────────
 
-const _updater = { state: null, dismissed: false, settingsEl: null, webUpdate: null };
+const _updater = { state: null, settingsEl: null, webUpdate: null };
 
 function _isTauri() {
   return !!(window.__TAURI__ || window.__TAURI_INTERNALS__);
@@ -2987,7 +2987,7 @@ function _normalizeUpdaterState(us) {
 function _onUpdaterState(us) {
   const normalized = _normalizeUpdaterState(us);
   _updater.state = normalized;
-  renderUpdaterBanner(normalized);
+  _renderUpdaterIndicator(normalized);
   if (_updater.settingsEl) renderUpdaterSettings(_updater.settingsEl, normalized);
 }
 
@@ -3013,44 +3013,19 @@ function installUpdate() {
   });
 }
 
-function renderUpdaterBanner(us) {
-  const existing = document.getElementById('updater-banner');
-  if (existing) existing.remove();
-
-  if (!us) return;
-  if (_updater.dismissed && us.status !== 'downloading') return;
-
-  if (us.status === 'downloading') {
-    const pct = us.progress_pct || 0;
-    const ver = us.available_version || '';
-    const banner = h('div', { id: 'updater-banner', className: 'updater-banner' },
-      textEl('span', 'Downloading v' + ver + '… ' + pct + '%', 'updater-banner-text'),
-      h('div', { className: 'updater-progress-wrap' },
-        h('div', { className: 'updater-progress-bar', style: { width: pct + '%' } })
-      )
-    );
-    _insertBanner(banner);
-  } else if (us.status === 'ready_to_install') {
-    const ver = us.available_version || '';
-    const btnInstall = h('button', { className: 'updater-btn-install' }, document.createTextNode('Restart & Install'));
-    btnInstall.onclick = () => installUpdate();
-    const btnLater = h('button', { className: 'updater-btn-later' }, document.createTextNode('Later'));
-    btnLater.onclick = () => { _updater.dismissed = true; const b = document.getElementById('updater-banner'); if (b) b.remove(); };
-    const banner = h('div', { id: 'updater-banner', className: 'updater-banner' },
-      textEl('span', 'Update v' + ver + ' ready', 'updater-banner-text'),
-      btnInstall,
-      btnLater
-    );
-    _insertBanner(banner);
+function _renderUpdaterIndicator(us) {
+  const settingsNav = document.querySelector('[data-view="settings"]');
+  if (!settingsNav) return;
+  const existing = settingsNav.querySelector('.updater-nav-badge');
+  const active = us && ['update_available', 'downloading', 'ready_to_install'].includes(us.status);
+  if (!active) {
+    if (existing) existing.remove();
+    return;
   }
-}
-
-function _insertBanner(banner) {
-  const nav = document.querySelector('.bottom-nav') || document.querySelector('nav');
-  if (nav && nav.parentNode) {
-    nav.parentNode.insertBefore(banner, nav.nextSibling);
-  } else {
-    document.body.prepend(banner);
+  if (!existing) {
+    const dot = h('span', { className: 'nav-badge updater-nav-badge' });
+    dot.textContent = '1';
+    settingsNav.appendChild(dot);
   }
 }
 
@@ -3080,6 +3055,13 @@ function renderUpdaterSettings(container, us) {
     const sEl = textEl('div', statusText, '');
     sEl.className = statusClass;
     wrap.appendChild(sEl);
+  }
+
+  if (us.status === 'downloading') {
+    const pct = us.progress_pct || 0;
+    wrap.appendChild(h('div', { className: 'updater-progress-wrap' },
+      h('div', { className: 'updater-progress-bar', style: { width: pct + '%' } })
+    ));
   }
 
   // Check button
