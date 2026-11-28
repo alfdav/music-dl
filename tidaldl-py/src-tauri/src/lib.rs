@@ -55,6 +55,7 @@ struct HealthResponse {
 #[derive(Default)]
 pub(crate) struct SidecarState {
     child: Option<CommandChild>,
+    pid: Option<u32>,
     base_url: Option<String>,
     health_url: Option<String>,
     owns_child: bool,
@@ -296,11 +297,13 @@ fn wait_for_ready_metadata(expected_pid: Option<u32>) -> Result<DaemonMetadata, 
 
 fn state_from_external_metadata(meta: DaemonMetadata) -> Result<SidecarState, String> {
     let base_url = metadata_base_url(&meta)?;
+    let owns_child = meta.mode == SIDECAR_MODE;
     Ok(SidecarState {
         child: None,
+        pid: Some(meta.pid),
         base_url: Some(base_url),
         health_url: Some(meta.health_url),
-        owns_child: false,
+        owns_child,
     })
 }
 
@@ -311,6 +314,7 @@ fn state_from_owned_child(
     let base_url = metadata_base_url(&meta)?;
     Ok(SidecarState {
         child: Some(child),
+        pid: Some(meta.pid),
         base_url: Some(base_url),
         health_url: Some(meta.health_url),
         owns_child: true,
@@ -544,6 +548,33 @@ fn kill_owned_sidecar(child: CommandChild) -> Result<(), String> {
     child.kill().map_err(|error| error.to_string())
 }
 
+fn kill_pid(pid: u32) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        let status = std::process::Command::new("taskkill")
+            .args(windows_sidecar_kill_args(pid))
+            .status()
+            .map_err(|error| error.to_string())?;
+        return if status.success() {
+            Ok(())
+        } else {
+            Err(format!("taskkill /PID {pid} exited with {status}"))
+        };
+    }
+    #[cfg(not(windows))]
+    {
+        let status = std::process::Command::new("kill")
+            .args(["-TERM", &pid.to_string()])
+            .status()
+            .map_err(|error| error.to_string())?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err(format!("kill {pid} exited with {status}"))
+        }
+    }
+}
+
 pub(crate) fn shutdown_owned_sidecar(state: &mut SidecarState) -> Result<(), String> {
     if !state.owns_child {
         return Ok(());
@@ -553,8 +584,30 @@ pub(crate) fn shutdown_owned_sidecar(state: &mut SidecarState) -> Result<(), Str
     state.health_url = None;
     state.owns_child = false;
 
-    match state.child.take() {
-        Some(child) => kill_owned_sidecar(child),
+    let child = state.child.take();
+    let pid = state.pid.take();
+    let mut error = None;
+
+    if let Some(child) = child {
+        let child_pid = child.pid();
+        if let Err(err) = kill_owned_sidecar(child) {
+            error = Some(err);
+        }
+        if pid != Some(child_pid) {
+            if let Some(pid) = pid {
+                if let Err(err) = kill_pid(pid) {
+                    error.get_or_insert(err);
+                }
+            }
+        }
+    } else if let Some(pid) = pid {
+        if let Err(err) = kill_pid(pid) {
+            error = Some(err);
+        }
+    }
+
+    match error {
+        Some(error) => Err(error),
         None => Ok(()),
     }
 }
@@ -809,6 +862,7 @@ fn launch_initial_sidecar(handle: tauri::AppHandle) {
 
             *guard = SidecarState {
                 child: Some(child),
+                pid: None,
                 base_url: None,
                 health_url: None,
                 owns_child: true,
@@ -835,6 +889,7 @@ fn launch_initial_sidecar(handle: tauri::AppHandle) {
                     if guard.owns_child && current_pid == Some(pid) {
                         guard.base_url = Some(base_url.clone());
                         guard.health_url = Some(meta.health_url);
+                        guard.pid = Some(meta.pid);
                         should_navigate = true;
                     }
                 }
@@ -854,6 +909,7 @@ fn launch_initial_sidecar(handle: tauri::AppHandle) {
                         }
                         guard.base_url = None;
                         guard.health_url = None;
+                        guard.pid = None;
                         guard.owns_child = false;
                     }
                 }
@@ -880,7 +936,7 @@ fn stop_sidecar(sidecar: tauri::State<'_, Sidecar>) -> Result<(), String> {
         return Err("Daemon is external".into());
     }
 
-    if !guard.owns_child || guard.child.is_none() {
+    if !guard.owns_child || (guard.child.is_none() && guard.pid.is_none()) {
         return Err("Sidecar is not running".into());
     }
 
@@ -889,27 +945,20 @@ fn stop_sidecar(sidecar: tauri::State<'_, Sidecar>) -> Result<(), String> {
 
 #[tauri::command]
 fn start_sidecar(app: tauri::AppHandle, sidecar: tauri::State<'_, Sidecar>) -> Result<(), String> {
-    let child = {
+    {
         let mut guard = sidecar.0.lock().unwrap();
         if sidecar_state_is_ready(&guard) {
             return Err("Daemon is already running".into());
         }
 
-        let child = if guard.owns_child {
-            guard.child.take()
-        } else {
-            None
-        };
+        let _ = shutdown_owned_sidecar(&mut guard);
         guard.base_url = None;
         guard.health_url = None;
+        guard.pid = None;
         guard.owns_child = false;
-        child
-    };
-
-    if let Some(child) = child {
-        let _ = kill_owned_sidecar(child);
-        thread::sleep(Duration::from_millis(500));
     }
+
+    thread::sleep(Duration::from_millis(500));
 
     let state = spawn_and_wait_for_sidecar(&app)?;
     let mut guard = sidecar.0.lock().unwrap();
@@ -923,21 +972,17 @@ fn restart_sidecar(
     app: tauri::AppHandle,
     sidecar: tauri::State<'_, Sidecar>,
 ) -> Result<(), String> {
-    let child = {
+    {
         let mut guard = sidecar.0.lock().unwrap();
         if guard.health_url.is_some() && !guard.owns_child {
             return Err("Daemon is external".into());
         }
 
-        let child = guard.child.take();
+        let _ = shutdown_owned_sidecar(&mut guard);
         guard.base_url = None;
         guard.health_url = None;
+        guard.pid = None;
         guard.owns_child = false;
-        child
-    };
-
-    if let Some(child) = child {
-        let _ = kill_owned_sidecar(child);
     }
 
     // Brief pause so the port is freed before we respawn
@@ -1029,15 +1074,7 @@ pub fn run() {
                 // Kill sidecar when window is destroyed
                 if let Some(state) = window.try_state::<Sidecar>() {
                     if let Ok(mut guard) = state.0.lock() {
-                        if guard.owns_child {
-                            guard.base_url = None;
-                            guard.health_url = None;
-                            guard.owns_child = false;
-                        }
-
-                        if let Some(child) = guard.child.take() {
-                            let _ = kill_owned_sidecar(child);
-                        }
+                        let _ = shutdown_owned_sidecar(&mut guard);
                     }
                 }
             }
@@ -1217,6 +1254,7 @@ mod tests {
     fn updater_shutdown_uses_shared_owned_sidecar_cleanup() {
         let mut state = SidecarState {
             child: None,
+            pid: None,
             base_url: Some("http://127.0.0.1:8766".to_string()),
             health_url: Some("http://127.0.0.1:8766/api/server/health".to_string()),
             owns_child: true,
@@ -1232,6 +1270,35 @@ mod tests {
         let updater_source = include_str!("updater.rs");
         assert!(updater_source.contains("shutdown_owned_sidecar(&mut guard)"));
         assert!(!updater_source.contains("child.kill()"));
+    }
+
+    #[test]
+    fn adopted_tauri_sidecar_is_owned_but_browser_server_is_not() {
+        let tauri = DaemonMetadata {
+            app: APP_NAME.to_string(),
+            status: READY_STATUS.to_string(),
+            pid: 4242,
+            base_url: "http://127.0.0.1:8766".to_string(),
+            health_url: "http://127.0.0.1:8766/api/server/health".to_string(),
+            mode: SIDECAR_MODE.to_string(),
+            version: Some("1.8.0".to_string()),
+        };
+        let state = state_from_external_metadata(tauri).unwrap();
+        assert!(state.owns_child);
+        assert_eq!(state.pid, Some(4242));
+
+        let browser = DaemonMetadata {
+            app: APP_NAME.to_string(),
+            status: READY_STATUS.to_string(),
+            pid: 4242,
+            base_url: "http://127.0.0.1:8766".to_string(),
+            health_url: "http://127.0.0.1:8766/api/server/health".to_string(),
+            mode: BROWSER_MODE.to_string(),
+            version: Some("1.8.0".to_string()),
+        };
+        let state = state_from_external_metadata(browser).unwrap();
+        assert!(!state.owns_child);
+        assert_eq!(state.pid, Some(4242));
     }
 
     #[test]
