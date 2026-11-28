@@ -447,7 +447,8 @@ fn spawn_sidecar(app: &tauri::AppHandle) -> Result<CommandChild, String> {
         .shell()
         .sidecar("music-dl-server")
         .map_err(|e| e.to_string())?
-        .env("MUSIC_DL_UI_SECRET", secret);
+        .env("MUSIC_DL_UI_SECRET", secret)
+        .env("MUSIC_DL_PARENT_PID", std::process::id().to_string());
     let (_rx, child) = sidecar_cmd
         .spawn()
         .map_err(|e| format!("Failed to spawn sidecar: {e}"))?;

@@ -1,6 +1,15 @@
+import os
 from types import SimpleNamespace
 
 import sidecar_entry
+
+
+def test_pid_exists_for_current_process():
+    assert sidecar_entry._pid_exists(os.getpid())
+
+
+def test_pid_exists_for_missing_process():
+    assert not sidecar_entry._pid_exists(2_147_483_647)
 
 
 def test_ignore_shutdown_signals_skips_missing_signals():

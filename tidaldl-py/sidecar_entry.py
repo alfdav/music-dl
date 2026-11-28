@@ -5,8 +5,11 @@ re-executes this script, so freeze_support() must run before anything else
 and the real work must be inside __name__ == '__main__'.
 """
 import multiprocessing
+import os
 import signal
 import sys
+import threading
+import time
 
 multiprocessing.freeze_support()
 
@@ -44,7 +47,58 @@ def _ignore_shutdown_signals(signal_module=signal) -> None:
             continue
 
 
+def _pid_exists(pid: int) -> bool:
+    """Return whether ``pid`` is still running."""
+    if pid <= 0:
+        return False
+    if sys.platform == "win32":
+        import ctypes
+
+        process_query_limited_information = 0x1000
+        handle = ctypes.windll.kernel32.OpenProcess(
+            process_query_limited_information, False, pid
+        )
+        if handle:
+            ctypes.windll.kernel32.CloseHandle(handle)
+            return True
+        # ERROR_ACCESS_DENIED means the process exists but is not queryable.
+        return ctypes.windll.kernel32.GetLastError() == 5
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return True
+    return True
+
+
+def _start_parent_watchdog() -> None:
+    """Exit when the desktop shell that spawned this sidecar is gone.
+
+    The updater and a hard app exit do not always run the shell's
+    ``shutdown_owned_sidecar`` path, so an orphaned PyInstaller child can
+    otherwise outlive the app and accumulate across launches.
+    """
+    raw = os.environ.get("MUSIC_DL_PARENT_PID", "").strip()
+    if not raw.isdigit():
+        return
+    parent_pid = int(raw)
+    if parent_pid <= 0 or parent_pid == os.getpid():
+        return
+
+    def watch() -> None:
+        while True:
+            time.sleep(2.0)
+            if not _pid_exists(parent_pid):
+                os._exit(0)
+
+    threading.Thread(target=watch, name="music-dl-parent-watch", daemon=True).start()
+
+
 def main() -> None:
+    _start_parent_watchdog()
     _ignore_shutdown_signals()
     _frozen_env_setup()
 
@@ -58,7 +112,7 @@ def main() -> None:
     write_metadata(meta.with_status("starting"))
     try:
         config = make_uvicorn_config(meta)
-        server = asyncio.run(_serve(config))
+        asyncio.run(_serve(config))
     finally:
         remove_metadata(meta)
 
