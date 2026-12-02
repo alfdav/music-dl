@@ -1753,10 +1753,26 @@ def _align_scan_spellings(
         db.align_stored_paths(on_disk_by_key, identities, canonical_library_path)
 
 
+def _identityless_keys(db: LibraryDB) -> set[str]:
+    """Rows stored before the identity columns existed.
+
+    ``_align_scan_spellings`` stamps size/mtime on those rows, after which a
+    rescan would see a matching identity and skip the file forever. Capture
+    them before that happens so the selective rescan still re-tags them once.
+    """
+    db.commit()
+    return {
+        canonical_library_path(row["path"])
+        for row in db.identity_rows()
+        if row.get("file_size") is None or row.get("file_mtime") is None
+    }
+
+
 def _paths_changed_since_scan(
     db: LibraryDB,
     path_keys: set[str],
     on_disk_by_key: dict[str, str],
+    legacy_keys: set[str] | None = None,
 ) -> set[str]:
     """Rescan: re-read only files whose stored identity no longer matches disk.
 
@@ -1766,6 +1782,7 @@ def _paths_changed_since_scan(
     """
     if not path_keys:
         return set()
+    legacy = legacy_keys or set()
     stored = {
         canonical_library_path(row["path"]): row
         for row in db.identity_rows()
@@ -1775,6 +1792,11 @@ def _paths_changed_since_scan(
     for key in path_keys:
         row = stored.get(key)
         if row is None or row.get("missing_since") is not None:
+            changed.add(key)
+            continue
+        if key in legacy:
+            # Identity was stamped during this scan's spelling alignment; the
+            # row was still identity-less when the scan began.
             changed.add(key)
             continue
         size, mtime = row.get("file_size"), row.get("file_mtime")
@@ -2004,6 +2026,8 @@ def _background_scan(rescan: bool, force: bool = False) -> None:
 
         prior_known = {canonical_library_path(path) for path in db.known_paths()}
         known = set() if force else set(prior_known)
+        # Capture before _align_scan_spellings stamps identity on legacy rows.
+        legacy_keys = _identityless_keys(db) if rescan and not force else set()
         db.commit()
 
         # Per-directory signatures replace the root-only scan_fingerprint skip.
@@ -2101,7 +2125,12 @@ def _background_scan(rescan: bool, force: bool = False) -> None:
 
         new_paths = disk_paths - known
         if rescan and not force:
-            new_paths |= _paths_changed_since_scan(db, disk_paths & prior_known, on_disk_by_key)
+            new_paths |= _paths_changed_since_scan(
+                db,
+                disk_paths & prior_known,
+                on_disk_by_key,
+                legacy_keys=legacy_keys,
+            )
         pending: list[dict] = []
         indexed = 0
         _update_scan_progress(
@@ -2185,8 +2214,10 @@ def _background_scan(rescan: bool, force: bool = False) -> None:
 
         # Cheap leftover repair after discovery so first progress is the walk,
         # not a multi-minute NAS mutagen pass over already-tagged rows. A forced
-        # scan just re-read every file, so there is nothing left to repair.
-        if not full_walk:
+        # scan just re-read every file, so there is nothing left to repair; a
+        # selective rescan still needs this, because it no longer re-reads the
+        # unchanged files that may hold placeholder tags.
+        if not force:
             repaired = _reconcile_library_rows(db, scan_dirs=scan_dirs)
             if repaired:
                 print(f"[library] Repaired metadata for {repaired} cached rows")
