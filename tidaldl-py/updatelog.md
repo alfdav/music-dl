@@ -20,6 +20,11 @@ uv tool install --from git+https://github.com/alfdav/music-dl.git#subdirectory=t
 
 ---
 
+## Unreleased
+- The library gallery no longer freezes while it regroups albums. Candidate enumeration was quadratic: 21.2 s for a 1,549-album library, and the same stall appeared in production as a ~26 s skeleton. It is now key-bucketed, 0.019 s on the same library, with identical candidate pairs and order ([#230](https://github.com/alfdav/music-dl/pull/230)).
+- The CI performance probe now measures album grouping, fails the run on a regression, and is no longer advisory, so a stall of this class cannot merge unnoticed again ([#234](https://github.com/alfdav/music-dl/pull/234)).
+- Fewer redundant reads: the downloader sniffs container headers with a 16-byte read instead of reading each file twice, the GUI stops invalidating its JS/CSS on every page load, and a library rescan re-reads only files whose size, mtime, or inode changed. `POST /library/scan?force=true` keeps the old read-everything behaviour ([#232](https://github.com/alfdav/music-dl/pull/232)).
+
 ## v1.8.0 (2026-11-25)
 - Playlist sync can append to a Plex music playlist. It is off unless playlist sync is on and a Plex URL and section key are set. The writer never deletes, reorders, or recreates a playlist, and treats a track you removed in Plex as removed for good ([#211](https://github.com/alfdav/music-dl/pull/211)).
 - Add `scripts/playlist_sync_share_recover.sh`, a one-shot check that remounts a stale SMB download share once before a playlist fill ([#215](https://github.com/alfdav/music-dl/pull/215)).
