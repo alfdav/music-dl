@@ -346,6 +346,7 @@ def test_bot_contract_and_performance_jobs_run_required_checks():
     assert "bun install --frozen-lockfile" in bot
     assert "bun test" in bot
     assert "bun run typecheck" in bot
+    assert "--baseline scripts/qa_performance.baseline.json" in performance
     for path in (
         "tests/test_release_version.py",
         "tests/test_edge_channel.py",
@@ -363,10 +364,8 @@ def test_bot_contract_and_performance_jobs_run_required_checks():
     assert "git diff --check" in contracts
     for junk in ("__pycache__", ".pytest_cache", "dist", "target", "output"):
         assert junk in contracts
-    assert (
-        'scripts/qa_performance.py --output "$RUNNER_TEMP/performance.json"'
-        in performance
-    )
+    assert "scripts/qa_performance.py" in performance
+    assert '--output "$RUNNER_TEMP/performance.json"' in performance
     assert "json.load" in performance
     for output in (
         "library_performance",

@@ -26,6 +26,20 @@ from tidal_dl.helper.library_db import LibraryDB
 # leaves room for slow runners while failing that regression by 4x.
 ABSOLUTE_MS = {"pagination": 150.0, "search": 250.0, "artists": 280.0, "grouping": 2000.0}
 
+# Wide end of what hosted runners actually produce (same PRs as above). The
+# relative gate compares against the wider of the committed baseline and this
+# band: one fast sample would otherwise turn ordinary runner noise into a red
+# build. Every entry must stay below its ABSOLUTE_MS ceiling, or the relative
+# check could never fire before the absolute one.
+RUNNER_ENVELOPE_MS = {
+    "pagination": 120.0,
+    "search": 188.0,
+    "artists": 229.0,
+    # No long run history yet; the fixture sits at 11-14 ms here and the
+    # all-pairs regression is measured in seconds, so 60 ms still catches it.
+    "grouping": 60.0,
+}
+
 
 @dataclass(frozen=True)
 class ProbeResult:
@@ -99,7 +113,7 @@ def classify(
         relative_status = "calibrating"
     else:
         regressed = any(
-            measurements[name] > baseline[name] * 1.25
+            measurements[name] > max(baseline[name] * 1.25, RUNNER_ENVELOPE_MS[name])
             and measurements[name] - baseline[name] > 2.0
             for name in ABSOLUTE_MS
         )
