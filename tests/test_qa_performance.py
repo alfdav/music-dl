@@ -7,7 +7,6 @@ import math
 import textwrap
 
 import pytest
-
 from scripts.qa_performance import (
     ABSOLUTE_MS,
     build_fixture,
@@ -24,12 +23,13 @@ def test_ci_runner_ceilings_match_enforced_qa_budget():
         "pagination": 150.0,
         "search": 250.0,
         "artists": 280.0,
+        "grouping": 2000.0,
     }
 
 
 def test_absolute_ceiling_blocks():
     result = classify(
-        {"pagination": 151.0, "search": 4.0, "artists": 6.0},
+        {"pagination": 151.0, "search": 4.0, "artists": 6.0, "grouping": 1.0},
         baseline=None,
     )
 
@@ -38,7 +38,7 @@ def test_absolute_ceiling_blocks():
 
 def test_missing_baseline_is_calibrating_but_passes_absolute_limits():
     result = classify(
-        {"pagination": 8.0, "search": 4.0, "artists": 6.0},
+        {"pagination": 8.0, "search": 4.0, "artists": 6.0, "grouping": 1.0},
         baseline=None,
     )
 
@@ -48,18 +48,27 @@ def test_missing_baseline_is_calibrating_but_passes_absolute_limits():
 
 def test_material_relative_regression_requires_percent_and_delta():
     result = classify(
-        {"pagination": 11.0, "search": 4.0, "artists": 6.0},
-        baseline={"pagination": 8.0, "search": 4.0, "artists": 6.0},
+        {"pagination": 11.0, "search": 4.0, "artists": 6.0, "grouping": 1.0},
+        baseline={"pagination": 8.0, "search": 4.0, "artists": 6.0, "grouping": 1.0},
     )
 
     assert result.status == "regression"
     assert result.relative_status == "regression"
 
 
+def test_grouping_ceiling_catches_the_all_pairs_regression():
+    result = classify(
+        {"pagination": 8.0, "search": 4.0, "artists": 6.0, "grouping": 8_270.0},
+        baseline=None,
+    )
+
+    assert result.status == "fail"
+
+
 def test_relative_change_under_two_ms_does_not_regress():
     result = classify(
-        {"pagination": 5.5, "search": 4.0, "artists": 6.0},
-        baseline={"pagination": 4.0, "search": 4.0, "artists": 6.0},
+        {"pagination": 5.5, "search": 4.0, "artists": 6.0, "grouping": 1.0},
+        baseline={"pagination": 4.0, "search": 4.0, "artists": 6.0, "grouping": 1.0},
     )
 
     assert result.status == "pass"
@@ -96,10 +105,10 @@ def test_build_fixture_inserts_searchable_tracks(tmp_path):
         db.close()
 
 
-def test_run_probe_returns_three_finite_positive_measurements():
+def test_run_probe_returns_four_finite_positive_measurements():
     measurements = run_probe()
 
-    assert set(measurements) == {"pagination", "search", "artists"}
+    assert set(measurements) == {"pagination", "search", "artists", "grouping"}
     assert all(math.isfinite(value) and value > 0 for value in measurements.values())
 
 
@@ -120,6 +129,19 @@ def test_run_probe_keeps_required_query_contract():
     }
 
 
+def test_run_probe_measures_grouping_without_rebuilding_groups():
+    tree = ast.parse(textwrap.dedent(inspect.getsource(run_probe)))
+    calls = {
+        ast.unparse(node)
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+    }
+
+    assert "build_local_album_groups(db.all_tracks())" in calls
+    assert "find_candidates(groups)" in calls
+    assert "measure(lambda: find_candidates(groups))" in calls
+
+
 def test_main_writes_metrics_without_fixture_paths(tmp_path):
     output = tmp_path / "performance.json"
 
@@ -128,12 +150,31 @@ def test_main_writes_metrics_without_fixture_paths(tmp_path):
     serialized = output.read_text(encoding="utf-8")
     payload = json.loads(serialized)
     assert set(payload) == {"status", "relative_status", "p95_ms", "ceilings_ms"}
-    assert set(payload["p95_ms"]) == {"pagination", "search", "artists"}
-    assert exit_code == (1 if payload["status"] == "fail" else 0)
+    assert set(payload["p95_ms"]) == {"pagination", "search", "artists", "grouping"}
+    assert exit_code == (1 if payload["status"] in {"fail", "regression"} else 0)
     assert payload["relative_status"] == "calibrating"
     assert "fixture://" not in serialized
     assert "library.db" not in serialized
     assert str(tmp_path) not in serialized
+
+
+def test_regression_status_exits_non_zero(tmp_path, monkeypatch):
+    import scripts.qa_performance as qa
+
+    monkeypatch.setattr(
+        qa,
+        "run_probe",
+        lambda: {"pagination": 8.0, "search": 4.0, "artists": 6.0, "grouping": 1.0},
+    )
+    baseline = tmp_path / "baseline.json"
+    baseline.write_text(
+        json.dumps({"pagination": 4.0, "search": 4.0, "artists": 6.0, "grouping": 1.0}),
+        encoding="utf-8",
+    )
+
+    exit_code = qa.main(["--baseline", str(baseline), "--output", str(tmp_path / "out.json")])
+
+    assert exit_code == 1
 
 
 @pytest.mark.parametrize(

@@ -246,6 +246,7 @@ jobs:
       pagination_p95_ms: ${{ steps.results.outputs.pagination_p95_ms }}
       search_p95_ms: ${{ steps.results.outputs.search_p95_ms }}
       artists_p95_ms: ${{ steps.results.outputs.artists_p95_ms }}
+      grouping_p95_ms: ${{ steps.results.outputs.grouping_p95_ms }}
       duration: ${{ steps.results.outputs.duration }}
     steps:
       - name: Start timer
@@ -263,7 +264,6 @@ jobs:
 
       - name: Run LibraryDB performance probe
         id: probe
-        continue-on-error: true
         run: >-
           uv run --project tidaldl-py python
           scripts/qa_performance.py --output "$RUNNER_TEMP/performance.json"
@@ -284,7 +284,7 @@ jobs:
                   data = json.load(handle)
               status = data["status"]
               metrics = data["p95_ms"]
-              values = {name: float(metrics[name]) for name in ("pagination", "search", "artists")}
+              values = {name: float(metrics[name]) for name in ("pagination", "search", "artists", "grouping")}
               if status not in {"pass", "regression", "fail"}:
                   raise ValueError
               if any(not math.isfinite(value) or value < 0 for value in values.values()):
@@ -296,6 +296,13 @@ jobs:
               print(f"library_performance={status}", file=output)
               for name, value in values.items():
                   print(f"{name}_p95_ms={value}", file=output)
+
+          # Also on stdout so the numbers are readable from `gh run view --log`
+          # when a relative-regression baseline needs to be captured from a real
+          # runner instead of a laptop.
+          print(f"library_performance={status}")
+          for name, value in values.items():
+              print(f"{name}_p95_ms={value}")
           PY
 
       - name: Collect performance results
@@ -308,6 +315,7 @@ jobs:
           echo "pagination_p95_ms=${{ steps.parsed.outputs.pagination_p95_ms }}" >> "$GITHUB_OUTPUT"
           echo "search_p95_ms=${{ steps.parsed.outputs.search_p95_ms }}" >> "$GITHUB_OUTPUT"
           echo "artists_p95_ms=${{ steps.parsed.outputs.artists_p95_ms }}" >> "$GITHUB_OUTPUT"
+          echo "grouping_p95_ms=${{ steps.parsed.outputs.grouping_p95_ms }}" >> "$GITHUB_OUTPUT"
           echo "duration=$(($(date +%s) - START_EPOCH))" >> "$GITHUB_OUTPUT"
 
   supply_chain:
@@ -650,6 +658,7 @@ jobs:
           PAGINATION_P95_MS: ${{ needs.performance.outputs.pagination_p95_ms }}
           SEARCH_P95_MS: ${{ needs.performance.outputs.search_p95_ms }}
           ARTISTS_P95_MS: ${{ needs.performance.outputs.artists_p95_ms }}
+          GROUPING_P95_MS: ${{ needs.performance.outputs.grouping_p95_ms }}
           LIVE_REQUESTED: ${{ contains(github.event.pull_request.labels.*.name, 'qa-live') }}
           LIVE_TRUSTED: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
           LIVE_JOB_STATUS: ${{ needs.live.outputs.live_status }}
@@ -684,7 +693,8 @@ jobs:
           for metric in \
             "pagination_p95_ms:$PAGINATION_P95_MS" \
             "search_p95_ms:$SEARCH_P95_MS" \
-            "artists_p95_ms:$ARTISTS_P95_MS"
+            "artists_p95_ms:$ARTISTS_P95_MS" \
+            "grouping_p95_ms:$GROUPING_P95_MS"
           do
             name=${metric%%:*}
             value=${metric#*:}

@@ -68,6 +68,7 @@ JOB_OUTPUTS = {
         "pagination_p95_ms",
         "search_p95_ms",
         "artists_p95_ms",
+        "grouping_p95_ms",
         "duration",
     ),
     "supply_chain": ("gitleaks", "dependency_review", "duration"),
@@ -282,6 +283,9 @@ def test_python_smoke_preserves_original_gui_and_api_selection():
 def test_deterministic_checks_continue_but_setup_stays_fail_closed():
     text = workflow_text()
     auxiliary_steps = {"performance": ("Parse performance result",)}
+    # The performance probe is the one deterministic check that blocks: it is the
+    # only guard against the gallery regroup regressing to an all-pairs scan.
+    blocking_steps = {"performance": ("Run LibraryDB performance probe",)}
     for name in DETERMINISTIC_JOBS:
         block = job_block(text, name)
         actual_steps = set(re.findall(r"^      - name: (.+)$", block, re.MULTILINE))
@@ -293,7 +297,10 @@ def test_deterministic_checks_continue_but_setup_stays_fail_closed():
         }
         assert actual_steps == expected_steps
         for step in CHECK_STEPS[name]:
-            assert "continue-on-error: true" in step_block(block, step)
+            if step in blocking_steps.get(name, ()):
+                assert "continue-on-error" not in step_block(block, step)
+            else:
+                assert "continue-on-error: true" in step_block(block, step)
         for step in SETUP_STEPS[name]:
             assert "continue-on-error" not in step_block(block, step)
 
@@ -377,7 +384,7 @@ def test_performance_result_is_validated_without_artifact_upload():
     assert "data = json.load(handle)" in parsed
     assert 'data["status"]' in parsed
     assert 'data["p95_ms"]' in parsed
-    assert '("pagination", "search", "artists")' in parsed
+    assert '("pagination", "search", "artists", "grouping")' in parsed
     assert 'status not in {"pass", "regression", "fail"}' in parsed
     assert "math.isfinite" in parsed
     assert "except (OSError" in parsed
@@ -385,7 +392,8 @@ def test_performance_result_is_validated_without_artifact_upload():
     assert parsed.index("raise SystemExit(0)") < parsed.index(
         'os.environ["GITHUB_OUTPUT"]'
     )
-    assert parsed.count("_p95_ms={value}") == 1
+    assert parsed.count("_p95_ms={value}") == 2
+    assert 'print(f"{name}_p95_ms={value}")' in parsed
     assert "actions/upload-artifact" not in text
     assert "artifact upload" not in text.lower()
 
@@ -456,7 +464,7 @@ def test_final_qa_always_aggregates_all_evidence_in_enforcing_mode():
     ):
         assert f'"{name}:' in block
     assert "--duration live=" not in block
-    for name in ("pagination_p95_ms", "search_p95_ms", "artists_p95_ms"):
+    for name in ("pagination_p95_ms", "search_p95_ms", "artists_p95_ms", "grouping_p95_ms"):
         assert f'"{name}:' in block
     assert "--live-requested" in block
     assert "--live-trusted" in block

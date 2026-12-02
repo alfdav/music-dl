@@ -382,6 +382,12 @@ cd apps/discord-bot && bun test && bun run typecheck
 CI also runs broader smoke, security, build, installer, performance,
 supply-chain, and affected-build checks.
 
+The `performance` job runs `scripts/qa_performance.py` and is the one
+deterministic check that blocks a merge: pagination, search, artists, and album
+grouping each have an absolute ceiling. Once the baseline artifact is committed,
+a material regression against it fails the run too. Raise a ceiling only with
+evidence that the runner, not the product, moved.
+
 The workflow reserves the optional `qa-live` job for internal, same-repository,
 read-only runs. It MUST NOT be used until rollout Step 8.2 creates and
 configures the `qa-live` environment, required reviewer, and environment-scoped
