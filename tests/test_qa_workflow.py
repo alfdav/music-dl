@@ -392,7 +392,8 @@ def test_performance_result_is_validated_without_artifact_upload():
     assert parsed.index("raise SystemExit(0)") < parsed.index(
         'os.environ["GITHUB_OUTPUT"]'
     )
-    assert parsed.count("_p95_ms={value}") == 1
+    assert parsed.count("_p95_ms={value}") == 2
+    assert 'print(f"{name}_p95_ms={value}")' in parsed
     assert "actions/upload-artifact" not in text
     assert "artifact upload" not in text.lower()
 

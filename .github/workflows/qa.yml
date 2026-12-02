@@ -296,6 +296,13 @@ jobs:
               print(f"library_performance={status}", file=output)
               for name, value in values.items():
                   print(f"{name}_p95_ms={value}", file=output)
+
+          # Also on stdout so the numbers are readable from `gh run view --log`
+          # when a relative-regression baseline needs to be captured from a real
+          # runner instead of a laptop.
+          print(f"library_performance={status}")
+          for name, value in values.items():
+              print(f"{name}_p95_ms={value}")
           PY
 
       - name: Collect performance results
