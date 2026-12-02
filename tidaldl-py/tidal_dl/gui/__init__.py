@@ -33,6 +33,24 @@ if getattr(_sys, "frozen", False) and hasattr(_sys, "_MEIPASS"):
 else:
     _STATIC_DIR = Path(__file__).parent / "static"
 
+_BUSTED_ASSETS = ("style.css", "routes.js", "api.js", "views.js", "player.js")
+
+
+def _asset_version() -> str:
+    """Cache-bust token: app version plus the newest asset mtime.
+
+    A per-request `time.time()` token invalidated ~493 KB of JS/CSS on every
+    page load and defeated StaticFiles ETags. Editing an asset in dev still
+    changes the token without a version bump or a restart.
+    """
+    newest = 0
+    for name in _BUSTED_ASSETS:
+        try:
+            newest = max(newest, int((_STATIC_DIR / name).stat().st_mtime))
+        except OSError:
+            continue
+    return f"{_APP_VERSION}-{newest}" if newest else _APP_VERSION
+
 
 def _refresh_tidal_token_if_needed() -> None:
     """Run token refresh off the event loop (download workers share this lock)."""
@@ -220,10 +238,10 @@ def create_app(
 
     @app.get("/", response_class=HTMLResponse)
     async def index():
-        import time
         html = (_STATIC_DIR / "index.html").read_text(encoding="utf-8")
-        # Cache-bust static assets so browser always gets fresh JS/CSS
-        v = str(int(time.time()))
+        # Cache-bust on version + asset mtime so a reload can revalidate instead
+        # of refetching every bundle.
+        v = _asset_version()
         html = html.replace('/style.css', f'/style.css?v={v}')
         for asset in ('routes.js', 'api.js', 'views.js', 'player.js'):
             html = html.replace(f'/{asset}', f'/{asset}?v={v}')

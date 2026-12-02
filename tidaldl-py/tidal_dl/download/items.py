@@ -671,7 +671,10 @@ class ItemMixin:
         from tidal_dl.download.streams import is_flac_codec, mp4_box_contains_flac
 
         try:
-            header = path_media_src.read_bytes()[:16]
+            # 16 bytes decide the container; reading the whole file cost a full
+            # pass over every downloaded track.
+            with open(path_media_src, "rb") as handle:
+                header = handle.read(16)
         except OSError:
             return False
         if len(header) < 8 or header[4:8] != b"ftyp":
@@ -694,7 +697,8 @@ class ItemMixin:
         from tidal_dl.download.streams import is_flac_codec, mp4_box_contains_flac
 
         try:
-            header = path_media_src.read_bytes()[:16]
+            with open(path_media_src, "rb") as handle:
+                header = handle.read(16)
         except OSError:
             return str(AudioExtensions.FLAC) if is_flac_codec(codecs) else current_extension
 

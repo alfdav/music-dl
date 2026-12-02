@@ -1753,6 +1753,48 @@ def _align_scan_spellings(
         db.align_stored_paths(on_disk_by_key, identities, canonical_library_path)
 
 
+def _paths_changed_since_scan(
+    db: LibraryDB,
+    path_keys: set[str],
+    on_disk_by_key: dict[str, str],
+) -> set[str]:
+    """Rescan: re-read only files whose stored identity no longer matches disk.
+
+    ``rescan=true`` used to treat every file as new, re-tagging and fully
+    decoding the library through ffmpeg over the network. One stat per known
+    file is enough to tell a changed file from an untouched one.
+    """
+    if not path_keys:
+        return set()
+    stored = {
+        canonical_library_path(row["path"]): row
+        for row in db.identity_rows()
+    }
+    db.commit()
+    changed: set[str] = set()
+    for key in path_keys:
+        row = stored.get(key)
+        if row is None or row.get("missing_since") is not None:
+            changed.add(key)
+            continue
+        size, mtime = row.get("file_size"), row.get("file_mtime")
+        if size is None or mtime is None:
+            # Legacy row: re-read so identity gets written.
+            changed.add(key)
+            continue
+        try:
+            current = os.stat(on_disk_by_key.get(key, key))
+        except OSError:
+            continue
+        if current.st_size != size or int(current.st_mtime) != mtime:
+            changed.add(key)
+            continue
+        inode = row.get("file_inode")
+        if inode is not None and sqlite_int64(current.st_ino) != inode:
+            changed.add(key)
+    return changed
+
+
 def _migrate_volume_prefixes(db: LibraryDB, scan_dirs: list[Path]) -> None:
     """Rewrite stored path prefixes when a volume remounts under a different name.
 
@@ -1915,7 +1957,7 @@ def _reconcile_library_rows(db: LibraryDB, *, scan_dirs: list[Path]) -> int:
     return repaired
 
 
-def _background_scan(rescan: bool) -> None:
+def _background_scan(rescan: bool, force: bool = False) -> None:
     """Walk all configured dirs, read tags for unknown files, prune deleted ones."""
     global _scan_running
     db = None
@@ -1957,7 +1999,7 @@ def _background_scan(rescan: bool) -> None:
             return
 
         prior_known = {canonical_library_path(path) for path in db.known_paths()}
-        known = set() if rescan else set(prior_known)
+        known = set() if force else set(prior_known)
         db.commit()
 
         # Per-directory signatures replace the root-only scan_fingerprint skip.
@@ -2054,6 +2096,8 @@ def _background_scan(rescan: bool) -> None:
         db.commit()
 
         new_paths = disk_paths - known
+        if rescan and not force:
+            new_paths |= _paths_changed_since_scan(db, disk_paths & prior_known, on_disk_by_key)
         pending: list[dict] = []
         indexed = 0
         _update_scan_progress(
@@ -2610,7 +2654,8 @@ def library_search(
 
 @router.post("/library/scan")
 def scan_library(
-    rescan: bool = Query(False, description="Re-read all files, ignoring cache"),
+    rescan: bool = Query(False, description="Re-check every file against its stored identity"),
+    force: bool = Query(False, description="Re-read all files, ignoring cache and identity"),
 ) -> dict:
     """Kick off a background scan. Returns immediately."""
     global _scan_running, _scan_progress
@@ -2620,7 +2665,7 @@ def scan_library(
         _scan_running = True
         _scan_progress = _new_scan_progress(phase="preparing")
 
-    thread = threading.Thread(target=_background_scan, args=(rescan,), daemon=True)
+    thread = threading.Thread(target=_background_scan, args=(rescan, force), daemon=True)
     thread.start()
     return {"status": "started"}
 
