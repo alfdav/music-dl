@@ -1960,6 +1960,10 @@ def _reconcile_library_rows(db: LibraryDB, *, scan_dirs: list[Path]) -> int:
 def _background_scan(rescan: bool, force: bool = False) -> None:
     """Walk all configured dirs, read tags for unknown files, prune deleted ones."""
     global _scan_running
+    # force re-reads every file; rescan only re-reads files whose identity moved.
+    # Both need a real walk, so never let the directory-signature fast path or
+    # the cached-known rebuild swallow a forced scan.
+    full_walk = rescan or force
     db = None
     _update_scan_progress(**_new_scan_progress(phase="preparing"))
     try:
@@ -2004,7 +2008,7 @@ def _background_scan(rescan: bool, force: bool = False) -> None:
 
         # Per-directory signatures replace the root-only scan_fingerprint skip.
         # Nested moves change subdirectory mtimes, not the configured root.
-        if not rescan and _dir_signatures_unchanged(db, scan_dirs):
+        if not full_walk and _dir_signatures_unchanged(db, scan_dirs):
             print("[library] Directory signatures unchanged — skipping walk")
             db.stamp_complete_identity_rows()
             # This return never reaches the walk backfill. Fill NULL identity
@@ -2091,7 +2095,7 @@ def _background_scan(rescan: bool, force: bool = False) -> None:
             skip_paths=protected,
             on_disk_by_key=on_disk_by_key,
         )
-        if not rescan:
+        if not full_walk:
             known = {canonical_library_path(path) for path in db.known_paths()}
         db.commit()
 
@@ -2172,7 +2176,7 @@ def _background_scan(rescan: bool, force: bool = False) -> None:
                 done=False,
             )
         _flush_scan_records(db, pending)
-        if not rescan:
+        if not full_walk:
             backfilled = _backfill_file_identity(
                 db, disk_paths, scan_dirs, on_disk_by_key,
             )
@@ -2180,8 +2184,9 @@ def _background_scan(rescan: bool, force: bool = False) -> None:
                 print(f"[library] Backfilled file identity for {backfilled} rows")
 
         # Cheap leftover repair after discovery so first progress is the walk,
-        # not a multi-minute NAS mutagen pass over already-tagged rows.
-        if not rescan:
+        # not a multi-minute NAS mutagen pass over already-tagged rows. A forced
+        # scan just re-read every file, so there is nothing left to repair.
+        if not full_walk:
             repaired = _reconcile_library_rows(db, scan_dirs=scan_dirs)
             if repaired:
                 print(f"[library] Repaired metadata for {repaired} cached rows")
@@ -2193,7 +2198,7 @@ def _background_scan(rescan: bool, force: bool = False) -> None:
         dropped = drop_skipped_scan_paths(db)
         if dropped:
             print(f"[library] Dropped {dropped} rows under skipped directories")
-        prune_base = prior_known if rescan else known
+        prune_base = prior_known if full_walk else known
         stale = prune_base - disk_paths
         skipped_stale = {path for path in stale if path_has_skipped_scan_dir(path)}
         unreadable_stale = {path for path in stale if _under_any_dir(path, protected)}

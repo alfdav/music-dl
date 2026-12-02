@@ -561,3 +561,21 @@ def test_force_rescan_still_re_reads_every_file(library_scan_env, monkeypatch):
     lib._background_scan(True, True)
 
     assert [Path(path).name for path in reads] == ["01 Song.wav"]
+
+
+def test_force_alone_re_reads_every_file(library_scan_env, monkeypatch):
+    """force=true must not depend on rescan=true to beat the signature fast path."""
+    lib, root, _ = library_scan_env
+    track = root / "Artist" / "Album" / "01 Song.wav"
+    write_wav(track, 200)
+    lib._scan_running = True
+    lib._background_scan(False)
+    assert lib._scan_progress["phase"] == "done", lib._scan_progress
+
+    reads: list[str] = []
+    monkeypatch.setattr(lib, "_read_metadata", _counting_reader(reads))
+
+    lib._scan_running = True
+    lib._background_scan(False, True)
+
+    assert [Path(path).name for path in reads] == ["01 Song.wav"]
