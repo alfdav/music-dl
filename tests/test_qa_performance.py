@@ -7,7 +7,6 @@ import math
 import textwrap
 
 import pytest
-
 from scripts.qa_performance import (
     ABSOLUTE_MS,
     build_fixture,
