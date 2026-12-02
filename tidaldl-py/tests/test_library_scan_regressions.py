@@ -497,3 +497,148 @@ def test_linux_nfd_named_new_file_is_stored_under_nfc_path(library_scan_env, mon
     assert stored["title"] == "01 Song"
     assert stored["file_inode"] is not None
     assert row["file_inode"] is not None
+
+
+def _counting_reader(reads: list[str]):
+    def reader(path, scan_dirs=None):
+        reads.append(str(path))
+        return fake_metadata(path, scan_dirs)
+
+    return reader
+
+
+def test_rescan_does_not_re_read_unchanged_files(library_scan_env, monkeypatch):
+    """rescan=true re-verifies by identity; untouched files are not re-decoded."""
+    lib, root, _ = library_scan_env
+    track = root / "Artist" / "Album" / "01 Song.wav"
+    write_wav(track, 200)
+    lib._scan_running = True
+    lib._background_scan(False)
+    assert lib._scan_progress["phase"] == "done", lib._scan_progress
+
+    reads: list[str] = []
+    monkeypatch.setattr(lib, "_read_metadata", _counting_reader(reads))
+
+    lib._scan_running = True
+    lib._background_scan(True)
+
+    assert lib._scan_progress["phase"] == "done", lib._scan_progress
+    assert reads == []
+
+
+def test_rescan_re_reads_a_changed_file(library_scan_env, monkeypatch):
+    lib, root, _ = library_scan_env
+    track = root / "Artist" / "Album" / "01 Song.wav"
+    write_wav(track, 200)
+    lib._scan_running = True
+    lib._background_scan(False)
+    assert lib._scan_progress["phase"] == "done", lib._scan_progress
+
+    with open(track, "ab") as handle:
+        handle.write(b"\x00\x00" * 32)
+
+    reads: list[str] = []
+    monkeypatch.setattr(lib, "_read_metadata", _counting_reader(reads))
+
+    lib._scan_running = True
+    lib._background_scan(True)
+
+    assert [Path(path).name for path in reads] == ["01 Song.wav"]
+
+
+def test_force_rescan_still_re_reads_every_file(library_scan_env, monkeypatch):
+    lib, root, _ = library_scan_env
+    track = root / "Artist" / "Album" / "01 Song.wav"
+    write_wav(track, 200)
+    lib._scan_running = True
+    lib._background_scan(False)
+    assert lib._scan_progress["phase"] == "done", lib._scan_progress
+
+    reads: list[str] = []
+    monkeypatch.setattr(lib, "_read_metadata", _counting_reader(reads))
+
+    lib._scan_running = True
+    lib._background_scan(True, True)
+
+    assert [Path(path).name for path in reads] == ["01 Song.wav"]
+
+
+def test_force_alone_re_reads_every_file(library_scan_env, monkeypatch):
+    """force=true must not depend on rescan=true to beat the signature fast path."""
+    lib, root, _ = library_scan_env
+    track = root / "Artist" / "Album" / "01 Song.wav"
+    write_wav(track, 200)
+    lib._scan_running = True
+    lib._background_scan(False)
+    assert lib._scan_progress["phase"] == "done", lib._scan_progress
+
+    reads: list[str] = []
+    monkeypatch.setattr(lib, "_read_metadata", _counting_reader(reads))
+
+    lib._scan_running = True
+    lib._background_scan(False, True)
+
+    assert [Path(path).name for path in reads] == ["01 Song.wav"]
+
+
+def test_rescan_repairs_placeholder_rows_without_re_reading_unchanged_files(
+    library_scan_env, monkeypatch
+):
+    """A selective rescan must still repair placeholder tags in untouched files."""
+    import sqlite3
+
+    lib, root, tmp_path = library_scan_env
+    track = root / "Artist" / "Album" / "01 Song.wav"
+    write_wav(track, 200)
+    lib._scan_running = True
+    lib._background_scan(False)
+    assert lib._scan_progress["phase"] == "done", lib._scan_progress
+
+    conn = sqlite3.connect(tmp_path / "library.db")
+    with conn:
+        conn.execute(
+            "UPDATE scanned"
+            " SET metadata_complete = 0, artist = '', title = '', album = ''"
+        )
+    conn.close()
+
+    reads: list[str] = []
+    monkeypatch.setattr(lib, "_read_metadata", _counting_reader(reads))
+
+    lib._scan_running = True
+    lib._background_scan(True)
+
+    assert lib._scan_progress["phase"] == "done", lib._scan_progress
+    assert [Path(path).name for path in reads] == ["01 Song.wav"]
+    conn = sqlite3.connect(tmp_path / "library.db")
+    row = conn.execute("SELECT artist, title, album FROM scanned").fetchone()
+    conn.close()
+    assert row == ("Artist", "01 Song", "Album")
+
+
+def test_rescan_re_reads_rows_that_had_no_stored_identity(library_scan_env, monkeypatch):
+    """Spelling alignment stamps identity; the row must still be re-read once."""
+    import sqlite3
+
+    lib, root, tmp_path = library_scan_env
+    track = root / "Artist" / "Album" / "01 Song.wav"
+    write_wav(track, 200)
+    lib._scan_running = True
+    lib._background_scan(False)
+    assert lib._scan_progress["phase"] == "done", lib._scan_progress
+
+    conn = sqlite3.connect(tmp_path / "library.db")
+    with conn:
+        conn.execute(
+            "UPDATE scanned SET file_size = NULL, file_mtime = NULL, file_inode = NULL"
+        )
+    conn.close()
+
+    reads: list[str] = []
+    monkeypatch.setattr(lib, "_read_metadata", _counting_reader(reads))
+
+    lib._scan_running = True
+    lib._background_scan(True)
+
+    assert lib._scan_progress["phase"] == "done", lib._scan_progress
+    assert [Path(path).name for path in reads] == ["01 Song.wav"]

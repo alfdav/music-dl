@@ -9,7 +9,6 @@ from pathlib import Path
 from threading import Event, Lock
 from unittest.mock import MagicMock
 
-import pytest
 from mutagen.flac import FLAC
 from tidalapi import Quality, Track
 
@@ -454,6 +453,23 @@ def test_detect_does_not_rename_boxed_flac_to_m4a(tmp_path: Path):
     extracted = tmp_path / "extracted.flac"
     _write_flac(extracted, sample_rate=96000, bit_depth=24)
     assert detect(extracted, ".m4a", codecs="flac") == ".flac"
+
+
+def test_header_sniff_does_not_read_whole_file(tmp_path: Path, monkeypatch):
+    """The 16-byte container check must not pull the file into memory."""
+    from tidal_dl.download import Download
+
+    src = tmp_path / "sniff.flac"
+    src.write_bytes(b"fLaC" + b"\0" * (8 * 1024 * 1024))
+    dl = _download_subject(tmp_path)
+    detect = Download._detect_downloaded_audio_extension.__get__(dl, Download)
+
+    def _forbidden(self, *args, **kwargs):
+        raise AssertionError("header sniffing must not read the whole file")
+
+    monkeypatch.setattr(Path, "read_bytes", _forbidden)
+
+    assert detect(src, ".m4a", codecs="") == ".flac"
 
 
 def test_boxed_flac_fails_closed_when_extract_disabled(tmp_path: Path):

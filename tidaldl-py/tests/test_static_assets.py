@@ -658,3 +658,36 @@ class TestLibraryScanStatusLabel:
         assert "phase === 'discovering'" in js
         assert "phase === 'error'" in js
         assert "previous library kept" in js
+
+
+class TestAssetCacheBustVersion:
+    def test_asset_version_is_stable_between_requests(self, tmp_path, monkeypatch):
+        from tidal_dl import gui
+
+        for name in gui._BUSTED_ASSETS:
+            (tmp_path / name).write_text("/* asset */", encoding="utf-8")
+        monkeypatch.setattr(gui, "_STATIC_DIR", tmp_path)
+
+        first = gui._asset_version()
+
+        assert first.startswith(gui._APP_VERSION)
+        assert gui._asset_version() == first
+
+    def test_asset_version_changes_when_an_asset_mtime_changes(self, tmp_path, monkeypatch):
+        import os
+
+        from tidal_dl import gui
+
+        for name in gui._BUSTED_ASSETS:
+            (tmp_path / name).write_text("/* asset */", encoding="utf-8")
+        monkeypatch.setattr(gui, "_STATIC_DIR", tmp_path)
+        before = gui._asset_version()
+
+        os.utime(tmp_path / "views.js", (2_000_000_000, 2_000_000_000))
+
+        assert gui._asset_version() != before
+
+    def test_index_does_not_bust_assets_by_clock(self):
+        source = (Path(__file__).resolve().parents[1] / "tidal_dl" / "gui" / "__init__.py").read_text()
+        assert "v = str(int(time.time()))" not in source
+        assert "v = _asset_version()" in source
