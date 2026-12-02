@@ -5,10 +5,12 @@ import inspect
 import json
 import math
 import textwrap
+from pathlib import Path
 
 import pytest
 from scripts.qa_performance import (
     ABSOLUTE_MS,
+    _load_baseline,
     build_fixture,
     classify,
     main,
@@ -197,3 +199,12 @@ def test_invalid_baseline_exits_two_before_output(tmp_path, capsys, payload):
     assert exit_code == 2
     assert capsys.readouterr().err == "error: invalid performance baseline\n"
     assert not output.exists()
+
+
+def test_committed_baseline_matches_the_metric_set():
+    baseline = Path(__file__).resolve().parents[1] / "scripts" / "qa_performance.baseline.json"
+
+    loaded = _load_baseline(baseline)
+
+    assert set(loaded) == set(ABSOLUTE_MS)
+    assert all(value > 0 for value in loaded.values())

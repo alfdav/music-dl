@@ -266,7 +266,9 @@ jobs:
         id: probe
         run: >-
           uv run --project tidaldl-py python
-          scripts/qa_performance.py --output "$RUNNER_TEMP/performance.json"
+          scripts/qa_performance.py
+          --baseline scripts/qa_performance.baseline.json
+          --output "$RUNNER_TEMP/performance.json"
 
       - name: Parse performance result
         id: parsed
