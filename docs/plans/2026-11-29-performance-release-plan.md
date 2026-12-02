@@ -191,11 +191,12 @@ Current state: the probe step is `continue-on-error: true`, `classify()` can ret
 Today `--baseline` is never passed and no baseline file exists, so `relative_status` is
 permanently `"calibrating"`.
 
-- [ ] On green `master` after Phase 1, capture and commit
+- [x] On green `master` after Phase 1, capture and commit
       `scripts/qa_performance.baseline.json` (the `p95_ms` object only).
-- [ ] Pass `--baseline scripts/qa_performance.baseline.json` in the workflow.
-- [ ] Verify: a deliberate 30% slowdown on a scratch branch produces `status: regression`
-      and a red job. Then revert it.
+- [x] Pass `--baseline scripts/qa_performance.baseline.json` in the workflow.
+- [~] Verify: a deliberate slowdown produces `status: regression` and a non-zero exit.
+      Proven locally against the committed baseline (grouping forced to 1.0 -> exit 1);
+      the CI-level red run on a scratch branch was not spent.
 
 ---
 
@@ -314,6 +315,6 @@ Recorded so they are not lost, with the evidence that justifies deferring them.
 | Task 1.4 | Full suite 6 failed / 1,557 passed; unmodified `master` fails the same six Unicode NFC/NFD tests (6 failed / 1,551 passed). No new failures. |
 | Tasks 2.1-2.2 | `grouping` metric + 2,000 ms ceiling + non-zero exit on regression + blocking step. Local probe `status: pass`, grouping 11.694 ms. Original implementation on the same fixture: 8,737 ms, so the gate fails it by 4x. |
 | Tasks 3.1-3.3 | Bounded header read; asset token = version + newest mtime; rescan re-reads only changed / missing / legacy rows, with `force=true` for the old behaviour. Full suite 6 failed / 1,558 passed. |
-| Task 2.3 | **Pending.** The baseline artifact must be captured from a CI run after the metric lands on `master`. |
+| Task 2.3 | Baseline captured from master run 46779177445 (pagination 21.863, search 74.197, artists 57.591, grouping 14.193 ms), committed as `scripts/qa_performance.baseline.json` with `--baseline` wired into the workflow ([#236](https://github.com/alfdav/music-dl/pull/236)). |
 
 Deviations: Phase 2 shipped as one PR including task 3.3 (rescan), with its own scan-suite tests rather than deferring it.
