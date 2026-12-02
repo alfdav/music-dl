@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 from scripts.qa_performance import (
     ABSOLUTE_MS,
+    RUNNER_ENVELOPE_MS,
     _load_baseline,
     build_fixture,
     classify,
@@ -50,12 +51,33 @@ def test_missing_baseline_is_calibrating_but_passes_absolute_limits():
 
 def test_material_relative_regression_requires_percent_and_delta():
     result = classify(
-        {"pagination": 11.0, "search": 4.0, "artists": 6.0, "grouping": 1.0},
-        baseline={"pagination": 8.0, "search": 4.0, "artists": 6.0, "grouping": 1.0},
+        {"pagination": 130.0, "search": 4.0, "artists": 6.0, "grouping": 1.0},
+        baseline={"pagination": 100.0, "search": 4.0, "artists": 6.0, "grouping": 1.0},
     )
 
     assert result.status == "regression"
     assert result.relative_status == "regression"
+
+
+def test_runner_noise_inside_envelope_is_not_a_regression():
+    """A fast baseline sample must not turn ordinary runner spread into red."""
+    result = classify(
+        {"pagination": 64.0, "search": 150.0, "artists": 200.0, "grouping": 14.0},
+        baseline={
+            "pagination": 21.863,
+            "search": 74.197,
+            "artists": 57.591,
+            "grouping": 14.193,
+        },
+    )
+
+    assert result.status == "pass"
+    assert result.relative_status == "pass"
+
+
+def test_runner_envelope_stays_below_absolute_ceilings():
+    for name, ceiling in ABSOLUTE_MS.items():
+        assert RUNNER_ENVELOPE_MS[name] < ceiling, name
 
 
 def test_grouping_ceiling_catches_the_all_pairs_regression():
@@ -166,11 +188,11 @@ def test_regression_status_exits_non_zero(tmp_path, monkeypatch):
     monkeypatch.setattr(
         qa,
         "run_probe",
-        lambda: {"pagination": 8.0, "search": 4.0, "artists": 6.0, "grouping": 1.0},
+        lambda: {"pagination": 130.0, "search": 4.0, "artists": 6.0, "grouping": 1.0},
     )
     baseline = tmp_path / "baseline.json"
     baseline.write_text(
-        json.dumps({"pagination": 4.0, "search": 4.0, "artists": 6.0, "grouping": 1.0}),
+        json.dumps({"pagination": 100.0, "search": 4.0, "artists": 6.0, "grouping": 1.0}),
         encoding="utf-8",
     )
 
