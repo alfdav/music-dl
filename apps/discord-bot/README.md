@@ -22,7 +22,8 @@ resolve, playable URL, and download job goes through the backend's
   `all`. `/playlist list`, `/playlist switch`, and `/playlist add` provide
   the same saved-playlist control from slash commands.
 - **Voice playback** via `@discordjs/voice`, `libsodium-wrappers`, and
-  `@discordjs/opus`. DAVE (v=8) voice protocol is supported through
+  `opusscript` (pure JS/WASM Opus encoder, so Bun upgrades never break
+  native-module ABI matching). DAVE (v=8) voice protocol is supported through
   `@snazzah/davey`.
 - **Never downloads on `/play`.** `/play` resolves and queues; `/download`
   is the only command that kicks off a download job.
@@ -215,7 +216,7 @@ Discord gateway, a real filesystem, or the real user config directory.
   in the target voice channel. If permissions are correct, restart the
   bot to clear any stale Discord voice session from a previous process.
 - **Voice protocol, encryption, or Opus errors** — run `bun install` in
-  `apps/discord-bot` so `@discordjs/opus`, `libsodium-wrappers`, and
+  `apps/discord-bot` so `opusscript`, `libsodium-wrappers`, and
   `@snazzah/davey` dependencies are present.
 - **Backend returns `401` to every bot request** — the bot and backend
   are using different shared tokens. `MUSIC_DL_BOT_TOKEN` takes

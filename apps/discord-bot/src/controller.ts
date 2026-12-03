@@ -94,7 +94,7 @@ export async function handleControllerInteraction(
 
   const authz = ensureAuthorized(interaction, deps.config);
   if (!authz.ok) {
-    await replyPrivate(interaction, "You are not allowed to control DJAI.");
+    await replyPrivateSafe(interaction, "You are not allowed to control DJAI.", deps);
     return true;
   }
 
@@ -110,7 +110,7 @@ export async function handleControllerInteraction(
     await handleModal(interaction, deps);
   } catch (error) {
     deps.logger?.error("controller interaction failed:", error);
-    await replyPrivate(interaction, "DJAI remote action failed. Try again.");
+    await replyPrivateSafe(interaction, "DJAI remote action failed. Try again.", deps);
   }
   return true;
 }
@@ -413,6 +413,23 @@ async function replyPrivate(
     await interaction.reply(payload);
   } else {
     await interaction.followUp(payload);
+  }
+}
+
+/**
+ * Fallback reply that must never throw: a late ACK (DiscordAPIError 10062
+ * Unknown interaction) or an expired token would otherwise surface as an
+ * unhandled rejection and kill the bot.
+ */
+async function replyPrivateSafe(
+  interaction: ButtonInteraction | StringSelectMenuInteraction | ModalSubmitInteraction,
+  content: string,
+  deps: CommandDeps,
+): Promise<void> {
+  try {
+    await replyPrivate(interaction, content);
+  } catch (error) {
+    deps.logger?.error("controller fallback reply failed:", error);
   }
 }
 
