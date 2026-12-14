@@ -312,7 +312,7 @@ function loadGroupingDecisionPayload() {
   return new Function(`${helperSource[0]}\nreturn _groupingDecisionPayload;`)();
 }
 
-function loadDownloadHistoryRenderer(api) {
+function loadDownloadHistoryRenderer(api, deps = {}) {
   const rendererSource = viewsSource.match(
     /async function loadDownloadHistory\(container\) \{[\s\S]*?\n\}\n\n\/\/ ---- SETTINGS VIEW ----/,
   );
@@ -321,51 +321,149 @@ function loadDownloadHistoryRenderer(api) {
   function element(tag) {
     return {
       tag,
+      className: '',
       children: [],
       style: {},
-      classList: { add() {}, remove() {} },
+      attributes: {},
+      listeners: {},
+      disabled: false,
+      hidden: false,
+      classList: {
+        add(...names) {
+          const set = new Set(String(this._owner.className || '').split(/\s+/).filter(Boolean));
+          names.forEach(n => set.add(n));
+          this._owner.className = [...set].join(' ');
+        },
+        remove(...names) {
+          const set = new Set(String(this._owner.className || '').split(/\s+/).filter(Boolean));
+          names.forEach(n => set.delete(n));
+          this._owner.className = [...set].join(' ');
+        },
+      },
       appendChild(child) { this.children.push(child); return child; },
-      removeChild(child) { this.children.splice(this.children.indexOf(child), 1); },
-      addEventListener() {},
+      removeChild(child) {
+        const idx = this.children.indexOf(child);
+        if (idx >= 0) this.children.splice(idx, 1);
+        return child;
+      },
+      setAttribute(name, value) { this.attributes[name] = String(value); },
+      getAttribute(name) { return Object.prototype.hasOwnProperty.call(this.attributes, name) ? this.attributes[name] : null; },
+      addEventListener(type, fn) {
+        this.listeners[type] = this.listeners[type] || [];
+        this.listeners[type].push(fn);
+      },
+      click() {
+        const event = { stopPropagation() {}, preventDefault() {} };
+        if (typeof this.onclick === 'function') this.onclick(event);
+        (this.listeners.click || []).forEach(fn => fn(event));
+      },
+      querySelector(sel) { return this.querySelectorAll(sel)[0] || null; },
+      querySelectorAll(sel) {
+        const cls = sel.startsWith('.') ? sel.slice(1) : sel;
+        const matches = [];
+        const visit = (child) => {
+          if (String(child.className || '').split(/\s+/).includes(cls)) matches.push(child);
+          (child.children || []).forEach(visit);
+        };
+        this.children.forEach(visit);
+        return matches;
+      },
       set textContent(value) { this._text = String(value); this.children = []; },
       get textContent() { return (this._text || '') + this.children.map(child => child.textContent).join(''); },
       get firstChild() { return this.children[0] || null; },
     };
   }
+  function makeEl(tag) {
+    const el = element(tag);
+    el.classList._owner = el;
+    return el;
+  }
 
-  const h = (tag, props = {}) => {
-    const node = element(tag);
+  const h = (tag, props = {}, ...children) => {
+    const node = makeEl(tag);
     Object.assign(node, props);
+    children.forEach(child => {
+      if (typeof child === 'string' || typeof child === 'number') {
+        const t = makeEl('#text');
+        t.textContent = String(child);
+        node.appendChild(t);
+      } else if (child) {
+        node.appendChild(child);
+      }
+    });
     return node;
   };
   const textEl = (tag, text, className) => {
-    const node = element(tag);
+    const node = makeEl(tag);
     node.textContent = text;
     if (className) node.className = className;
     return node;
   };
 
+  const _dlStats = deps._dlStats || { active: 0, queued: 0, done: 0, failed: 0 };
+  const doc = deps.document || {
+    getElementById: () => null,
+    querySelectorAll: () => [],
+  };
+
   return new Function(
     'api',
+    'apiTidal',
+    'document',
     'h',
     'textEl',
+    'svgIcon',
     '_dlArtThumb',
+    '_dlStats',
+    '_dlHistoryFilter',
+    '_updateDlSummary',
+    '_syncDlQueueControlsVisibility',
     'qualityClass',
     'qualityLabel',
     'qualityTitle',
     '_timeAgo',
-    `const ICONS = {};
+    'toast',
+    '_ensureGlobalSSE',
+    'refreshActiveDownloads',
+    '_revealActionLabel',
+    '_revealedToastText',
+    'inlineConfirm',
+    'showContextMenu',
+    'navigate',
+    'playTrack',
+    '_cloneQueueTrack',
+    'state',
+    `const ICONS = { music: '<svg></svg>', folder: '<svg></svg>' };
+let _queueEntrySeq = 0;
 ${rendererSource[0]}
 return loadDownloadHistory;`,
   )(
     api,
+    deps.apiTidal || (async () => ({})),
+    doc,
     h,
     textEl,
-    () => element('div'),
+    () => makeEl('span'),
+    () => makeEl('div'),
+    _dlStats,
+    deps._dlHistoryFilter || 'all',
+    deps._updateDlSummary || (() => {}),
+    deps._syncDlQueueControlsVisibility || (() => {}),
     () => 'hires',
     () => 'HI-RES',
     () => '',
     ts => (ts ? String(ts) : ''),
+    deps.toast || (() => {}),
+    deps._ensureGlobalSSE || (() => {}),
+    deps.refreshActiveDownloads || (() => {}),
+    () => 'Reveal',
+    () => 'Revealed',
+    () => {},
+    () => {},
+    () => {},
+    () => {},
+    t => ({ ...t }),
+    { queueOriginal: [], queue: [], queueIndex: -1 },
   );
 }
 
@@ -377,6 +475,17 @@ function historyPaintContainer() {
     removeChild(child) {
       const index = this.children.indexOf(child);
       if (index >= 0) this.children.splice(index, 1);
+    },
+    querySelector(sel) { return this.querySelectorAll(sel)[0] || null; },
+    querySelectorAll(sel) {
+      const cls = sel.startsWith('.') ? sel.slice(1) : sel;
+      const matches = [];
+      const visit = (child) => {
+        if (String(child.className || '').split(/\s+/).includes(cls)) matches.push(child);
+        (child.children || []).forEach(visit);
+      };
+      this.children.forEach(visit);
+      return matches;
     },
   };
 }
@@ -431,27 +540,81 @@ describe('album grouping review decisions', () => {
 describe('download history decisions', () => {
   test('failed download history visibly renders persisted error reason', async () => {
     const reason = 'Quality mismatch: requested HI_RES_LOSSLESS but received HIGH with codec aac.';
-    const loadDownloadHistory = loadDownloadHistoryRenderer(async () => ({
-      downloads: [{ track_id: 118, name: 'Song', status: 'error', error: reason }],
-    }));
+    const retried = [];
+    const loadDownloadHistory = loadDownloadHistoryRenderer(
+      async () => ({
+        downloads: [{ track_id: 118, name: 'Song', status: 'error', error: reason }],
+      }),
+      {
+        apiTidal: async (path, opts) => {
+          retried.push({ path, opts });
+          return { status: 'queued' };
+        },
+      },
+    );
     const container = historyPaintContainer();
 
     await loadDownloadHistory(container);
 
-    expect(container.children[0].textContent).toContain(reason);
-    expect(container.children[0].textContent).toContain('Failed');
-    expect(container.children[0].textContent).toContain('Retry');
+    const card = container.children[0];
+    const retryBtn = card.querySelector('.dl-retry-btn');
+    expect(card.className).toContain('dl-card-error');
+    expect(card.textContent).toContain(reason);
+    expect(card.textContent).toContain('Failed');
+    expect(retryBtn).toBeTruthy();
+    expect(retryBtn.textContent).toBe('Retry');
+    expect(retryBtn.disabled).toBe(false);
+
+    await retryBtn.click();
+    expect(retried).toEqual([
+      { path: '/download', opts: { method: 'POST', body: { track_ids: [118] } } },
+    ]);
   });
 
   test('failed download history without a reason retains retry controls', async () => {
+    const retried = [];
+    const loadDownloadHistory = loadDownloadHistoryRenderer(
+      async () => ({
+        downloads: [{ track_id: 118, name: 'Song', status: 'error', error: '' }],
+      }),
+      {
+        apiTidal: async (path, opts) => {
+          retried.push({ path, opts });
+          return { status: 'queued' };
+        },
+      },
+    );
+    const container = historyPaintContainer();
+
+    await loadDownloadHistory(container);
+
+    const card = container.children[0];
+    const retryBtn = card.querySelector('.dl-retry-btn');
+    expect(card.className).toContain('dl-card-error');
+    expect(card.textContent).toBe('SongFailedRetry');
+    expect(card.querySelector('.dl-error-line')).toBeNull();
+    expect(retryBtn).toBeTruthy();
+    expect(retryBtn.disabled).toBe(false);
+
+    await retryBtn.click();
+    expect(retried).toEqual([
+      { path: '/download', opts: { method: 'POST', body: { track_ids: [118] } } },
+    ]);
+  });
+
+  test('unavailable download history card gets error styling and usable retry control', async () => {
     const loadDownloadHistory = loadDownloadHistoryRenderer(async () => ({
-      downloads: [{ track_id: 118, name: 'Song', status: 'error', error: '' }],
+      downloads: [{ track_id: 222, name: 'Gone Track', status: 'unavailable', error: 'Removed from Tidal' }],
     }));
     const container = historyPaintContainer();
 
     await loadDownloadHistory(container);
 
-    expect(container.children[0].textContent).toBe('SongFailedRetry');
+    const card = container.children[0];
+    expect(card.className).toContain('dl-card-error');
+    expect(card.textContent).toContain('Unavailable');
+    expect(card.textContent).toContain('Removed from Tidal');
+    expect(card.querySelector('.dl-retry-btn').disabled).toBe(false);
   });
 
   test('history payload with two done items paints both cards, newest first', async () => {
@@ -831,10 +994,25 @@ describe('recent history view decisions', () => {
 });
 
 function loadApplyQueueCountsFromEvent() {
-  const helperSource = viewsSource.match(
-    /function applyQueueCountsFromEvent\(data\) \{[\s\S]*?\n\}/,
-  );
-  if (!helperSource) throw new Error('applyQueueCountsFromEvent not found');
+  const start = viewsSource.indexOf('function setDlBadge(count) {');
+  const end = viewsSource.indexOf('function applyActiveSnapshot(');
+  if (start < 0 || end <= start) throw new Error('download queue count helpers not found');
+  const helperBlock = viewsSource.slice(start, end);
+
+  function classListForNode(node) {
+    return {
+      add(...names) {
+        const set = new Set(String(node.className || '').split(/\s+/).filter(Boolean));
+        names.forEach(n => set.add(n));
+        node.className = [...set].join(' ');
+      },
+      remove(...names) {
+        const set = new Set(String(node.className || '').split(/\s+/).filter(Boolean));
+        names.forEach(n => set.delete(n));
+        node.className = [...set].join(' ');
+      },
+    };
+  }
 
   const summary = {
     className: 'dl-card dl-batch-summary',
@@ -867,30 +1045,320 @@ function loadApplyQueueCountsFromEvent() {
       this.children.unshift(node);
     },
   };
+  const activeLabel = { textContent: 'Active · 0' };
+  const summarySub = { textContent: '' };
+  const queueControls = { hidden: true };
   const badge = { textContent: '2', style: { display: '' } };
-  const h = (tag, props = {}) => ({ tag, ...props, children: [], appendChild(child) { this.children.push(child); return child; } });
+  const h = (tag, props = {}) => {
+    const node = { tag, ...props, children: [], appendChild(child) { this.children.push(child); return child; } };
+    node.classList = classListForNode(node);
+    return node;
+  };
   const textEl = (tag, value, className) => ({ tag, textContent: value, className });
-  const fn = new Function(
+  const doc = {
+    getElementById(id) {
+      if (id === 'dl-active') return activeEl;
+      if (id === 'dl-badge') return badge;
+      if (id === 'dl-active-label') return activeLabel;
+      if (id === 'dl-summary-sub') return summarySub;
+      if (id === 'dl-queue-controls') return queueControls;
+      return null;
+    },
+  };
+  const loaded = new Function(
     'document',
     'h',
     'textEl',
-    'setDlBadge',
     '_setQueuePaused',
     '_queuedLabel',
-    `${helperSource[0]}\nreturn applyQueueCountsFromEvent;`,
+    `${helperBlock}\nreturn { applyQueueCountsFromEvent, _dlStats };`,
   )(
-    { getElementById: id => (id === 'dl-active' ? activeEl : null) },
+    doc,
     h,
     textEl,
-    count => {
-      badge.textContent = count;
-      badge.style.display = count > 0 ? '' : 'none';
-    },
     () => {},
     count => count + (count === 1 ? ' track queued' : ' tracks queued'),
   );
 
-  return { fn, dom: { summary, activeEl, badge } };
+  return {
+    fn: loaded.applyQueueCountsFromEvent,
+    stats: loaded._dlStats,
+    dom: { summary, activeEl, badge, activeLabel, summarySub, queueControls },
+  };
+}
+
+function createDownloadsHarness(opts = {}) {
+  const start = viewsSource.indexOf('const _downloading = new Set();');
+  const end = viewsSource.indexOf('// ---- SETTINGS VIEW ----');
+  if (start < 0 || end <= start) throw new Error('downloads view block not found');
+  const block = viewsSource.slice(start, end);
+
+  function classList(node) {
+    return {
+      add(...names) {
+        const set = new Set(String(node.className || '').split(/\s+/).filter(Boolean));
+        names.forEach(n => set.add(n));
+        node.className = [...set].join(' ');
+      },
+      remove(...names) {
+        const set = new Set(String(node.className || '').split(/\s+/).filter(Boolean));
+        names.forEach(n => set.delete(n));
+        node.className = [...set].join(' ');
+      },
+      contains(name) {
+        return String(node.className || '').split(/\s+/).includes(name);
+      },
+    };
+  }
+
+  function matchesSelector(node, selector) {
+    if (!node || typeof node !== 'object') return false;
+    const attrMatch = selector.match(/^\[([^=\]]+)="([^"]*)"\]$/);
+    if (attrMatch) {
+      return node.getAttribute(attrMatch[1]) === attrMatch[2];
+    }
+    if (selector === '.dl-card:not(.dl-batch-summary):not(.dl-empty)') {
+      return node.classList.contains('dl-card')
+        && !node.classList.contains('dl-batch-summary')
+        && !node.classList.contains('dl-empty');
+    }
+    if (selector === '.dl-clear-btn[data-clear-status]') {
+      return node.classList.contains('dl-clear-btn') && node.getAttribute('data-clear-status') != null;
+    }
+    if (selector.startsWith('#')) return node.id === selector.slice(1);
+    if (selector.startsWith('.')) return node.classList.contains(selector.slice(1));
+    return node.tag === selector;
+  }
+
+  function makeNode(tag) {
+    const node = {
+      tag,
+      id: '',
+      className: '',
+      children: [],
+      parentNode: null,
+      style: {},
+      attributes: {},
+      listeners: {},
+      disabled: false,
+      hidden: false,
+      appendChild(child) {
+        if (child.parentNode) child.parentNode.removeChild(child);
+        child.parentNode = this;
+        this.children.push(child);
+        return child;
+      },
+      prepend(child) {
+        if (child.parentNode) child.parentNode.removeChild(child);
+        child.parentNode = this;
+        this.children.unshift(child);
+        return child;
+      },
+      removeChild(child) {
+        const idx = this.children.indexOf(child);
+        if (idx >= 0) this.children.splice(idx, 1);
+        child.parentNode = null;
+        return child;
+      },
+      remove() {
+        if (this.parentNode) this.parentNode.removeChild(this);
+      },
+      setAttribute(k, v) { this.attributes[k] = String(v); },
+      getAttribute(k) {
+        if (Object.prototype.hasOwnProperty.call(this.attributes, k)) return this.attributes[k];
+        if (Object.prototype.hasOwnProperty.call(this, k) && this[k] != null) return String(this[k]);
+        return null;
+      },
+      addEventListener(type, fn) {
+        this.listeners[type] = this.listeners[type] || [];
+        this.listeners[type].push(fn);
+      },
+      async click() {
+        const ev = { stopPropagation() {}, preventDefault() {} };
+        if (typeof this.onclick === 'function') await this.onclick(ev);
+        for (const fn of this.listeners.click || []) await fn(ev);
+      },
+      querySelector(sel) { return this.querySelectorAll(sel)[0] || null; },
+      querySelectorAll(sel) {
+        const out = [];
+        const visit = (n) => {
+          if (matchesSelector(n, sel)) out.push(n);
+          (n.children || []).forEach(visit);
+        };
+        this.children.forEach(visit);
+        return out;
+      },
+      set textContent(v) { this._text = String(v); this.children = []; },
+      get textContent() { return (this._text || '') + this.children.map(c => c.textContent).join(''); },
+      get firstChild() { return this.children[0] || null; },
+    };
+    node.classList = classList(node);
+    return node;
+  }
+
+  const h = (tag, props = {}, ...children) => {
+    const node = makeNode(tag);
+    Object.assign(node, props);
+    for (const [k, v] of Object.entries(props)) {
+      if (k.includes('-') && v != null) node.setAttribute(k, v);
+    }
+    children.forEach(child => {
+      if (typeof child === 'string' || typeof child === 'number') {
+        const t = makeNode('#text');
+        t.textContent = String(child);
+        node.appendChild(t);
+      } else if (child) {
+        node.appendChild(child);
+      }
+    });
+    return node;
+  };
+  const textEl = (tag, value, className) => h(tag, { textContent: value, className: className || '' });
+
+  const root = makeNode('div');
+  const badge = h('span', { id: 'dl-badge', textContent: '0' });
+  badge.style.display = 'none';
+  root.appendChild(badge);
+  const viewContainer = h('div', { id: 'view' });
+  root.appendChild(viewContainer);
+
+  const document = {
+    getElementById(id) {
+      const find = (n) => {
+        if (n.id === id) return n;
+        for (const c of n.children || []) {
+          const hit = find(c);
+          if (hit) return hit;
+        }
+        return null;
+      };
+      return find(root);
+    },
+    querySelector(sel) { return root.querySelector(sel); },
+    querySelectorAll(sel) { return root.querySelectorAll(sel); },
+  };
+
+  const toasts = [];
+  const confirmations = [];
+  const apiCalls = [];
+  const timers = [];
+  let nextTimerId = 1;
+  const sseInstances = [];
+  let pendingConfirm = null;
+
+  class FakeEventSource {
+    constructor(url) {
+      this.url = url;
+      this.onmessage = null;
+      this.onerror = null;
+      this.closed = false;
+      sseInstances.push(this);
+    }
+    emit(payload) {
+      if (this.onmessage) this.onmessage({ data: JSON.stringify(payload) });
+    }
+    close() { this.closed = true; }
+  }
+
+  const fakeSetTimeout = (fn, ms) => {
+    const entry = { id: nextTimerId++, fn, ms, cleared: false };
+    timers.push(entry);
+    return entry.id;
+  };
+  const fakeClearTimeout = (id) => {
+    const entry = timers.find(t => t.id === id);
+    if (entry) entry.cleared = true;
+  };
+
+  const apiFn = async (path, callOpts) => {
+    apiCalls.push({ path, opts: callOpts });
+    if (opts.api) return opts.api(path, callOpts);
+    return {};
+  };
+
+  const exports = new Function(
+    'document', 'h', 'textEl', 'svgIcon', 'ICONS', 'artGradient',
+    'api', 'apiTidal', 'toast', 'inlineConfirm', 'showContextMenu',
+    'qualityClass', 'qualityLabel', 'qualityTitle',
+    '_revealActionLabel', '_revealedToastText',
+    'navigate', 'playTrack', 'state', 'CSS', 'EventSource',
+    'setTimeout', 'clearTimeout',
+    `${block}
+return {
+  renderDownloads,
+  loadDownloadHistory,
+  updateActiveDownload,
+  applyActiveSnapshot,
+  applyQueueCountsFromEvent,
+  refreshActiveDownloads,
+  refreshDlBadge,
+  _dlStats,
+  getSSE: () => _globalSSE,
+};`,
+  )(
+    document,
+    h,
+    textEl,
+    () => makeNode('span'),
+    { close: '<svg/>', check: '<svg/>', music: '<svg/>', folder: '<svg/>' },
+    () => 'linear-gradient(#000, #111)',
+    apiFn,
+    opts.apiTidal || (async () => ({})),
+    (message, type) => toasts.push({ message, type }),
+    (message, onYes) => {
+      confirmations.push({ message, onYes });
+      if (opts.autoConfirm !== false) {
+        pendingConfirm = Promise.resolve(onYes());
+        return pendingConfirm;
+      }
+    },
+    () => {},
+    () => 'lossless',
+    q => String(q || ''),
+    q => String(q || ''),
+    () => 'Reveal',
+    () => 'Revealed',
+    () => {},
+    () => {},
+    { queueOriginal: [], queue: [], queueIndex: -1 },
+    { escape: s => s },
+    FakeEventSource,
+    fakeSetTimeout,
+    fakeClearTimeout,
+  );
+
+  async function flushMicrotasks() {
+    if (pendingConfirm) {
+      const p = pendingConfirm;
+      pendingConfirm = null;
+      await p;
+    }
+    for (let i = 0; i < 6; i++) await Promise.resolve();
+  }
+
+  async function flushTimers(maxMs = 500) {
+    const due = timers.filter(t => !t.cleared && t.ms <= maxMs);
+    for (const t of due) {
+      t.cleared = true;
+      await t.fn();
+    }
+    await flushMicrotasks();
+  }
+
+  return {
+    ...exports,
+    root,
+    viewContainer,
+    badge,
+    document,
+    toasts,
+    confirmations,
+    apiCalls,
+    timers,
+    sseInstances,
+    flushMicrotasks,
+    flushTimers,
+  };
 }
 
 describe('download badge and requeue decisions', () => {
@@ -907,11 +1375,90 @@ describe('download badge and requeue decisions', () => {
     expect(viewsSource).not.toMatch(/updateDlBadge\(resp\.count\)/);
   });
 
-  test('clear history buttons refresh the Downloads badge', () => {
-    const clearBlock = viewsSource.split("['Failed', 'Done', 'All'].forEach(label => {")[1];
-    expect(clearBlock).toBeTruthy();
-    expect(clearBlock).toContain("await api('/downloads/history' + qs, { method: 'DELETE' })");
-    expect(clearBlock).toContain('refreshDlBadge()');
+  test('clear history buttons refresh counts and badge while preserving unrelated history', async () => {
+    let history = [
+      { track_id: 1, name: 'Done Track', status: 'done', finished_at: 200 },
+      { track_id: 2, name: 'Failed Track', status: 'error', error: 'HTTP 500', finished_at: 190 },
+    ];
+    let activeCount = 3;
+
+    const harness = createDownloadsHarness({
+      api: async (path, opts) => {
+        if (path === '/downloads/history' && opts?.method === 'DELETE') {
+          history = [];
+          return { deleted: 1 };
+        }
+        if (path === '/downloads/history') return { downloads: history.slice() };
+        if (path === '/downloads/history?status=error' && opts?.method === 'DELETE') {
+          history = history.filter(item => item.status !== 'error' && item.status !== 'unavailable');
+          return { deleted: 1 };
+        }
+        if (path === '/downloads/history?status=done' && opts?.method === 'DELETE') {
+          history = history.filter(item => item.status !== 'done');
+          return { deleted: 1 };
+        }
+        if (path === '/downloads/active/snapshot') return { active: [], queued_count: 0 };
+        if (path === '/downloads/queue-state') return { active_count: activeCount, paused: false };
+        return {};
+      },
+    });
+
+    harness.renderDownloads(harness.viewContainer);
+    await harness.flushTimers();
+    await Promise.resolve();
+
+    const clearFailedBtn = harness.document.querySelector('[data-clear-status="error"]');
+    const clearDoneBtn = harness.document.querySelector('[data-clear-status="done"]');
+    const clearAllBtn = harness.document.querySelector('[data-clear-status="all"]');
+    const historyEl = harness.document.getElementById('dl-history');
+    const summarySub = harness.document.getElementById('dl-summary-sub');
+
+    expect(clearFailedBtn.disabled).toBe(false);
+    expect(clearDoneBtn.disabled).toBe(false);
+    expect(clearAllBtn.disabled).toBe(false);
+    expect(summarySub.textContent).toContain('1 completed');
+    expect(summarySub.textContent).toContain('1 failed');
+
+    // Clear Failed preserves Done item and refreshes badge
+    activeCount = 2;
+    await clearFailedBtn.click();
+    await harness.flushMicrotasks();
+    expect(historyEl.textContent).toContain('Done Track');
+    expect(historyEl.textContent).not.toContain('Failed Track');
+    expect(summarySub.textContent).toContain('1 completed');
+    expect(summarySub.textContent).not.toContain('failed');
+    expect(clearFailedBtn.disabled).toBe(true);
+    expect(clearDoneBtn.disabled).toBe(false);
+    expect(harness.badge.textContent).toBe('2');
+
+    // Clear Done when a failed entry exists preserves failed entry and refreshes badge
+    history = [
+      { track_id: 3, name: 'Done Again', status: 'done', finished_at: 210 },
+      { track_id: 4, name: 'Still Failed', status: 'error', error: 'Timeout', finished_at: 205 },
+    ];
+    await harness.loadDownloadHistory(historyEl);
+    activeCount = 1;
+    await clearDoneBtn.click();
+    await harness.flushMicrotasks();
+    expect(historyEl.textContent).toContain('Still Failed');
+    expect(historyEl.textContent).not.toContain('Done Again');
+    expect(summarySub.textContent).toContain('1 failed');
+    expect(summarySub.textContent).not.toContain('completed');
+    expect(clearDoneBtn.disabled).toBe(true);
+    expect(clearFailedBtn.disabled).toBe(false);
+    expect(harness.badge.textContent).toBe('1');
+
+    // Clear All removes remaining history and refreshes badge to 0
+    activeCount = 0;
+    await clearAllBtn.click();
+    await harness.flushMicrotasks();
+    expect(historyEl.textContent).toContain('No downloads yet');
+    expect(summarySub.textContent).toBe('All clear');
+    expect(clearAllBtn.disabled).toBe(true);
+    expect(clearFailedBtn.disabled).toBe(true);
+    expect(clearDoneBtn.disabled).toBe(true);
+    expect(harness.badge.textContent).toBe('0');
+    expect(harness.badge.style.display).toBe('none');
   });
 
   test('Cancel All clears the queued summary without waiting for SSE', () => {
@@ -941,9 +1488,23 @@ describe('download badge and requeue decisions', () => {
     expect(viewsSource).toContain('function applyQueueCountsFromEvent(');
   });
 
-  test('applyQueueCountsFromEvent removes the queued summary when a claim lowers queued_count', () => {
+  test('applyQueueCountsFromEvent avoids double-counting queued items, removes summary, and updates badge', () => {
     const apply = loadApplyQueueCountsFromEvent();
-    const { summary, activeEl, badge } = apply.dom;
+    const { summary, activeEl, badge, activeLabel, summarySub, queueControls } = apply.dom;
+
+    apply.fn({
+      type: 'progress',
+      queued_count: 4,
+      active_count: 5,
+      paused: false,
+    });
+
+    expect(apply.stats.active).toBe(1);
+    expect(apply.stats.queued).toBe(4);
+    expect(activeLabel.textContent).toBe('Active · 5');
+    expect(summarySub.textContent).toBe('1 active · 4 queued');
+    expect(badge.textContent).toBe(5);
+    expect(queueControls.hidden).toBe(false);
 
     apply.fn({
       type: 'progress',
@@ -952,10 +1513,215 @@ describe('download badge and requeue decisions', () => {
       paused: false,
     });
 
+    expect(apply.stats.active).toBe(1);
+    expect(apply.stats.queued).toBe(0);
+    expect(activeLabel.textContent).toBe('Active · 1');
+    expect(summarySub.textContent).toBe('1 active');
     expect(summary.removed).toBe(true);
     expect(activeEl.children).not.toContain(summary);
     expect(badge.textContent).toBe(1);
     expect(badge.style.display).toBe('');
+  });
+
+  test('updateActiveDownload resets queued count when clearing an empty active container', () => {
+    const harness = createDownloadsHarness({
+      api: async (path) => {
+        if (path === '/downloads/history') return { downloads: [] };
+        if (path === '/downloads/active/snapshot') return { active: [], queued_count: 0 };
+        if (path === '/downloads/queue-state') return { active_count: 0, paused: false };
+        return {};
+      },
+    });
+    harness.renderDownloads(harness.viewContainer);
+    const activeEl = harness.document.getElementById('dl-active');
+
+    harness.applyQueueCountsFromEvent({ type: 'progress', queued_count: 2, active_count: 3, paused: false });
+    harness.updateActiveDownload(activeEl, { type: 'progress', track_id: 99, name: 'Last Track', status: 'downloading' });
+    // Simulate queued summary already removed before final track finishes
+    const batchSummary = activeEl.querySelector('.dl-batch-summary');
+    if (batchSummary) batchSummary.remove();
+
+    harness.updateActiveDownload(activeEl, { type: 'complete', track_id: 99 });
+
+    expect(harness._dlStats.active).toBe(0);
+    expect(harness._dlStats.queued).toBe(0);
+    expect(harness.document.getElementById('dl-summary-sub').textContent).toBe('All clear');
+    expect(harness.document.getElementById('dl-active-label').textContent).toBe('Active · 0');
+    expect(harness.document.getElementById('dl-queue-controls').hidden).toBe(true);
+  });
+
+  test('Cancel All distinguishes immediate, deferred, zero-count, error, and late reconciliation', async () => {
+    let cancelBehavior = async () => ({ status: 'cancelled', count: 2, active_count: 0 });
+    let snapshotPayload = {
+      active: [{ track_id: 101, name: 'Track One', status: 'downloading', progress: 40 }],
+      queued_count: 2,
+    };
+    let queueStatePayload = { active_count: 3, paused: false };
+    let historyPayload = { downloads: [] };
+
+    const harness = createDownloadsHarness({
+      api: async (path, opts) => {
+        if (path === '/downloads/cancel' && opts?.method === 'POST') return cancelBehavior();
+        if (path === '/downloads/active/snapshot') return snapshotPayload;
+        if (path === '/downloads/queue-state') return queueStatePayload;
+        if (path === '/downloads/history') return historyPayload;
+        return {};
+      },
+    });
+
+    harness.renderDownloads(harness.viewContainer);
+    await harness.flushTimers();
+    await Promise.resolve();
+
+    const cancelAllBtn = harness.document.querySelector('.dl-ctrl-cancel');
+    expect(cancelAllBtn).toBeTruthy();
+
+    // 1. Deferred response
+    cancelBehavior = async () => ({ status: 'deferred', count: 0, active_count: 1, deferred: true });
+    await cancelAllBtn.click();
+    await harness.flushMicrotasks();
+    expect(harness.toasts.at(-1)).toEqual({ message: 'Cancellation pending...', type: 'info' });
+    expect(harness.toasts.some(t => t.message === 'Downloads cancelled')).toBe(false);
+    expect(cancelAllBtn.disabled).toBe(false);
+    expect(harness.timers.some(t => !t.cleared && t.ms === 1500)).toBe(true);
+
+    // 2. Late completion reconciliation after deferred request
+    snapshotPayload = { active: [], queued_count: 0 };
+    queueStatePayload = { active_count: 0, paused: false };
+    historyPayload = {
+      downloads: [{ track_id: 101, name: 'Track One', status: 'done', quality: 'LOSSLESS', finished_at: 300 }],
+    };
+    harness.sseInstances[0].emit({ type: 'complete', track_id: 101 });
+    await harness.flushTimers(2000);
+    expect(harness.badge.textContent).toBe('0');
+    expect(harness.badge.style.display).toBe('none');
+    expect(harness.document.getElementById('dl-queue-controls').hidden).toBe(true);
+    expect(harness.document.getElementById('dl-summary-sub').textContent).toBe('All clear · 1 completed');
+    expect(harness.document.getElementById('dl-history').textContent).toContain('Track One');
+
+    // 3. Zero-count response
+    harness.toasts.length = 0;
+    cancelBehavior = async () => ({ status: 'cancelled', count: 0, active_count: 0 });
+    await cancelAllBtn.click();
+    await harness.flushMicrotasks();
+    expect(harness.toasts.at(-1)).toEqual({ message: 'No queued downloads cancelled', type: 'info' });
+    expect(harness.toasts.some(t => t.message === 'Downloads cancelled')).toBe(false);
+    expect(cancelAllBtn.disabled).toBe(false);
+
+    // 4. Network / HTTP 503 error restores button for retry
+    harness.toasts.length = 0;
+    cancelBehavior = async () => {
+      const err = new Error('Database busy');
+      err.status = 503;
+      throw err;
+    };
+    await cancelAllBtn.click();
+    await harness.flushMicrotasks();
+    expect(harness.toasts.at(-1)).toEqual({ message: 'Failed to cancel', type: 'error' });
+    expect(cancelAllBtn.disabled).toBe(false);
+
+    // 5. Immediate cancellation
+    harness.toasts.length = 0;
+    cancelBehavior = async () => ({ status: 'cancelled', count: 2, active_count: 0 });
+    await cancelAllBtn.click();
+    await harness.flushTimers();
+    expect(harness.toasts.at(-1)).toEqual({ message: 'Downloads cancelled', type: 'success' });
+    expect(cancelAllBtn.disabled).toBe(false);
+  });
+
+  test('per-track cancel handles deferred, immediate, zero-count, 503 error, and late reconciliation', async () => {
+    let cancelBehavior = async () => ({ status: 'cancelled', count: 1, active_count: 0 });
+    let snapshotPayload = {
+      active: [{ track_id: 505, name: 'Single Track', status: 'queued', progress: 0 }],
+      queued_count: 0,
+    };
+    let queueStatePayload = { active_count: 1, paused: false };
+    let historyPayload = { downloads: [] };
+
+    const harness = createDownloadsHarness({
+      api: async (path, opts) => {
+        if (path === '/downloads/cancel' && opts?.method === 'POST') return cancelBehavior(opts.body);
+        if (path === '/downloads/active/snapshot') return snapshotPayload;
+        if (path === '/downloads/queue-state') return queueStatePayload;
+        if (path === '/downloads/history') return historyPayload;
+        return {};
+      },
+    });
+
+    harness.renderDownloads(harness.viewContainer);
+    await harness.flushTimers();
+    await Promise.resolve();
+
+    const getCancelOneBtn = () => harness.document.querySelector('.dl-item-cancel');
+    expect(getCancelOneBtn()).toBeTruthy();
+
+    // 1. Deferred per-track cancel keeps button usable for retry and schedules reconciliation
+    cancelBehavior = async (body) => {
+      expect(body).toEqual({ track_ids: [505] });
+      return { status: 'deferred', count: 0, active_count: 1, deferred: true };
+    };
+    await getCancelOneBtn().click();
+    expect(harness.toasts.at(-1)).toEqual({ message: 'Cancellation pending...', type: 'info' });
+    expect(harness.toasts.some(t => t.message === 'Download cancelled')).toBe(false);
+    expect(getCancelOneBtn().disabled).toBe(false);
+
+    // 2. Zero-count when active worker is still stopping at checkpoint
+    harness.toasts.length = 0;
+    cancelBehavior = async () => ({ status: 'cancelled', count: 0, active_count: 1 });
+    await getCancelOneBtn().click();
+    expect(harness.toasts.at(-1)).toEqual({ message: 'Cancellation pending...', type: 'info' });
+    expect(getCancelOneBtn().disabled).toBe(false);
+
+    // 3. Zero-count when nothing queued or active
+    harness.toasts.length = 0;
+    cancelBehavior = async () => ({ status: 'cancelled', count: 0, active_count: 0 });
+    await getCancelOneBtn().click();
+    expect(harness.toasts.at(-1)).toEqual({ message: 'No queued downloads cancelled', type: 'info' });
+    expect(getCancelOneBtn().disabled).toBe(false);
+
+    // 4. HTTP 503 error restores button so user can retry
+    harness.toasts.length = 0;
+    cancelBehavior = async () => {
+      const err = new Error('Service unavailable');
+      err.status = 503;
+      throw err;
+    };
+    await getCancelOneBtn().click();
+    expect(harness.toasts.at(-1)).toEqual({ message: 'Failed to cancel download', type: 'error' });
+    expect(getCancelOneBtn().disabled).toBe(false);
+
+    // 5. Immediate per-track cancel followed by snapshot reconciliation
+    harness.toasts.length = 0;
+    cancelBehavior = async () => ({ status: 'cancelled', count: 1, active_count: 0 });
+    snapshotPayload = { active: [], queued_count: 0 };
+    queueStatePayload = { active_count: 0, paused: false };
+    await getCancelOneBtn().click();
+    expect(harness.toasts.at(-1)).toEqual({ message: 'Download cancelled', type: 'success' });
+    await harness.flushTimers();
+    expect(harness.document.getElementById('dl-active').textContent).toContain('Your downloads are clear');
+    expect(harness.badge.textContent).toBe('0');
+
+    // 6. Late completion reconciliation if deferred track finishes before retry
+    snapshotPayload = {
+      active: [{ track_id: 606, name: 'Late Track', status: 'downloading', progress: 80 }],
+      queued_count: 0,
+    };
+    queueStatePayload = { active_count: 1, paused: false };
+    await harness.refreshActiveDownloads();
+    await harness.flushTimers();
+    cancelBehavior = async () => ({ status: 'deferred', count: 0, active_count: 1, deferred: true });
+    await getCancelOneBtn().click();
+
+    snapshotPayload = { active: [], queued_count: 0 };
+    queueStatePayload = { active_count: 0, paused: false };
+    historyPayload = {
+      downloads: [{ track_id: 606, name: 'Late Track', status: 'done', quality: 'HI_RES_LOSSLESS', finished_at: 400 }],
+    };
+    harness.sseInstances[0].emit({ type: 'complete', track_id: 606 });
+    await harness.flushTimers(2000);
+    await Promise.resolve();
+    expect(harness.document.getElementById('dl-active').textContent).toContain('Your downloads are clear');
+    expect(harness.document.getElementById('dl-history').textContent).toContain('Late Track');
   });
 
   test('active download card shows Indexing... during post-processing', () => {
@@ -2741,5 +3507,138 @@ describe('playlist first-page load', () => {
 
     expect(viewsSource).toMatch(/navigate\(playlistViewKey\(/);
     expect(viewsSource).toContain("safeView.startsWith('playlist:')");
+  });
+});
+
+describe('library album paging reconciliation', () => {
+  function albumIds(from, to) {
+    const ids = [];
+    for (let i = from; i < to; i++) ids.push('release:' + i);
+    return ids;
+  }
+
+  function albumPage(from, to, total, hasMore) {
+    return {
+      albums: albumIds(from, to).map(id => ({ id })),
+      total,
+      has_more: hasMore,
+    };
+  }
+
+  function fragmentAware(node) {
+    const append = node.appendChild.bind(node);
+    node.appendChild = (child) => {
+      if (child.tag === 'fragment') {
+        child.children.forEach((entry) => append(entry));
+        return child;
+      }
+      return append(child);
+    };
+    return node;
+  }
+
+  function loadLibraryAlbumPaging(api) {
+    const start = viewsSource.indexOf('let librarySort = ');
+    const end = viewsSource.indexOf('function _groupingDecisionPayload');
+    const appendStart = viewsSource.indexOf('function _appendMissingAlbumCards');
+    const appendEnd = viewsSource.indexOf('function renderRecentAlbumRow');
+    if (start < 0 || end < start || appendStart < 0 || appendEnd < appendStart) {
+      throw new Error('album paging block not found');
+    }
+    const document = {
+      createDocumentFragment: () => createNode('fragment'),
+    };
+    const renderCard = (album) => {
+      const card = createNode('div');
+      card.dataset = { id: album.id };
+      return card;
+    };
+    const block = viewsSource.slice(start, end) + viewsSource.slice(appendStart, appendEnd);
+    return new Function(
+      'api', 'document', '_renderAlbumCard', 'requestAnimationFrame',
+      `${block}
+       return {
+         _getLibraryAlbumState,
+         _loadNextLibraryAlbumPage,
+         _appendMissingAlbumCards,
+         currentRequestId: () => _libRequestId,
+         nextRequestId: () => ++_libRequestId,
+       };`,
+    )(api, document, renderCard, (callback) => callback());
+  }
+
+  test('a page that lands while another view is showing leaves no gap behind', async () => {
+    const requests = [];
+    const api = (url) => new Promise((resolve) => requests.push({ url, resolve }));
+    const paging = loadLibraryAlbumPaging(api);
+    const query = 'aurora';
+    const state = paging._getLibraryAlbumState(query);
+
+    const viewA = paging.nextRequestId();
+    const firstPage = paging._loadNextLibraryAlbumPage(query);
+    expect(requests).toHaveLength(1);
+    expect(requests[0].url).toContain('offset=0');
+    requests.shift().resolve(albumPage(0, 80, 200, true));
+    await firstPage;
+
+    const grid = fragmentAware(createConnectedContainer());
+    let rendered = paging._appendMissingAlbumCards(grid, state, 0, viewA, 80);
+    expect(rendered).toBe(80);
+
+    // Page two is requested, then the user navigates to another query and back.
+    const secondPage = paging._loadNextLibraryAlbumPage(query);
+    expect(requests[0].url).toContain('offset=80');
+    paging.nextRequestId();
+    requests.shift().resolve(albumPage(80, 160, 200, true));
+    await secondPage;
+    expect(state.albums).toHaveLength(160);
+
+    const restored = paging.nextRequestId();
+    const restoredGrid = fragmentAware(createConnectedContainer());
+    rendered = paging._appendMissingAlbumCards(restoredGrid, state, 0, restored, 80);
+    rendered = paging._appendMissingAlbumCards(restoredGrid, state, rendered, restored, 80);
+    expect(rendered).toBe(160);
+    expect(restoredGrid.children.map((card) => card.dataset.id)).toEqual(albumIds(0, 160));
+
+    // The next request resumes after the cards on screen, not past them.
+    const thirdPage = paging._loadNextLibraryAlbumPage(query);
+    expect(requests).toHaveLength(1);
+    expect(requests[0].url).toContain('offset=160');
+    requests.shift().resolve(albumPage(160, 200, 200, false));
+    await thirdPage;
+
+    rendered = paging._appendMissingAlbumCards(restoredGrid, state, rendered, restored, 80);
+    expect(rendered).toBe(200);
+    expect(restoredGrid.children.map((card) => card.dataset.id)).toEqual(albumIds(0, 200));
+  });
+
+  test('concurrent load requests share one page instead of skipping an offset', async () => {
+    const requests = [];
+    const api = (url) => new Promise((resolve) => requests.push({ url, resolve }));
+    const paging = loadLibraryAlbumPaging(api);
+    const query = 'shared';
+
+    const first = paging._loadNextLibraryAlbumPage(query);
+    const joined = paging._loadNextLibraryAlbumPage(query);
+    expect(requests).toHaveLength(1);
+    requests[0].resolve(albumPage(0, 80, 200, true));
+    await Promise.all([first, joined]);
+
+    const state = paging._getLibraryAlbumState(query);
+    expect(state.albums).toHaveLength(80);
+    expect(state.nextOffset).toBe(80);
+  });
+
+  test('a page with no albums ends pagination instead of looping', async () => {
+    const requests = [];
+    const api = (url) => new Promise((resolve) => requests.push({ url, resolve }));
+    const paging = loadLibraryAlbumPaging(api);
+    const state = paging._getLibraryAlbumState('edge');
+
+    const page = paging._loadNextLibraryAlbumPage('edge');
+    requests[0].resolve({ albums: [], total: 40, has_more: true });
+    await page;
+
+    expect(state.hasMore).toBe(false);
   });
 });
