@@ -243,8 +243,11 @@ padding: 0;
 ### Accessibility
 
 - `a11yClick(el)`: adds `tabindex="0"`, `role="button"`, Enter/Space keydown
-- Applied to all clickable non-button elements
-- `:focus-visible`: `2px solid var(--accent)`, `outline-offset: 2px`
+- Applied to all clickable non-button elements (`#nav-sync-library`, `#connection-tidal`, `#shortcuts-hint`, `.crumb-link`, `.queue-item`, track rows, pills, tiles)
+- Active sidebar `.nav-item` sets `aria-current="page"`; toggles (`#btn-shuffle`, `#btn-repeat`, `#btn-vol`, `.heart-btn`) keep `aria-pressed` synced
+- Sliders (`#progress-bar`, `#vol-slider`) declare `tabindex="0"`, `aria-valuenow`, `aria-valuetext`, and handle arrow/`Home`/`End` keys locally
+- Overlays (`inlineConfirm`, `toggleShortcutsHelp`) and `showContextMenu` (`role="menu"`/`role="menuitem"`, arrow navigation) restore focus to the triggering element on `Escape`/dismiss
+- `:focus-visible`: `2px solid var(--accent)`, `outline-offset: 2px` (pill `.search-input` uses a single pill ring without stacked outlines)
 
 ---
 
@@ -270,10 +273,18 @@ padding: 0;
 
 ## 7. Component Reference
 
+### Shell & Responsive Drawer
+- Desktop (`> 768px`): `.sidebar` pairs a scrollable `.sidebar-nav-scroll` middle region (`Browse`, `Activity`, `Lab`) with a permanently pinned `.sidebar-bottom` utility dock (`Settings`, `Sync Library`, `tidal · connected` + account badge in `.sidebar-status-row`, and `? shortcuts` / quiet `Report bug` / version chip in `.sidebar-meta-row`) so essential controls never clip at `720px` or shorter heights. `.main-topbar` is hidden on desktop to preserve vertical canvas.
+- Narrow / Mobile (`≤ 768px`): `.main-topbar` renders `#mobile-nav-toggle` + `.bug-report-link-topbar`; `.sidebar` becomes an off-canvas slide-in drawer (`z-index: 60`) with `#sidebar-backdrop` (`z-index: 55`), dismissed on route change, backdrop click, or `Escape`. `.lyrics-panel` snaps to `left: 0`.
+- Mobile player bar keeps a compact `.now-playing` header row visible above transport controls (`38px` art, title/artist, heart/download).
+
 ### Player Bar
 - 96px height, 3-column grid: `1fr 1fr 1fr`
 - Glassmorphism: `backdrop-filter: blur(60px) saturate(1.3)`
 - Play button: 42px circle, `--text` bg, `--bg` icon
+- Active toggles (`.ctrl.active`, `.sleep-btn.active`, `.queue-toggle.active`, `.queue-toggle[aria-expanded="true"]`) show a soft circular amber wash + `3px` centered gold dot underneath
+- `#progress-bar` includes `.progress-hover-line` + `.progress-hover-tip` showing cursor position and formatted scrub timestamp on hover when a track is loaded; both `#progress-bar` and `#vol-slider` display warm focus halos on `:focus-visible`
+- Shortcuts help modal (`.shortcuts-card`) uses a `680px` 2-column `.shortcuts-columns` grid (`1fr` below `640px`), Playfair serif title, SVG close button, and `.shortcuts-footer` hint
 - `#now-download` is hidden when the playing track is already on disk (`is_local`, `path` / `local_path`, or audio src `/api/playback/local`). No extra player chrome.
 - `#now-source` reuses the track-row `source-tag` / `local-tag` / `tidal-tag` chip and names `local` or `tidal` from the audio src (`/api/playback/local` vs `/api/playback/stream/`), then on-disk flags vs Tidal id. Hidden when idle.
 
@@ -285,14 +296,20 @@ padding: 0;
 - Dismiss: Escape, overlay click, `.home-fan-back`, and `navigate(view, opts)` (sidebar `{ jump: true }` included). `.nav-back` stays the drill-in stack control. Artist tiles stay `navigate('artist:' + name)`.
 
 ### Queue Panel
-- Fixed right, 380px wide, slide-in
+- Fixed right, 380px wide, slide-in (`Escape` closes and restores focus to `#btn-queue`)
 - Background: `rgba(22, 20, 19, 0.95)` + blur(40px)
+- Two-zone header: `.queue-header` shows title, live count/duration (`.queue-meta`), and a round SVG `#queue-close` button; `.queue-toolbar` below houses capsule `#queue-shuffle` (`Shuffle up next`) and 2-step confirmed `#queue-clear` (`Clear up next` -> `Confirm clear?`)
+- Played history auto-collapses behind `.queue-played-toggle` (`▸ Played · N earlier tracks`) so the elevated `.qi-active` card (serif title, `.quality-tag`, amber border, `.eq-bars`) and `Up Next` stay at top
+- Non-active items render `.queue-item-art-wrap` (with `track-art-fallback` SVG note fallback) and swap `.queue-item-dur` on hover/`:focus-within`/touch for `.queue-item-actions` (`Play next`, `Move up`, `Move down`, `Remove`), alongside drag-and-drop and `Alt+ArrowUp` / `Alt+ArrowDown` keyboard reorder
 
 ### Track List
-- Grid: `40px 44px 1fr 1fr 72px 52px 44px 52px 84px 32px`
+- Grid: `40px 44px 1fr 1fr 72px 52px 44px 52px 84px 32px 28px` (11th column holds `.track-more-btn` overflow menu trigger; column 9 stays `84px` for `.track-actions`)
 - `.track-actions` is a flex row (`gap: 12px`, same as the track grid) so the source-tag (`tidal` / `local`) does not sit flush against the download icon. The 84px column is label + gap + 40px `.dl-btn`. Do not letter-space the source word.
+- `.track .heart-btn` and `.track-more-btn` use 28×28 circular micro-targets (`.track-more-btn` rests at `opacity: 0.48`, brightening on row hover/`:focus-within` paired with a subtle 2px left accent rule)
+- Track context menu (`.ctx-menu`) begins with `.ctx-menu-header` (`title` + `subtitle`) and scoped `.ctx-menu-section` dividers (`Queue`, `Track`, `File` / `Tidal`), preserving linear `[role="menuitem"]` arrow-key navigation
 - Playing state: `--accent-glow` bg, gold left bar, accent track name
 - Min height: 44px per row
+- `.upgrade-badge` uses SVG `ICONS.arrowUp` (no emoji)
 
 ### Quality Tiers (RPG-inspired)
 
@@ -311,10 +328,10 @@ padding: 0;
 - Variants: default, `.error` (red), `.success` (green)
 
 ### Search
-- Debounce: 300ms
-- Input: pill-shaped, 40px radius
-- Focus: accent border glow (`0 0 0 4px var(--accent-glow)`). `.search-area` keeps a 16px column gap; `.filter-pills` adds `padding: 8px 2px 0` so a 36px active chip cannot kiss that gold rail.
-- Filter / Library sort chips: shared `.pill` is a flex-centered 36px capsule (`align-items` + `justify-content: center`). Do not give `.pill.active` a different height or padding. Album search chips stay smaller (`.album-search-filters .pill` min-height 28px). `button.pill` uses the same chrome.
+- Debounce: 300ms (`Enter` executes immediately; `Escape` closes recent searches or clears non-empty input)
+- Input: pill-shaped, 40px radius, with `.search-kbd-hint` (`/` when idle, `Esc` when focused empty) swapping cleanly with `.search-clear` SVG `×` button (`padding-right: 40px` clearance); `.recent-searches` renders inside a soft glass card with mono type badges
+- Focus: single accent border glow (`0 0 0 4px var(--accent-glow)`). `.search-area` keeps a 16px column gap; `.filter-pills` adds `padding: 8px 2px 0` so a 36px active chip cannot kiss that gold rail.
+- Filter / Library sort chips: shared `.pill` is a flex-centered 36px capsule (`align-items` + `justify-content: center`). Do not give `.pill.active` a different height or padding. Library sort toggles sit together inside `.sort-segmented`; library action triggers use `.pill.pill-action` with 13px outline icons; Recently Played filters use `.recent-filter-pill` with tabular `.pill-count` micro-badges; track rows missing cover art render `.track-art-fallback` (`ICONS.music` over the deterministic gradient); Upgrade Scanner promotes `Upgrade All` into `.upgrade-scanner-controls` when results exist and shows `.upgrade-summary-pills` plus `.upgrade-jump-badges`. Album search chips stay smaller (`.album-search-filters .pill` min-height 28px). `button.pill` uses the same chrome.
 
 ### Nav Back
 - Quiet 24px chevron (`.nav-back`) on drill-in views (`artist:`, `localalbum:`, `localrelease:`, `album:`) when the nav stack is non-empty
@@ -322,6 +339,12 @@ padding: 0;
 - Muted color, gold accent on hover; `aria-label="Back"`
 - Sits on the existing breadcrumb/header row — not a toolbar
 - Sidebar nav items and Sync Library are jumps (clear the stack). They do not walk it.
+
+### Downloads View
+- Column stays constrained at `max-width: 700px` across `.dl-active-header`, `.dl-history-header`, `.dl-filter-pills`, `.dl-card`, and `.dl-empty-card`
+- Page header shows live status telemetry (`.dl-summary-sub`: `N active · M queued · K completed · F failed` or `All clear`)
+- Active progress fills to true `%` width (`.dl-progress-determinate`) and uses shimmer `.dl-progress-active` only when indeterminate (`0%`); idle empty banner uses `.dl-empty-card` with `ICONS.check`
+- History provides segmented status filters (`.dl-filter-pills` reusing `.recent-filter-pill` + `.pill-count`), amber `Retry Failed (N)` separated from Clear controls, truncated `.dl-error-line` on failed cards, and circular `.dl-reveal-btn` (`ICONS.folder`) on completed cards
 
 ---
 

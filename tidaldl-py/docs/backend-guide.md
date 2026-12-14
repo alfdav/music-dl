@@ -489,6 +489,22 @@ The failed-history renderer shows the stored terminal reason beside `Failed` and
 - After 50 consecutive successes: halve delay back toward baseline
 - Per-session, not persisted
 
+### Trash fallback
+
+`upgrade_jobs.trash_file` checks for an Aqua login session with `launchctl managername`
+(cached, no AppleScript). With a session it asks Finder to trash the file and keeps a
+10 s timeout so an Automation prompt can be answered; a refused or unanswered delete
+leaves the file in place, never a permanent delete. Without a session it removes the file
+directly, so headless processes do not pay a timeout per duplicate.
+
+### Registration result
+
+`register_downloaded_track(path)` returns `bool`: `True` only when the library row
+committed, `False` when it swallowed an error. Upgrade finalization treats `False` as a
+failed job with a retryable reason; download paths that only index best-effort keep
+ignoring the return value. A caller that holds an open write transaction must commit it
+before registering, because registration opens its own connection.
+
 ### Checkpoint / Resume
 
 `DownloadCheckpoint` (in `helper/checkpoint.py`):
@@ -790,3 +806,87 @@ except (json.JSONDecodeError, KeyError):
 9. **Audio path is sacred.** No Web Audio API, no signal processing. Files stream bit-perfect from disk to browser `<audio>` element.
 10. **Rate limits are respected.** Exponential backoff on 429, recovery on sustained success. Never retry immediately.
 11. **Library cache rows survive until a scan traversal succeeds.** Do not clear, age, or prune `scanned` rows at scan start. Sweep skipped or stale paths only after a complete walk. Interrupted or failed scans leave the previous good cache intact. Do not hold a writer transaction across filesystem walks or tag reads. Scan status must expose a named phase and increment `scanned` during discovery. Do not re-read tags for already-tagged rows with real identity; walk before leftover placeholder repair.
+
+---
+
+## 14. Diagnosing a Stalled Queue
+
+`GET /api/server/health` is the one request to start with. It needs no UI secret
+and answers in milliseconds even while a writer holds the database, because it
+reads a `mode=ro` connection with a 100 ms busy timeout and never creates,
+migrates or repairs `library.db`.
+
+```sh
+curl -s http://127.0.0.1:8765/api/server/health | jq .diagnostics
+```
+
+### Fields
+
+| Field | Meaning |
+|---|---|
+| `workers.expected` | Worker threads captured when the pool started (settings are not reread per probe) |
+| `workers.live` | Threads whose `is_alive()` is true right now |
+| `workers.in_flight` | Jobs currently executing a transfer or indexing step |
+| `workers.paused` / `cancel_all` | Queue paused / cancel-all acknowledgment in progress |
+| `workers.last_claim_at` | Wall-clock time a worker last claimed a row |
+| `workers.last_completion_at` | Wall-clock time a terminal state last committed. A failed commit does not move it |
+| `workers.seconds_since_progress` | Monotonic seconds since resume, last claim, or last completion |
+| `queue.queued` / `active` / `running` / `indexing` / `retrying` / `paused` | Job counts by status |
+| `queue.oldest_queued_age_s` | Age of the oldest queued job, `null` when nothing is queued |
+| `queue.oldest_active_age_s` | How long the oldest active job has been running |
+| `queue.failed_last_24h` / `unavailable_last_24h` / `interrupted_last_24h` | Terminal failure counts by kind; `error` is a failed attempt, `unavailable` a provider or file gap, `interrupted` a restart artifact |
+| `queue.last_failure_at` | Most recent of those failures. No messages: error text can contain paths |
+| `scan.phase` / `scanned` / `total` / `error` | Current scan progress; `error` is a boolean only |
+| `scan.last_success_at` | Persisted in `library_meta`, so it survives restarts. Not updated by unreachable roots, cancellation or failure |
+| `reconcile.*` | Same shape for the path reconcile pass |
+| `locks.*` | Bounded `BEGIN IMMEDIATE` acquisition and process-writer-lock counters; connection-initialization lock errors are not counted |
+
+### Signals
+
+`signals` lists evidence, not a verdict. Empty means no evidence of a stall.
+
+| Signal | Condition | Next step |
+|---|---|---|
+| `paused` | Queue paused | `POST /api/downloads/resume` if unintended |
+| `cancelling` | Cancel-all acknowledgment in progress | Wait; workers ack cancels before claiming |
+| `workers_dead` | `live < expected` | Restart the server; a worker thread died. Check the log for the thread name `download-worker-N` |
+| `queue_not_advancing` | Backlog with no active job, no claim or completion for 120 s, workers alive, not paused or cancelling | Inspect `locks.retries`/`exhausted`; check the log for `download worker deferred claim` |
+| `db_contention` | A `BEGIN IMMEDIATE` is waiting, or exhausted its retries within the last 5 minutes | Find the long writer: scans, grouping or post-download indexing. Lifetime counters stay visible after the signal clears |
+
+A worker stuck inside a long transfer keeps `in_flight > 0`, so the queue is not
+called stalled. Use `queue.oldest_active_age_s` and `workers.last_completion_at`
+to spot it.
+
+### Worked example
+
+```text
+workers: live 3/3, in_flight 0, seconds_since_progress 540
+queue:   queued 12, active 0, oldest_queued_age_s 530
+locks:   retries 41, exhausted 4, last_exhausted_at 12s ago
+signals: ["queue_not_advancing", "db_contention"]
+```
+
+Read it as: workers are alive but have not claimed for nine minutes, and write
+acquisition is failing. Look for a long-running writer (a scan holding a
+transaction, or grouping over a large library) rather than restarting the queue.
+
+### Cancellation under lock contention
+
+`POST /api/downloads/cancel` scopes targeted cancellation to the eligible
+non-terminal `download_jobs.id` rows visible when the request arrives (excluding
+upgrades already past the irrevocable `indexing` boundary):
+
+- **Known targets under `BEGIN IMMEDIATE` contention**: Returns `HTTP 200` with
+  `{"status": "deferred", "count": 0, "active_count": ..., "deferred": true}`.
+  In-memory cancel intent stays keyed to those original `job_id`s (or a
+  `_cancel_generation`-guarded `_cancel_all_pending` flag for Cancel All), so
+  delayed retry resolution never poisons a later requeued job for the same
+  `track_id`.
+- **Target read itself blocked by SQLite contention**: Raises
+  `CancelTargetBusyError`, mapped to `HTTP 503` with `Retry-After: 1` instead
+  of recording an unbounded future track-level cancel.
+- **Empty `track_ids=[]`**: Returns `HTTP 200` with `count: 0` (never triggers
+  Cancel All).
+- **UI reconciliation**: Deferred responses surface `"Cancellation pending..."`
+  and reconcile via SSE/queue snapshots rather than prematurely reporting
+  completion.
