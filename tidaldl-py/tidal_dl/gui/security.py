@@ -293,7 +293,7 @@ def validate_stream_url(url: str) -> bool:
 
     try:
         parsed = urlparse(url)
-    except Exception:
+    except Exception:  # noqa: BLE001
         return False
 
     if parsed.scheme != "https":
@@ -452,7 +452,7 @@ def verify_bot_stream_token(
 
     try:
         blob = base64.urlsafe_b64decode(token)
-    except Exception:
+    except Exception:  # noqa: BLE001
         return None
 
     # Minimum length: 12-byte nonce + 16-byte tag + 1 byte ciphertext
@@ -466,12 +466,12 @@ def verify_bot_stream_token(
     cipher = AES.new(key, AES.MODE_GCM, nonce=nonce)
     try:
         raw = cipher.decrypt_and_verify(ciphertext, tag)
-    except Exception:
+    except Exception:  # noqa: BLE001
         return None
 
     try:
         data = json.loads(raw)
-    except Exception:
+    except Exception:  # noqa: BLE001
         return None
 
     # F-025: reject non-dict payloads (e.g. arrays, null) before accessing keys

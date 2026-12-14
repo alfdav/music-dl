@@ -4,11 +4,10 @@ from __future__ import annotations
 
 import random
 import time
-from datetime import datetime, timezone
+from collections.abc import Callable
+from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from threading import Event, Lock
-from typing import Callable
-
 
 Clock = Callable[[], float]
 Sleeper = Callable[[float], None]
@@ -39,8 +38,8 @@ def retry_after_seconds(response: object | None, fallback: float) -> float:
     if parsed_dt is None:
         return float(fallback)
     if parsed_dt.tzinfo is None:
-        parsed_dt = parsed_dt.replace(tzinfo=timezone.utc)
-    return max(0.0, (parsed_dt - datetime.now(timezone.utc)).total_seconds())
+        parsed_dt = parsed_dt.replace(tzinfo=UTC)
+    return max(0.0, (parsed_dt - datetime.now(UTC)).total_seconds())
 
 
 class TidalApiPacer:

@@ -53,7 +53,7 @@ def _wait_then_open_browser(
                 if getattr(resp, "status", 200) < 500:
                     browser_open(target_url)
                     return
-        except Exception:
+        except Exception:  # noqa: BLE001
             stop_event.wait(timeout=0.05)
     if not stop_event.is_set():
         browser_open(target_url)

@@ -96,7 +96,6 @@ def test_download_worker_sleeps_without_polling_when_idle_and_wakes_on_enqueue(t
         assert idle_claims <= 2, f"Expected event-driven sleep instead of busy polling, got {idle_claims} claims"
 
         woke = threading.Event()
-        orig_execute = service._execute_job
 
         def spy_exec(job):
             woke.set()
@@ -146,13 +145,13 @@ def test_token_refresh_middleware_skips_local_routes(monkeypatch, tmp_path):
 
 
 def test_retry_after_seconds_parses_numeric_http_date_and_invalid():
-    from datetime import datetime, timedelta, timezone
+    from datetime import UTC, datetime, timedelta
     from email.utils import format_datetime
 
     from tidal_dl.download.api_pacing import retry_after_seconds
 
     assert retry_after_seconds(SimpleNamespace(headers={"Retry-After": "12"}), 5.0) == 12.0
-    future = datetime.now(timezone.utc) + timedelta(seconds=20)
+    future = datetime.now(UTC) + timedelta(seconds=20)
     parsed = retry_after_seconds(
         SimpleNamespace(headers={"Retry-After": format_datetime(future, usegmt=True)}),
         fallback=3.0,
@@ -359,5 +358,3 @@ def test_library_and_home_share_thread_local_db_instance(tmp_path, monkeypatch):
         assert lib_db is home_db
     finally:
         shared_db._invalidate_db_cache()
-
-

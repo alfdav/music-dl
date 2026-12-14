@@ -45,7 +45,7 @@ class DownloadJob:
     finished_at: float | None
 
     @classmethod
-    def from_row(cls, row: dict[str, Any]) -> "DownloadJob":
+    def from_row(cls, row: dict[str, Any]) -> DownloadJob:
         return cls(
             id=int(row["id"]),
             kind=JobKind(row["kind"]),

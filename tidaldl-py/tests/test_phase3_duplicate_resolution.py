@@ -427,7 +427,7 @@ class TestItemCopyAction:
         assert dl.fn_logger.warning.called
 
     def test_copy_io_error_fails_only_that_track(self, tmp_path, monkeypatch):
-        import shutil
+        from tidal_dl.download import items as items_mod
 
         src = tmp_path / "src.flac"
         src.write_bytes(b"audio data")
@@ -435,7 +435,7 @@ class TestItemCopyAction:
         def reject_data(_src, _dst, **_kwargs):
             raise OSError("read failed")
 
-        monkeypatch.setattr(shutil, "copyfile", reject_data)
+        monkeypatch.setattr(items_mod, "safe_copy_file", reject_data)
         dl = self._build_minimal_download(tmp_path)
         dl._library_db.register_isrc_path("US-TST-00-00003", src, commit=True)
 

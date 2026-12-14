@@ -203,6 +203,7 @@ def delete_track(req: DeleteTrackRequest) -> dict:
                 subprocess.run(
                     ["osascript", "-e", f'tell application "Finder" to delete POSIX file "{posix}"'],
                     capture_output=True,
+                    check=False,
                 )
             else:
                 raise HTTPException(status_code=500, detail="Failed to delete file")

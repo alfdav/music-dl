@@ -23,7 +23,7 @@ from tidal_dl.helper.redact import install_redacting_logging
 
 try:
     from tidal_dl import __version__ as _APP_VERSION
-except Exception:
+except Exception:  # noqa: BLE001
     _APP_VERSION = "0.0.0"
 
 import sys as _sys
@@ -115,7 +115,7 @@ def create_app(
                     ):
                         tidal.token_persist()
                 keep_tidal_session_alive(tidal, refresh_window_sec=TOKEN_KEEPALIVE_WINDOW_SEC)
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 app.state.source_restore_attempted = True
                 app.state.source_restore_error = str(exc)
 
@@ -184,8 +184,8 @@ def create_app(
                 from tidal_dl.gui.api.upgrade import cancel_active_scan
 
                 cancel_active_scan()
-            except Exception:
-                pass
+            except Exception as exc:  # noqa: BLE001
+                _logger.debug("Ignoring scan cancellation error during shutdown: %s", exc)
             for thread in after_ready:
                 thread.join(timeout=2)
             stop_running_bot(app)
@@ -195,8 +195,8 @@ def create_app(
                     from tidal_dl.gui.services.db import shutdown_db_cache
 
                     shutdown_db_cache()
-                except Exception:
-                    pass
+                except Exception as exc:  # noqa: BLE001
+                    _logger.debug("Ignoring DB cache teardown error during shutdown: %s", exc)
             else:
                 _logger.warning(
                     "Skipping shared DB cache teardown because download worker threads remain active"
@@ -255,8 +255,8 @@ def create_app(
                         import asyncio
 
                         await asyncio.to_thread(_refresh_tidal_token_if_needed)
-                    except Exception:
-                        pass
+                    except Exception as exc:  # noqa: BLE001
+                        _logger.debug("Ignoring token refresh error in middleware: %s", exc)
             await self.app(scope, receive, send)
 
     # Starlette executes add_middleware() in LIFO order:

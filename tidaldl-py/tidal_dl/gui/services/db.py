@@ -1,12 +1,15 @@
 """Shared LibraryDB accessor for GUI API routes."""
 from __future__ import annotations
 
+import logging
 import threading
 import time
 from pathlib import Path
 
 from tidal_dl.helper.library_db import LibraryDB
 from tidal_dl.helper.path import path_config_base
+
+_logger = logging.getLogger(__name__)
 
 _db: LibraryDB | None = None  # Compatibility alias for tests/debugging.
 _local = threading.local()
@@ -19,8 +22,8 @@ def _close_thread_db() -> None:
     if db is not None:
         try:
             db.close()
-        except Exception:
-            pass
+        except Exception as exc:  # noqa: BLE001
+            _logger.debug("Ignoring thread DB close error: %s", exc)
     _local.db = None
     _local.opened_at = 0.0
     _local.generation = -1
@@ -45,8 +48,8 @@ def shutdown_db_cache() -> None:
         try:
             db.release_transaction()
             db._conn.execute("PRAGMA wal_checkpoint(PASSIVE)")
-        except Exception:
-            pass
+        except Exception as exc:  # noqa: BLE001
+            _logger.debug("Ignoring shutdown WAL checkpoint error: %s", exc)
     invalidate_db_cache()
 
 
@@ -71,7 +74,7 @@ def get_library_db(
     if db is not None and check_alive:
         try:
             db._conn.execute("SELECT 1")
-        except Exception:
+        except Exception:  # noqa: BLE001
             _close_thread_db()
             db = None
 

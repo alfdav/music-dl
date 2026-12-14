@@ -1,7 +1,7 @@
 # UX Improvements Plan — music-dl Web/Desktop GUI
 
-**Date:** 2026-12-11  
-**Scope:** Frontend (`tidaldl-py/tidal_dl/gui/static/`), design system documentation (`tidaldl-py/docs/design-system.md`), and frontend/static tests (`tidaldl-py/tests/`).  
+**Date:** 2026-12-11
+**Scope:** Frontend (`tidaldl-py/tidal_dl/gui/static/`), design system documentation (`tidaldl-py/docs/design-system.md`), and frontend/static tests (`tidaldl-py/tests/`).
 **Constraints:** Vanilla JS/CSS (no bundler), direct `<audio src="...">` playback (no Web Audio API), preserve sacred Home bento grid structure, SVG-only icons (no emoji), preserve all existing static/JS test contracts.
 
 ---
