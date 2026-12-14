@@ -212,7 +212,7 @@ def test_stream_tidal_track_range_close_and_redirect_validation(monkeypatch, tmp
     seen_headers: list[dict | None] = []
 
     def fake_get(url, **kwargs):
-        if "tidal.com" in url:
+        if url.startswith("https://sp-pr-cf.audio.tidal.com/"):
             seen_headers.append(kwargs.get("headers"))
         return _FakeResp(url=url)
 

@@ -195,3 +195,20 @@ def test_perform_actual_download_fails_closed_when_destination_write_fails(tmp_p
     assert dl._segments_merge(merged, res) is True
     assert merged.read_bytes() == b"fLaC\x00\x00\x01\x02\x03"
     assert not seg1.exists() and not seg2.exists()
+
+    # If fsync fails, _segments_merge must return False and preserve segments.
+    seg_a = tmp_path / "sega.part"
+    seg_b = tmp_path / "segb.part"
+    failed_merged = tmp_path / "failed_merged.bin"
+    seg_a.write_bytes(b"fLaC")
+    seg_b.write_bytes(b"\x01\x02")
+    fail_res = [
+        DownloadSegmentResult(result=True, url="u1", path_segment=seg_a, id_segment=1, error=None),
+        DownloadSegmentResult(result=True, url="u2", path_segment=seg_b, id_segment=2, error=None),
+    ]
+
+    def _raise_fsync(_fd: int) -> None:
+        raise OSError("fsync failed")
+
+    assert dl._segments_merge(failed_merged, fail_res, fsync_fn=_raise_fsync) is False
+    assert seg_a.exists() and seg_b.exists()

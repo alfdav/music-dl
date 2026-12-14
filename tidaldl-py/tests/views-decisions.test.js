@@ -3679,6 +3679,13 @@ describe('Tidal album upgrade affordance and cap clarity', () => {
         node._listeners[type] = node._listeners[type] || [];
         node._listeners[type].push(fn);
       };
+      if (typeof node.remove !== 'function') {
+        node.remove = () => {
+          if (node.parentNode && Array.isArray(node.parentNode.children)) {
+            node.parentNode.children = node.parentNode.children.filter(c => c !== node);
+          }
+        };
+      }
       node.click = async () => {
         for (const fn of (node._listeners.click || [])) {
           await fn({ stopPropagation() {}, preventDefault() {} });
@@ -3688,6 +3695,11 @@ describe('Tidal album upgrade affordance and cap clarity', () => {
     };
     const h = (tag, props = {}, ...children) => attachEvents(base.h(tag, props, ...children));
     const textEl = (tag, value, className) => attachEvents(base.textEl(tag, value, className));
+    const document = {
+      createTextNode: (value) => h('#text', { textContent: String(value) }),
+    };
+    const ICONS = { arrowUp: 'arrow-up-svg' };
+    const svgIcon = (markup) => h('span', { className: 'svg-icon', dataset: { icon: markup } });
     const renderTrackRow = (track) => h(
       'div',
       { className: 'track' },
@@ -3710,6 +3722,7 @@ describe('Tidal album upgrade affordance and cap clarity', () => {
       '_navBackControl', 'h', 'textEl', 'api', 'apiTidal', 'artGradient',
       'state', 'audio', 'playTrack', 'toast', 'qualityLabel', 'qualityRank',
       'refreshDlBadge', '_ensureGlobalSSE', 'renderTrackHeader', 'renderTrackRow',
+      'svgIcon', 'ICONS', 'document',
       `${block}\nreturn { _albumUpgradePlan, _setUpgradeBadge, renderAlbumDetail };`,
     )(
       () => null,
@@ -3728,6 +3741,9 @@ describe('Tidal album upgrade affordance and cap clarity', () => {
       () => {},
       () => h('div', { className: 'track-header' }),
       renderTrackRow,
+      svgIcon,
+      ICONS,
+      document,
     );
     return { ...fns, toasts, h };
   }
@@ -3783,7 +3799,9 @@ describe('Tidal album upgrade affordance and cap clarity', () => {
 
     const badge = container.querySelector('.upgrade-badge');
     expect(badge).not.toBeNull();
+    expect(badge.querySelector('.svg-icon')).not.toBeNull();
     expect(badge.textContent).toContain('Hi-Res');
+    expect(badge.textContent).not.toContain('\u2B06');
 
     const capNote = container.querySelector('.album-upgrade-cap-note');
     expect(capNote).not.toBeNull();

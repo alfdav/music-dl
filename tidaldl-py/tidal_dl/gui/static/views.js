@@ -3009,10 +3009,12 @@ function _setUpgradeBadge(row, label, titleText) {
   const meta = row.querySelector('.track-meta') || (row.querySelector('.track-artist') && row.querySelector('.track-artist').parentElement);
   if (!meta) return;
   const existing = row.querySelector('.upgrade-badge');
-  const badge = existing || h('span', { className: 'upgrade-badge' });
-  badge.textContent = '\u2B06 ' + label;
+  if (existing) existing.remove();
+  const badge = h('span', { className: 'upgrade-badge' });
+  badge.appendChild(svgIcon(ICONS.arrowUp));
+  badge.appendChild(document.createTextNode(label));
   if (titleText) badge.title = titleText;
-  if (!existing) meta.appendChild(badge);
+  meta.appendChild(badge);
 }
 
 async function renderAlbumDetail(container, albumId) {
