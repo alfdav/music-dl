@@ -3642,3 +3642,199 @@ describe('library album paging reconciliation', () => {
     expect(state.hasMore).toBe(false);
   });
 });
+
+describe('Tidal album upgrade affordance and cap clarity', () => {
+  function loadAlbumDetailHarness(apiImpl, stateOverrides = {}) {
+    const start = viewsSource.indexOf('function _albumUpgradePlan(');
+    const end = viewsSource.indexOf('// ---- DJAI VIEW ----');
+    const block = start >= 0 && end > start ? viewsSource.slice(start, end) : '';
+    if (!block.includes('async function renderAlbumDetail(')) {
+      throw new Error('renderAlbumDetail block not found');
+    }
+
+    const qualityRank = (q, fmt, codec) => {
+      const c = String(codec || '').toLowerCase();
+      if (c === 'mp3' || c === 'aac') return 1;
+      const u = String(q || '').toUpperCase();
+      if (u === 'DOLBY_ATMOS') return 5;
+      if (u === 'HI_RES_LOSSLESS') return 4;
+      if (u === 'HI_RES' || u === 'MQA') return 3;
+      if (u === 'LOSSLESS' || u === 'FLAC') return 2;
+      if (u === 'HIGH') return 1;
+      if (u === 'LOW') return 0;
+      return 0;
+    };
+    const qualityLabel = (q, fmt, codec) => {
+      const r = qualityRank(q, fmt, codec);
+      if (r >= 3) return 'Hi-Res';
+      if (r === 2) return 'Lossless';
+      if (r >= 1) return 'Lossy';
+      return 'Unknown';
+    };
+
+    const base = createH();
+    const attachEvents = (node) => {
+      node._listeners = {};
+      node.addEventListener = (type, fn) => {
+        node._listeners[type] = node._listeners[type] || [];
+        node._listeners[type].push(fn);
+      };
+      node.click = async () => {
+        for (const fn of (node._listeners.click || [])) {
+          await fn({ stopPropagation() {}, preventDefault() {} });
+        }
+      };
+      return node;
+    };
+    const h = (tag, props = {}, ...children) => attachEvents(base.h(tag, props, ...children));
+    const textEl = (tag, value, className) => attachEvents(base.textEl(tag, value, className));
+    const renderTrackRow = (track) => h(
+      'div',
+      { className: 'track' },
+      h('div', { className: 'track-meta' },
+        textEl('div', track.name || '', 'track-name'),
+        textEl('div', track.artist || '', 'track-artist'),
+      ),
+    );
+    const toasts = [];
+    const state = {
+      view: 'album:777',
+      queue: [],
+      queueIndex: -1,
+      playing: false,
+      settings: { upgrade_target_quality: 'HI_RES_LOSSLESS' },
+      ...stateOverrides,
+    };
+
+    const fns = new Function(
+      '_navBackControl', 'h', 'textEl', 'api', 'apiTidal', 'artGradient',
+      'state', 'audio', 'playTrack', 'toast', 'qualityLabel', 'qualityRank',
+      'refreshDlBadge', '_ensureGlobalSSE', 'renderTrackHeader', 'renderTrackRow',
+      `${block}\nreturn { _albumUpgradePlan, _setUpgradeBadge, renderAlbumDetail };`,
+    )(
+      () => null,
+      h,
+      textEl,
+      apiImpl,
+      apiImpl,
+      () => 'gradient',
+      state,
+      { paused: true, pause() {}, play() {} },
+      () => {},
+      (message, type) => { toasts.push({ message, type }); },
+      qualityLabel,
+      qualityRank,
+      () => {},
+      () => {},
+      () => h('div', { className: 'track-header' }),
+      renderTrackRow,
+    );
+    return { ...fns, toasts, h };
+  }
+
+  test('_albumUpgradePlan detects session cap and catalog upgradeability accurately', () => {
+    const { _albumUpgradePlan } = loadAlbumDetailHarness(async () => ({}));
+    const tracks = [
+      { id: 1, name: 'T1', is_local: true, path: '/music/1.flac', quality: 'LOSSLESS', format: 'FLAC', codec: 'flac', catalog_quality: 'HI_RES_LOSSLESS', isrc: 'US1' },
+      { id: 2, name: 'T2', is_local: false, quality: 'HI_RES_LOSSLESS', catalog_quality: 'HI_RES_LOSSLESS', isrc: 'US2' },
+    ];
+
+    const capped = _albumUpgradePlan(tracks, 'HI_RES_LOSSLESS', 'LOSSLESS');
+    expect(capped.belowTarget).toHaveLength(1);
+    expect(capped.catalogUpgradeable).toHaveLength(1);
+    expect(capped.upgradableWithinSession).toHaveLength(0);
+    expect(capped.sessionCapped).toBe(true);
+
+    const uncapped = _albumUpgradePlan(tracks, 'HI_RES_LOSSLESS', 'HI_RES_LOSSLESS');
+    expect(uncapped.belowTarget).toHaveLength(1);
+    expect(uncapped.catalogUpgradeable).toHaveLength(1);
+    expect(uncapped.sessionCapped).toBe(false);
+
+    const lossyTrack = [
+      { id: 3, name: 'T3', is_local: true, path: '/music/3.mp3', quality: 'HIGH', format: 'MP3', codec: 'mp3', catalog_quality: 'LOSSLESS', isrc: 'US3' },
+    ];
+    const partial = _albumUpgradePlan(lossyTrack, 'HI_RES_LOSSLESS', 'LOSSLESS');
+    expect(partial.upgradableWithinSession).toHaveLength(1);
+    expect(partial.sessionCapped).toBe(false);
+  });
+
+  test('renderAlbumDetail renders badges, cap note, and blocks doomed upgrade when session-capped', async () => {
+    const calls = [];
+    const api = async (url, opts) => {
+      calls.push({ url, opts });
+      if (url === '/albums/777/tracks') {
+        return {
+          album: { id: 777, name: 'Album X', artist: 'Artist A' },
+          account_quality: 'LOSSLESS',
+          tracks: [
+            { id: 101, name: 'Track One', artist: 'Artist A', is_local: true, local_path: '/m/1.flac', quality: 'LOSSLESS', format: 'FLAC', codec: 'flac', catalog_quality: 'HI_RES_LOSSLESS', isrc: 'US101' },
+          ],
+        };
+      }
+      if (url === '/upgrade/probe') {
+        return { results: [{ isrc: 'US101', tidal_track_id: 101, max_quality: 'HI_RES_LOSSLESS', upgradeable: true }] };
+      }
+      return { ok: true, count: 1 };
+    };
+
+    const { renderAlbumDetail, toasts, h } = loadAlbumDetailHarness(api);
+    const container = h('div');
+    await renderAlbumDetail(container, 777);
+
+    const badge = container.querySelector('.upgrade-badge');
+    expect(badge).not.toBeNull();
+    expect(badge.textContent).toContain('Hi-Res');
+
+    const capNote = container.querySelector('.album-upgrade-cap-note');
+    expect(capNote).not.toBeNull();
+    expect(capNote.textContent).toContain('Lossless');
+
+    const upgradeBtn = container.querySelector('.album-upgrade-btn');
+    expect(upgradeBtn).not.toBeNull();
+    expect(upgradeBtn.textContent).toBe('Check for Upgrades');
+
+    await upgradeBtn.click();
+    expect(calls.map(c => c.url)).toContain('/upgrade/probe');
+    expect(upgradeBtn.textContent).toBe('Upgrade 1 Track');
+
+    await upgradeBtn.click();
+    expect(calls.map(c => c.url)).not.toContain('/upgrade/start');
+    expect(toasts.some(t => t.type === 'warning' && t.message.includes('Lossless'))).toBe(true);
+  });
+
+  test('renderAlbumDetail starts /upgrade/start when session supports higher tier', async () => {
+    const calls = [];
+    const api = async (url, opts) => {
+      calls.push({ url, opts });
+      if (url === '/albums/888/tracks') {
+        return {
+          album: { id: 888, name: 'Album Y', artist: 'Artist B' },
+          account_quality: 'HI_RES_LOSSLESS',
+          tracks: [
+            { id: 201, name: 'Track One', artist: 'Artist B', is_local: true, local_path: '/m/2.flac', quality: 'LOSSLESS', format: 'FLAC', codec: 'flac', catalog_quality: 'HI_RES_LOSSLESS', isrc: 'US201' },
+          ],
+        };
+      }
+      if (url === '/upgrade/probe') {
+        return { results: [{ isrc: 'US201', tidal_track_id: 201, max_quality: 'HI_RES_LOSSLESS', upgradeable: true }] };
+      }
+      if (url === '/upgrade/start') {
+        return { ok: true, count: 1 };
+      }
+      return {};
+    };
+
+    const { renderAlbumDetail, toasts, h } = loadAlbumDetailHarness(api);
+    const container = h('div');
+    await renderAlbumDetail(container, 888);
+
+    expect(container.querySelector('.album-upgrade-cap-note')).toBeNull();
+    const upgradeBtn = container.querySelector('.album-upgrade-btn');
+    await upgradeBtn.click();
+    expect(upgradeBtn.textContent).toBe('Upgrade 1 Track');
+
+    await upgradeBtn.click();
+    expect(calls.map(c => c.url)).toContain('/upgrade/start');
+    expect(toasts.some(t => t.type === 'success' && t.message.includes('Upgrade started'))).toBe(true);
+  });
+});

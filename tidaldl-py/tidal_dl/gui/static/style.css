@@ -3204,8 +3204,14 @@ body {
 }
 .album-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 10px;
   margin-top: 14px;
+}
+.album-upgrade-cap-note {
+  margin-top: 8px;
+  font-size: 12px;
+  color: rgba(234, 179, 8, 0.9);
 }
 .album-play-btn,
 .album-shuffle-btn {

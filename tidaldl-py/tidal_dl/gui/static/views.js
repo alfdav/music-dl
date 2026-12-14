@@ -2977,6 +2977,44 @@ function navigateAlbum(albumId) {
   navigate(buildAlbumView(albumId));
 }
 
+function _albumUpgradePlan(tracks, targetQuality, accountQuality) {
+  const targetRank = ({ 'LOSSLESS': 2, 'HI_RES': 3, 'HI_RES_LOSSLESS': 4 }[targetQuality]) || 4;
+  const localTracks = (tracks || []).filter(t => t && t.is_local && (t.local_path || t.path));
+  const belowTarget = localTracks.filter(t => qualityRank(t.quality, t.format, t.codec) < targetRank);
+  const catalogUpgradeable = belowTarget.filter(t =>
+    t.catalog_quality && qualityRank(t.catalog_quality) > qualityRank(t.quality, t.format, t.codec)
+  );
+  const accountRank = accountQuality ? qualityRank(accountQuality) : null;
+  const upgradableWithinSession = accountRank === null
+    ? belowTarget
+    : belowTarget.filter(t => qualityRank(t.quality, t.format, t.codec) < accountRank);
+  const sessionCapped = Boolean(
+    accountQuality &&
+    accountRank < targetRank &&
+    belowTarget.length > 0 &&
+    (upgradableWithinSession.length === 0 || catalogUpgradeable.some(t => qualityRank(t.catalog_quality) > accountRank))
+  );
+  return {
+    targetRank,
+    accountQuality: accountQuality || null,
+    accountRank,
+    belowTarget,
+    catalogUpgradeable,
+    upgradableWithinSession,
+    sessionCapped,
+  };
+}
+
+function _setUpgradeBadge(row, label, titleText) {
+  const meta = row.querySelector('.track-meta') || (row.querySelector('.track-artist') && row.querySelector('.track-artist').parentElement);
+  if (!meta) return;
+  const existing = row.querySelector('.upgrade-badge');
+  const badge = existing || h('span', { className: 'upgrade-badge' });
+  badge.textContent = '\u2B06 ' + label;
+  if (titleText) badge.title = titleText;
+  if (!existing) meta.appendChild(badge);
+}
+
 async function renderAlbumDetail(container, albumId) {
   const back = _navBackControl();
   if (back) container.appendChild(back);
@@ -2991,6 +3029,7 @@ async function renderAlbumDetail(container, albumId) {
 
     const album = data.album || {};
     const tracks = data.tracks || [];
+    const plan = _albumUpgradePlan(tracks, state.settings?.upgrade_target_quality, data.account_quality);
 
     // Album header
     const header = h('div', { className: 'album-header' });
@@ -3060,7 +3099,128 @@ async function renderAlbumDetail(container, albumId) {
     albumActions.appendChild(playBtn);
     albumActions.appendChild(shuffleBtn);
     albumActions.appendChild(dlBtn);
+
+    const trackRowMap = new Map();
+    if (plan.belowTarget.length > 0) {
+      const upgradeBtn = h('button', { className: 'pill album-upgrade-btn' });
+      upgradeBtn.textContent = 'Check for Upgrades';
+      let probedUpgradeable = null;
+      upgradeBtn.addEventListener('click', async () => {
+        if (probedUpgradeable) {
+          const actionable = plan.accountRank === null
+            ? probedUpgradeable
+            : probedUpgradeable.filter(u => qualityRank(u.track.quality, u.track.format, u.track.codec) < plan.accountRank);
+          if (actionable.length === 0) {
+            toast('Session quality is ' + qualityLabel(plan.accountQuality) + ' — upgrade blocked until Hi-Res session is active', 'warning');
+            return;
+          }
+          upgradeBtn.disabled = true;
+          upgradeBtn.textContent = 'Starting\u2026';
+          try {
+            const resp = await api('/upgrade/start', {
+              method: 'POST',
+              body: { tracks: actionable.map(u => ({ path: u.path, tidal_track_id: u.tidal_track_id })) },
+            });
+            if (resp && resp.ok !== false) {
+              toast('Upgrade started for ' + (resp.count || actionable.length) + ' track' + ((resp.count || actionable.length) !== 1 ? 's' : ''), 'success');
+              upgradeBtn.textContent = 'Upgrading\u2026';
+              refreshDlBadge();
+              _ensureGlobalSSE();
+            } else {
+              toast('Upgrade failed', 'error');
+              upgradeBtn.textContent = 'Upgrade ' + probedUpgradeable.length + ' Track' + (probedUpgradeable.length !== 1 ? 's' : '');
+              upgradeBtn.disabled = false;
+            }
+          } catch (err) {
+            toast('Upgrade failed: ' + (err.message || err), 'error');
+            upgradeBtn.textContent = 'Upgrade ' + probedUpgradeable.length + ' Track' + (probedUpgradeable.length !== 1 ? 's' : '');
+            upgradeBtn.disabled = false;
+          }
+          return;
+        }
+
+        upgradeBtn.disabled = true;
+        upgradeBtn.textContent = 'Checking\u2026';
+        try {
+          const _qRank = { 'LOW': 0, 'HIGH': 1, 'LOSSLESS': 2, 'HI_RES': 3, 'HI_RES_LOSSLESS': 4 };
+          const withIsrc = plan.belowTarget.filter(t => t.isrc);
+          const noIsrc = plan.belowTarget.filter(t => !t.isrc);
+          const allUpgradeable = [];
+
+          for (let idx = 0; idx < withIsrc.length; idx += 50) {
+            const batch = withIsrc.slice(idx, idx + 50);
+            const probeData = await api('/upgrade/probe', {
+              method: 'POST',
+              body: { isrcs: batch.map(t => t.isrc) },
+            });
+            for (const r of (probeData.results || [])) {
+              const matched = batch.filter(t => t.isrc === r.isrc);
+              for (const mt of matched) {
+                const probeRank = _qRank[r.max_quality] || 0;
+                const localRank = qualityRank(mt.quality, mt.format, mt.codec);
+                if (r.upgradeable && probeRank > localRank) {
+                  allUpgradeable.push({ path: mt.local_path || mt.path, tidal_track_id: r.tidal_track_id, track: mt });
+                  const row = trackRowMap.get(mt);
+                  if (row) _setUpgradeBadge(row, qualityLabel(r.max_quality));
+                }
+              }
+            }
+          }
+
+          if (noIsrc.length > 0) {
+            const metaData = await api('/upgrade/probe-by-meta', {
+              method: 'POST',
+              body: {
+                tracks: noIsrc.map(t => ({
+                  path: t.local_path || t.path,
+                  title: t.name,
+                  artist: t.artist,
+                  album: t.album || album.name || '',
+                  current_quality: t.quality || '',
+                })),
+              },
+            });
+            for (const r of (metaData.results || [])) {
+              const mt = noIsrc.find(t => (t.local_path || t.path) === r.path);
+              if (mt && r.upgradeable) {
+                const probeRank = _qRank[r.max_quality] || 0;
+                const localRank = qualityRank(mt.quality, mt.format, mt.codec);
+                if (probeRank > localRank) {
+                  allUpgradeable.push({ path: r.path, tidal_track_id: r.tidal_track_id, track: mt });
+                  const row = trackRowMap.get(mt);
+                  if (row) _setUpgradeBadge(row, qualityLabel(r.max_quality));
+                }
+              }
+            }
+          }
+
+          if (allUpgradeable.length === 0) {
+            upgradeBtn.textContent = 'Check for Upgrades';
+            upgradeBtn.disabled = false;
+            toast('No upgrades available on Tidal', 'info');
+            return;
+          }
+
+          probedUpgradeable = allUpgradeable;
+          upgradeBtn.textContent = 'Upgrade ' + allUpgradeable.length + ' Track' + (allUpgradeable.length !== 1 ? 's' : '');
+          upgradeBtn.disabled = false;
+        } catch (err) {
+          toast('Upgrade check failed: ' + (err.message || err), 'error');
+          upgradeBtn.textContent = 'Check for Upgrades';
+          upgradeBtn.disabled = false;
+        }
+      });
+      albumActions.appendChild(upgradeBtn);
+    }
+
     headerMeta.appendChild(albumActions);
+    if (plan.sessionCapped) {
+      headerMeta.appendChild(textEl(
+        'div',
+        'Current session is ' + qualityLabel(plan.accountQuality) + ' (' + plan.accountQuality + ') — Hi-Res upgrades require a Hi-Res session.',
+        'album-upgrade-cap-note'
+      ));
+    }
 
     header.appendChild(headerMeta);
     resultsArea.appendChild(header);
@@ -3068,8 +3228,18 @@ async function renderAlbumDetail(container, albumId) {
     resultsArea.appendChild(renderTrackHeader());
 
     const trackList = h('div', { className: 'tracks' });
+    const catalogUpgradeSet = new Set(plan.catalogUpgradeable);
     tracks.forEach((track, i) => {
-      trackList.appendChild(renderTrackRow(track, i + 1, tracks));
+      const row = renderTrackRow(track, i + 1, tracks);
+      trackRowMap.set(track, row);
+      if (catalogUpgradeSet.has(track)) {
+        _setUpgradeBadge(
+          row,
+          qualityLabel(track.catalog_quality),
+          'Tidal catalog has ' + qualityLabel(track.catalog_quality) + ' vs local ' + qualityLabel(track.quality, track.format, track.codec)
+        );
+      }
+      trackList.appendChild(row);
     });
     resultsArea.appendChild(trackList);
   } catch (err) {
