@@ -76,7 +76,11 @@ def path_home() -> str:
     elif "HOME" in os.environ:
         return os.environ["HOME"]
     elif "HOMEDRIVE" in os.environ and "HOMEPATH" in os.environ:
-        return os.path.join(os.environ["HOMEDRIVE"], os.environ["HOMEPATH"])
+        drive = os.environ["HOMEDRIVE"].rstrip("\\/")
+        home_path = os.environ["HOMEPATH"].lstrip("\\/")
+        if drive.endswith(":"):
+            return os.path.normpath(f"{drive}{os.sep}{home_path}")
+        return os.path.normpath(os.path.join(os.environ["HOMEDRIVE"], os.environ["HOMEPATH"]))
     else:
         return os.path.abspath("./")
 

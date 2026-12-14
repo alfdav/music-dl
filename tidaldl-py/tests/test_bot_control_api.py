@@ -699,3 +699,218 @@ def test_bot_control_copies_bundled_bot_sources_to_runtime_dir(tmp_path: Path) -
     assert bot_control._bot_root_has_sources(target)
     assert (target / "bun.lock").read_text(encoding="utf-8") == "# lock\n"
     assert (target / "src" / "boot.ts").read_text(encoding="utf-8") == "console.log('bot')\n"
+
+
+def test_bot_control_windows_pid_liveness_and_stop(tmp_path: Path) -> None:
+    import json
+    from types import SimpleNamespace
+
+    from tidal_dl.gui.api import bot_control
+
+    pid_path = tmp_path / "discord-bot.pid"
+    meta_path = tmp_path / "discord-bot.pid.meta.json"
+    prev_pid_env = os.environ.get("MUSIC_DL_BOT_PID_PATH")
+    os.environ["MUSIC_DL_BOT_PID_PATH"] = str(pid_path)
+    try:
+        # 1. Owned bun.exe with matching creation time -> terminates, waits, closes handle.
+        terminated: list[tuple[int, int]] = []
+        closed: list[int] = []
+        kernel32_ok = SimpleNamespace(
+            OpenProcess=lambda *_args: 77,
+            TerminateProcess=lambda handle, code: terminated.append((handle, code)) or 1,
+            WaitForSingleObject=lambda *_args: 0,
+            CloseHandle=lambda handle: closed.append(handle) or 1,
+        )
+        outcome = bot_control._win32_terminate_pid(
+            4242,
+            expected_create_time=123456789,
+            expected_exe_names=("bun.exe", "bun"),
+            kernel32=kernel32_ok,
+            get_last_error=lambda: 0,
+            query_create_time=lambda _h: 123456789,
+            query_image_name=lambda _h: r"C:\Users\app\bun.exe",
+        )
+        assert outcome == "exited"
+        assert terminated == [(77, 1)]
+        assert closed == [77]
+
+        # 2. Recycled PID (creation time or exe mismatch) -> owner_mismatch, never TerminateProcess.
+        recycled_term: list[tuple[int, int]] = []
+        recycled_closed: list[int] = []
+        kernel32_recycled = SimpleNamespace(
+            OpenProcess=lambda *_args: 88,
+            TerminateProcess=lambda handle, code: recycled_term.append((handle, code)) or 1,
+            WaitForSingleObject=lambda *_args: 0,
+            CloseHandle=lambda handle: recycled_closed.append(handle) or 1,
+        )
+        assert (
+            bot_control._win32_terminate_pid(
+                4242,
+                expected_create_time=123456789,
+                expected_exe_names=("bun.exe", "bun"),
+                kernel32=kernel32_recycled,
+                get_last_error=lambda: 0,
+                query_create_time=lambda _h: 999999999,
+                query_image_name=lambda _h: r"C:\Users\app\bun.exe",
+            )
+            == "owner_mismatch"
+        )
+        assert (
+            bot_control._win32_terminate_pid(
+                4242,
+                expected_create_time=123456789,
+                expected_exe_names=("bun.exe", "bun"),
+                kernel32=kernel32_recycled,
+                get_last_error=lambda: 0,
+                query_create_time=lambda _h: 123456789,
+                query_image_name=lambda _h: r"C:\Windows\System32\notepad.exe",
+            )
+            == "owner_mismatch"
+        )
+        assert recycled_term == []
+        assert recycled_closed == [88, 88]
+
+        # 3. Missing create_time or failed identity queries -> failed (unverified), never TerminateProcess.
+        assert (
+            bot_control._win32_terminate_pid(
+                4242,
+                expected_create_time=None,
+                expected_exe_names=("bun.exe", "bun"),
+                kernel32=kernel32_recycled,
+                get_last_error=lambda: 0,
+                query_create_time=lambda _h: 1,
+                query_image_name=lambda _h: r"C:\Users\app\bun.exe",
+            )
+            == "failed"
+        )
+        assert (
+            bot_control._win32_terminate_pid(
+                4242,
+                expected_create_time=123456789,
+                expected_exe_names=("bun.exe", "bun"),
+                kernel32=kernel32_recycled,
+                get_last_error=lambda: 0,
+                query_create_time=lambda _h: None,
+                query_image_name=lambda _h: r"C:\Users\app\bun.exe",
+            )
+            == "failed"
+        )
+        assert (
+            bot_control._win32_terminate_pid(
+                4242,
+                expected_create_time=123456789,
+                expected_exe_names=("bun.exe", "bun"),
+                kernel32=kernel32_recycled,
+                get_last_error=lambda: 0,
+                query_create_time=lambda _h: 123456789,
+                query_image_name=lambda _h: None,
+            )
+            == "failed"
+        )
+        assert recycled_term == []
+        assert recycled_closed == [88, 88, 88, 88, 88]
+
+        # 4. TerminateProcess failure, wait timeout, or OpenProcess access failure -> failed.
+        kernel32_fail = SimpleNamespace(
+            OpenProcess=lambda *_args: 91,
+            TerminateProcess=lambda *_args: 0,
+            WaitForSingleObject=lambda *_args: 0,
+            CloseHandle=lambda handle: closed.append(handle) or 1,
+        )
+        assert (
+            bot_control._win32_terminate_pid(
+                4242,
+                expected_create_time=1,
+                kernel32=kernel32_fail,
+                get_last_error=lambda: 5,
+                query_create_time=lambda _h: 1,
+                query_image_name=lambda _h: r"C:\Users\app\bun.exe",
+            )
+            == "failed"
+        )
+
+        kernel32_timeout = SimpleNamespace(
+            OpenProcess=lambda *_args: 92,
+            TerminateProcess=lambda *_args: 1,
+            WaitForSingleObject=lambda *_args: 258,
+            CloseHandle=lambda handle: closed.append(handle) or 1,
+        )
+        assert (
+            bot_control._win32_terminate_pid(
+                4242,
+                expected_create_time=1,
+                kernel32=kernel32_timeout,
+                get_last_error=lambda: 0,
+                query_create_time=lambda _h: 1,
+                query_image_name=lambda _h: r"C:\Users\app\bun.exe",
+            )
+            == "failed"
+        )
+        assert closed[-2:] == [91, 92]
+
+        # 5. OpenProcess=NULL: ERROR_INVALID_PARAMETER=87 -> exited; ERROR_ACCESS_DENIED=5 -> failed.
+        kernel32_gone = SimpleNamespace(
+            OpenProcess=lambda *_args: 0,
+            TerminateProcess=lambda *_args: 0,
+            WaitForSingleObject=lambda *_args: 0,
+            CloseHandle=lambda *_args: 1,
+        )
+        assert (
+            bot_control._win32_terminate_pid(
+                4242,
+                kernel32=kernel32_gone,
+                get_last_error=lambda: 87,
+            )
+            == "exited"
+        )
+        assert (
+            bot_control._win32_terminate_pid(
+                4242,
+                kernel32=kernel32_gone,
+                get_last_error=lambda: 5,
+            )
+            == "failed"
+        )
+
+        # 6. _stop_bot_for_app clears PID on exited / owner_mismatch, preserves PID on failed.
+        for outcome_val, expected_cleared in (
+            ("exited", True),
+            ("owner_mismatch", True),
+            ("failed", False),
+        ):
+            pid_path.write_text("4242\n", encoding="utf-8")
+            meta_path.write_text(
+                json.dumps({"pid": 4242, "create_time": 555, "exe": "bun.exe"}),
+                encoding="utf-8",
+            )
+            app = SimpleNamespace(state=SimpleNamespace(discord_bot_process=None, discord_bot_pid=4242))
+            seen_args = {}
+
+            def _terminator(
+                pid,
+                *,
+                expected_create_time=None,
+                expected_exe_names=(),
+                _o=outcome_val,
+                _seen=seen_args,
+            ):
+                _seen["pid"] = pid
+                _seen["expected_create_time"] = expected_create_time
+                _seen["expected_exe_names"] = expected_exe_names
+                return _o
+
+            bot_control._stop_bot_for_app(
+                app,
+                win32_terminator=_terminator,
+                pid_alive=lambda _pid: True,
+            )
+            assert seen_args["pid"] == 4242
+            assert seen_args["expected_create_time"] == 555
+            assert (app.state.discord_bot_pid is None) is expected_cleared
+            assert (not pid_path.exists()) is expected_cleared
+            assert (not meta_path.exists()) is expected_cleared
+    finally:
+        if prev_pid_env is None:
+            os.environ.pop("MUSIC_DL_BOT_PID_PATH", None)
+        else:
+            os.environ["MUSIC_DL_BOT_PID_PATH"] = prev_pid_env
