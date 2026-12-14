@@ -1,8 +1,11 @@
 """music-dl GUI — FastAPI application factory."""
+import logging
 import os
 import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
+
+_logger = logging.getLogger("music-dl.gui")
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -12,7 +15,6 @@ from fastapi.staticfiles import StaticFiles
 from tidal_dl.gui.api import api_router
 from tidal_dl.gui.daemon import DaemonMetadata, write_metadata
 from tidal_dl.gui.security import (
-    CSRFMiddleware,
     HostValidationMiddleware,
     UISecretMiddleware,
     generate_csrf_token,
@@ -178,10 +180,27 @@ def create_app(
             yield
         finally:
             shutting_down.set()
+            try:
+                from tidal_dl.gui.api.upgrade import cancel_active_scan
+
+                cancel_active_scan()
+            except Exception:
+                pass
             for thread in after_ready:
                 thread.join(timeout=2)
             stop_running_bot(app)
-            service.stop_worker()
+            workers_stopped = service.stop_worker(join_timeout=5.0)
+            if workers_stopped:
+                try:
+                    from tidal_dl.gui.services.db import shutdown_db_cache
+
+                    shutdown_db_cache()
+                except Exception:
+                    pass
+            else:
+                _logger.warning(
+                    "Skipping shared DB cache teardown because download worker threads remain active"
+                )
 
     app = FastAPI(title="music-dl", docs_url="/api/docs", redoc_url=None, lifespan=lifespan)
     app.state.daemon_meta = daemon_meta or DaemonMetadata.for_current_process(
@@ -197,9 +216,53 @@ def create_app(
     app.state.csrf_token = csrf_token
 
     allowed_hosts = [f"localhost:{port}", f"127.0.0.1:{port}"]
-    app.add_middleware(HostValidationMiddleware, allowed_hosts=allowed_hosts)
-    app.add_middleware(UISecretMiddleware, ui_secret=ui_secret)
-    app.add_middleware(CSRFMiddleware, csrf_token=csrf_token)
+
+    class TokenRefreshMiddleware:
+        # Local playback must never wait on Tidal token I/O. Download workers
+        # hold `_token_fresh_lock` during refresh/persist; a sync check on the
+        # sidecar event loop freezes `/api/playback/*` (0:00 / wrong duration).
+        _SKIP_PREFIXES = (
+            "/api/settings",
+            "/api/setup",
+            "/api/library",
+            "/api/home",
+            "/api/favorites",
+            "/api/duplicates",
+            "/api/lyrics/local",
+            "/api/downloads/active",
+            "/api/downloads/history",
+            "/api/downloads/queue-state",
+            "/api/downloads/pause",
+            "/api/downloads/resume",
+            "/api/downloads/cancel",
+            "/api/downloads/reveal",
+            "/api/queue",
+            "/api/playback",
+            "/api/server",
+            "/api/bot",
+        )
+
+        def __init__(self, app) -> None:
+            self.app = app
+
+        async def __call__(self, scope, receive, send):
+            if scope.get("type") == "http":
+                path = scope.get("path", "")
+                if path.startswith("/api/") and not any(
+                    path.startswith(p) for p in self._SKIP_PREFIXES
+                ):
+                    try:
+                        import asyncio
+
+                        await asyncio.to_thread(_refresh_tidal_token_if_needed)
+                    except Exception:
+                        pass
+            await self.app(scope, receive, send)
+
+    # Starlette executes add_middleware() in LIFO order:
+    # HostValidationMiddleware runs outermost, then UISecretMiddleware (covers
+    # both mutating CSRF and /api/auth), CORSMiddleware, then TokenRefreshMiddleware.
+    app.add_middleware(TokenRefreshMiddleware)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=[f"http://localhost:{port}", f"http://127.0.0.1:{port}"],
@@ -207,33 +270,8 @@ def create_app(
         allow_headers=["X-CSRF-Token", "X-Music-DL-UI", "Content-Type"],
         allow_origin_regex=None,
     )
-    from starlette.middleware.base import BaseHTTPMiddleware
-    from starlette.requests import Request
-
-    class TokenRefreshMiddleware(BaseHTTPMiddleware):
-        # Local playback must never wait on Tidal token I/O. Download workers
-        # hold `_token_fresh_lock` during refresh/persist; a sync check on the
-        # sidecar event loop freezes `/api/playback/*` (0:00 / wrong duration).
-        _SKIP_PREFIXES = (
-            "/api/settings", "/api/setup",
-            "/api/library/scan", "/api/library/reconcile", "/api/queue",
-            "/api/playback",
-        )
-
-        async def dispatch(self, request: Request, call_next):
-            path = request.url.path
-            if path.startswith("/api/") and not any(
-                path.startswith(p) for p in self._SKIP_PREFIXES
-            ):
-                try:
-                    import asyncio
-
-                    await asyncio.to_thread(_refresh_tidal_token_if_needed)
-                except Exception:
-                    pass
-            return await call_next(request)
-
-    app.add_middleware(TokenRefreshMiddleware)
+    app.add_middleware(UISecretMiddleware, ui_secret=ui_secret)
+    app.add_middleware(HostValidationMiddleware, allowed_hosts=allowed_hosts)
     app.include_router(api_router, prefix="/api")
 
     @app.get("/", response_class=HTMLResponse)

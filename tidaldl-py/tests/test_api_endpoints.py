@@ -640,6 +640,65 @@ class TestDownloadsHistory:
         resp = client.get("/api/downloads/history?limit=5", headers=client._host_header)
         assert resp.status_code == 200
 
+    def test_history_maps_multiple_attempts_for_same_track_to_own_paths(self, client, tmp_path):
+        from pathlib import Path
+
+        from tidal_dl.helper.path import path_config_base
+
+        first_path = tmp_path / "Library" / "First" / "Track.flac"
+        second_path = tmp_path / "Library" / "Second" / "Track.flac"
+        first_path.parent.mkdir(parents=True, exist_ok=True)
+        second_path.parent.mkdir(parents=True, exist_ok=True)
+        first_path.write_bytes(b"first")
+        second_path.write_bytes(b"second")
+
+        db_path = Path(path_config_base()) / "library.db"
+        db = LibraryDB(db_path)
+        db.open()
+        try:
+            db.record(str(first_path), status="tagged", artist="Artist A", title="Track Multi", album="Album One", fmt="FLAC")
+            db.record(str(second_path), status="tagged", artist="Artist A", title="Track Multi", album="Album Two", fmt="FLAC")
+            db.commit()
+
+            j1 = db.create_download_job_if_not_active(kind="download", track_id=8801, name="Track Multi", artist="Artist A", album="Album One", quality="LOSSLESS")
+            db.complete_download_job(
+                job_id=j1,
+                job_status="done",
+                history_status="done",
+                track_id=8801,
+                name="Track Multi",
+                artist="Artist A",
+                album="Album One",
+                started_at=100.0,
+                finished_at=110.0,
+                quality="LOSSLESS",
+                new_path=str(first_path),
+            )
+            j2 = db.create_download_job_if_not_active(kind="download", track_id=8801, name="Track Multi", artist="Artist A", album="Album Two", quality="HI_RES_LOSSLESS")
+            db.complete_download_job(
+                job_id=j2,
+                job_status="done",
+                history_status="done",
+                track_id=8801,
+                name="Track Multi",
+                artist="Artist A",
+                album="Album Two",
+                started_at=200.0,
+                finished_at=210.0,
+                quality="HI_RES_LOSSLESS",
+                new_path=str(second_path),
+            )
+        finally:
+            db.close()
+
+        resp = client.get("/api/downloads/history?limit=10", headers=client._host_header)
+        assert resp.status_code == 200
+        entries = [d for d in resp.json()["downloads"] if d.get("track_id") == 8801]
+        assert len(entries) == 2
+        # Most recent finished_at (210.0) first -> second_path; older (110.0) -> first_path
+        assert entries[0]["file_path"] == str(second_path)
+        assert entries[1]["file_path"] == str(first_path)
+
 
 class TestUpgradeStart:
     def test_direct_track_enqueues_persisted_upgrade_job(self, client, monkeypatch):
@@ -655,6 +714,7 @@ class TestUpgradeStart:
 
         monkeypatch.setattr("tidal_dl.config.Settings", FakeSettings)
         monkeypatch.setattr("tidal_dl.gui.api.upgrade._get_db", lambda: FakeDB())
+        client.app.state.download_jobs.pause()
 
         resp = client.post(
             "/api/upgrade/start",
@@ -732,6 +792,7 @@ class TestUpgradeStart:
 
         monkeypatch.setattr("tidal_dl.config.Settings", FakeSettings)
         monkeypatch.setattr("tidal_dl.gui.api.upgrade._get_db", lambda: FakeDB())
+        client.app.state.download_jobs.pause()
 
         resp = client.post(
             "/api/upgrade/start",
@@ -954,3 +1015,125 @@ class TestStaticFileServing:
         resp = client.get("/favicon.ico", headers=client._host_header)
         assert resp.status_code == 200
         assert "image" in resp.headers.get("content-type", "")
+
+
+class TestServerHealth:
+    def test_idle_health_keeps_existing_fields_and_adds_evidence(self, client):
+        from tidal_dl.helper.library_db import core
+
+        core.reset_lock_stats_for_tests()
+        resp = client.get("/api/server/health", headers=client._host_header)
+
+        assert resp.status_code == 200
+        data = resp.json()
+        for key in (
+            "app", "version", "status", "pid", "host", "port",
+            "base_url", "health_url", "mode", "started_at", "diagnostics",
+        ):
+            assert key in data, key
+        assert isinstance(data["pid"], int)
+        assert isinstance(data["port"], int)
+
+        diagnostics = data["diagnostics"]
+        for key in ("db_exists", "source_restored", "active_downloads", "upgrade_scan_status"):
+            assert key in diagnostics, key
+        assert isinstance(diagnostics["db_exists"], bool)
+        assert isinstance(diagnostics["workers"], dict)
+        assert diagnostics["workers"]["expected"] >= 1
+        assert diagnostics["workers"]["live"] >= 1
+        assert isinstance(diagnostics["locks"], dict)
+        assert set(diagnostics["locks"]) == {
+            "waiting", "retries", "exhausted", "last_wait_ms", "wait_ms_total",
+            "last_exhausted_at", "writer_lock_blocks", "writer_lock_wait_ms_total",
+        }
+        assert diagnostics["signals"] == []
+
+    def test_health_is_fast_while_a_foreign_writer_holds_the_database(self, client, tmp_path):
+        import time
+
+        db_path = tmp_path / "library.db"
+        writer = LibraryDB(db_path)
+        writer.open()
+        assert writer._conn is not None
+        writer._conn.execute("BEGIN IMMEDIATE")
+        writer._conn.execute(
+            "INSERT INTO library_meta (key, value) VALUES ('health_probe', '1') "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value"
+        )
+        try:
+            started = time.perf_counter()
+            resp = client.get("/api/server/health", headers=client._host_header)
+            elapsed_ms = (time.perf_counter() - started) * 1000
+        finally:
+            writer._conn.rollback()
+            writer.close()
+
+        assert resp.status_code == 200
+        assert elapsed_ms < 250, elapsed_ms
+        assert isinstance(resp.json()["diagnostics"]["locks"]["waiting"], int)
+
+    def test_concurrent_health_probes_stay_bounded_while_writes_run(self, client, tmp_path):
+        import threading
+        import time
+        from concurrent.futures import ThreadPoolExecutor
+
+        stop = threading.Event()
+
+        def writer():
+            db = LibraryDB(tmp_path / "library.db")
+            db.open()
+            counter = 0
+            try:
+                while not stop.is_set():
+                    with db.write_transaction():
+                        db.set_meta("probe_noise", str(counter))
+                    counter += 1
+                    time.sleep(0.005)
+            finally:
+                db.close()
+
+        thread = threading.Thread(target=writer, daemon=True)
+        thread.start()
+
+        def probe():
+            started = time.perf_counter()
+            response = client.get("/api/server/health", headers=client._host_header)
+            return response.status_code, (time.perf_counter() - started) * 1000
+
+        try:
+            with ThreadPoolExecutor(max_workers=6) as pool:
+                results = list(pool.map(lambda _: probe(), range(12)))
+        finally:
+            stop.set()
+            thread.join(timeout=5)
+
+        assert [code for code, _ in results] == [200] * len(results)
+        slowest = max(elapsed for _, elapsed in results)
+        assert slowest < 250, slowest
+
+    def test_health_discloses_no_private_data(self, client, tmp_path):
+        db = LibraryDB(tmp_path / "library.db")
+        db.open()
+        db.record(
+            "/Users/private/Music/Secret Artist/Secret Album/01 Secret Song.flac",
+            status="tagged",
+            artist="Secret Artist",
+            album="Secret Album",
+            title="Secret Song",
+            isrc="USSECRET00001",
+        )
+        db.commit()
+        db.close()
+
+        body = client.get("/api/server/health", headers=client._host_header).text
+
+        for secret in (
+            "Secret Artist",
+            "Secret Album",
+            "Secret Song",
+            "/Users/private",
+            "USSECRET00001",
+            str(tmp_path),
+            "flac",
+        ):
+            assert secret not in body, secret

@@ -83,6 +83,8 @@ def _mux_flac_into_m4a_with_cover(flac_path: Path, cover_path: Path, out_path: P
             "mjpeg",
             "-disposition:v",
             "attached_pic",
+            "-strict",
+            "-2",
             "-f",
             "mp4",
             "-y",
@@ -500,7 +502,7 @@ def test_boxed_flac_fails_closed_when_extract_disabled(tmp_path: Path):
         bit_depth=24,
         sample_rate=96000,
     )
-    ok, out_path = dl._perform_actual_download(
+    ok, _out_path = dl._perform_actual_download(
         media=_flac_track(),
         path_media_dst=dest,
         stream_manifest=manifest,

@@ -231,7 +231,7 @@ def test_sidecar_start_after_binary_update_revives_refresh_token_without_oauth(t
             )
             assert response.status_code == 200
             body = response.json()
-            if body.get("auth_state") == "credentials_ready":
+            if body.get("auth_state") == "credentials_ready" and not body.get("refresh_in_flight"):
                 break
             time.sleep(0.05)
 
@@ -343,3 +343,24 @@ def test_lifespan_does_not_scan_or_group_on_boot(tmp_path, monkeypatch):
 
     assert response.status_code == 200
     assert response.json()["status"] == "ready"
+
+
+def test_lifespan_shutdown_stops_download_worker_before_closing_db_cache(tmp_path):
+    """FastAPI lifespan teardown must stop live workers and clear shared DB cache cleanly."""
+    from tidal_dl.gui.services import db as shared_db
+
+    app = create_app(port=8765, job_db_path=tmp_path / "jobs.db")
+    workers: list[threading.Thread] = []
+    with TestClient(app) as client:
+        resp = client.get("/api/server/health", headers={"host": "localhost:8765"})
+        assert resp.status_code == 200
+        workers = list(app.state.download_jobs._worker_threads)
+        assert workers
+        assert any(t.is_alive() for t in workers)
+        db = shared_db.get_library_db(tmp_path / "jobs.db")
+        assert db._conn is not None
+        assert shared_db._db is not None
+
+    assert all(not t.is_alive() for t in workers)
+    assert app.state.download_jobs.has_live_workers() is False
+    assert shared_db._db is None

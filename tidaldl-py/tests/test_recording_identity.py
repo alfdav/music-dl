@@ -6,13 +6,20 @@ name). They must hold for any album/artist, not one catalogue example.
 
 from __future__ import annotations
 
+import base64
+import hashlib
+import logging
 import os
 from pathlib import Path
 from threading import Event
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
+from mutagen.flac import FLAC
 from tidalapi.media import Track
 
+from tidal_dl.config import Settings, Tidal
+from tidal_dl.download import Download
 from tidal_dl.gui.services.upgrade_jobs import cleanup_replaced_track_files
 from tidal_dl.helper.library_db import LibraryDB
 from tidal_dl.helper.recording_identity import (
@@ -22,9 +29,17 @@ from tidal_dl.helper.recording_identity import (
 )
 from tidal_dl.model.downloader import DownloadOutcome
 
-
 ISRC_A = "US-LIB-00-00001"
 ISRC_B = "GB-LIB-00-00002"
+
+_TINY_FLAC_BYTES = base64.b64decode(
+    "ZkxhQwAAACIBuQG5AAANAAANCsRA8AAAAbnl+CiEcM+L0UCXUFCB5jQfBAAALg0AAABMYXZm"
+    "NjMuMTYuMTAwAQAAABUAAABlbmNvZGVyPUxhdmY2My4xNi4xMDCBAAAA//h5CAABuFUAAACMQw=="
+)
+_TINY_HIRES_FLAC_BYTES = base64.b64decode(
+    "ZkxhQwAAACIDwAPAAAAOAAAOF3ABcAAAA8C0oRkidX4QeiwQMGhn9SYBBAAALg0AAABMYXZm"
+    "NjMuMTYuMTAwAQAAABUAAABlbmNvZGVyPUxhdmY2My4xNi4xMDCBAAAA//h7DAADv/YAAAAAwC4="
+)
 
 
 def _flac(path: Path, payload: bytes = b"audio") -> Path:
@@ -389,44 +404,125 @@ def test_skip_logic_skips_when_db_path_dead_but_tagged_cd_rip_is_live(tmp_path, 
 # ---------------------------------------------------------------------------
 
 
-def test_redownload_replaces_numbered_sibling_instead_of_minting_template_twin(tmp_path):
-    album = tmp_path / "library"
-    numbered = _flac(album / "01 - Opening.flac", b"lossless")
+def _sha256(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
 
-    dl = _download_for_paths(tmp_path, skip_existing=False)
-    _record(dl._library_db, numbered, ISRC_A)
-    dl._library_db.commit()
 
-    track = _make_track(503, ISRC_A, name="Opening")
+class _LocalTrack(Track):
+    """Lightweight Track subclass for zero-monkeypatch identity tests."""
 
-    def fake_download(media, path_media_dst, *_args, **_kwargs):
+    def __init__(self, track_id: int, isrc: str, name: str = "Opening") -> None:
+        artist = SimpleNamespace(name="Artist One")
+        album = SimpleNamespace(name="First Album", artists=[artist], num_tracks=10)
+        self.id = track_id
+        self.isrc = isrc
+        self.name = name
+        self.full_name = name
+        self.artists = [artist]
+        self.artist = artist
+        self.album = album
+        self.track_num = 1
+        self.volume_num = 1
+        self.media_metadata_tags = []
+        self.allow_streaming = True
+        self.duration = 181
+
+
+class _ReplacementDownload(Download):
+    """Real Download pipeline with a local payload writer for transport."""
+
+    def __init__(self, tmp_path: Path, payload: bytes, *, skip_existing: bool = False) -> None:
+        settings = Settings()
+        tidal = Tidal(settings)
+        super().__init__(
+            tidal_obj=tidal,
+            path_base=str(tmp_path / "library"),
+            fn_logger=logging.getLogger("test.recording-identity"),
+            skip_existing=skip_existing,
+        )
+        self._payload = payload
+        self.settings.data.skip_duplicate_isrc = True
+        self.settings.data.album_track_num_pad_min = 1
+        self.settings.data.filename_delimiter_artist = ", "
+        self.settings.data.filename_delimiter_album_artist = ", "
+        self.settings.data.use_primary_album_artist = False
+
+    def _validate_and_prepare_media(self, media, *_args):
+        return media
+
+    def _download_and_process_media(self, media, path_media_dst, *_args, **_kwargs):
         written = Path(path_media_dst)
         written.parent.mkdir(parents=True, exist_ok=True)
-        written.write_bytes(b"hires")
+        written.write_bytes(self._payload)
         return True, written
 
-    with (
-        patch.object(dl, "_validate_and_prepare_media", return_value=track),
-        patch.object(dl, "extension_guess", return_value=".flac"),
-        patch.object(dl, "_adjust_quality_settings", return_value=(None, None)),
-        patch.object(dl, "_download_and_process_media", side_effect=fake_download),
-        patch.object(dl, "_perform_post_processing", return_value=None),
-    ):
-        outcome, result_path = dl.item(
-            file_template="{track_title}",
-            media=track,
-            duplicate_action_override="redownload",
-        )
+    def _perform_post_processing(self, *_args):
+        return None
 
-    audio_files = sorted(p.name for p in album.glob("*.flac"))
+
+def test_redownload_replaces_numbered_sibling_instead_of_minting_template_twin(tmp_path):
+    album = tmp_path / "library"
+    numbered = _flac(album / "01 - Opening.flac", _TINY_FLAC_BYTES)
+    unrelated_sibling = _flac(album / "02 - Later.flac", _TINY_FLAC_BYTES)
+    distinct_edition = _flac(
+        tmp_path / "library" / "Other Edition" / "01 - Opening.flac",
+        _TINY_FLAC_BYTES,
+    )
+
+    assert _sha256(_TINY_FLAC_BYTES) != _sha256(_TINY_HIRES_FLAC_BYTES)
+    assert FLAC(numbered).info.length > 0
+
+    dl = _ReplacementDownload(tmp_path, _TINY_HIRES_FLAC_BYTES, skip_existing=False)
+    _record(dl._library_db, numbered, ISRC_A)
+    _record(dl._library_db, unrelated_sibling, ISRC_B, title="Later")
+    _record(dl._library_db, distinct_edition, ISRC_A, album="Other Edition")
+    dl._library_db.commit()
+
+    track = _LocalTrack(503, ISRC_A, name="Opening")
+    outcome, result_path = dl.item(
+        file_template="{track_title}",
+        media=track,
+        duplicate_action_override="redownload",
+    )
     dl._library_db.close()
 
+    final = Path(result_path)
+    audio_files = sorted(p.name for p in album.glob("*.flac"))
+    opening_files = [p for p in album.glob("*.flac") if "Opening" in p.name]
+
+    reopened = _open_db(tmp_path)
+    try:
+        scanned_row = reopened.get(str(final))
+        live_row = _live_library_row(reopened, ISRC_A)
+        primary_live = reopened.primary_live_path_for_isrc(ISRC_A)
+        sibling_row = reopened.get(str(unrelated_sibling))
+        isrc_a_rows = [Path(r["path"]).resolve() for r in reopened.tracks_by_isrc(ISRC_A)]
+    finally:
+        reopened.close()
+
     assert outcome == DownloadOutcome.DOWNLOADED
-    assert Path(result_path).is_file()
-    assert Path(result_path).read_bytes() == b"hires"
-    assert audio_files == [Path(result_path).name]
+    assert final.is_file()
+    assert _sha256(final.read_bytes()) == _sha256(_TINY_HIRES_FLAC_BYTES)
+    assert _sha256(final.read_bytes()) != _sha256(_TINY_FLAC_BYTES)
+    assert FLAC(final).info.length > 0
+    assert len(opening_files) == 1
+    assert opening_files[0].resolve() == final.resolve()
+    assert audio_files == sorted([final.name, unrelated_sibling.name])
     assert "Opening.flac" in audio_files or "01 - Opening.flac" in audio_files
     assert not (len(audio_files) == 2 and "Opening.flac" in audio_files and "01 - Opening.flac" in audio_files)
+    assert scanned_row is not None
+    assert Path(scanned_row["path"]).resolve() == final.resolve()
+    assert scanned_row["isrc"] == ISRC_A
+    assert primary_live is not None
+    assert Path(primary_live).resolve() == final.resolve()
+    assert live_row is not None
+    assert Path(live_row["path"]).resolve() == final.resolve()
+    assert isrc_a_rows == sorted([final.resolve(), distinct_edition.resolve()], key=lambda p: str(p))
+    assert unrelated_sibling.is_file()
+    assert unrelated_sibling.read_bytes() == _TINY_FLAC_BYTES
+    assert sibling_row is not None and sibling_row["isrc"] == ISRC_B
+    assert distinct_edition.is_file()
+    assert distinct_edition.read_bytes() == _TINY_FLAC_BYTES
 
 
 def test_copy_skips_when_identity_already_lives_in_destination_folder(tmp_path):
@@ -635,48 +731,54 @@ def test_adopt_original_name_reregisters_when_keep_row_is_missing(tmp_path, monk
 
 
 def test_redownload_keeps_live_isrc_after_adopt_without_tag_register(tmp_path):
-    """item() replace path must stay local even if tag registration is a no-op."""
+    """item() replace path must keep live ISRC even with an untagged replacement."""
     album = tmp_path / "library"
-    numbered = _flac(album / "01 - Opening.flac", b"lossless")
+    numbered = _flac(album / "01 - Opening.flac", _TINY_FLAC_BYTES)
+    unrelated_sibling = _flac(album / "02 - Later.flac", _TINY_FLAC_BYTES)
 
-    dl = _download_for_paths(tmp_path, skip_existing=False)
+    assert _sha256(_TINY_FLAC_BYTES) != _sha256(_TINY_HIRES_FLAC_BYTES)
+    assert FLAC(numbered).info.length > 0
+
+    dl = _ReplacementDownload(tmp_path, _TINY_HIRES_FLAC_BYTES, skip_existing=False)
     _record(dl._library_db, numbered, ISRC_A)
+    _record(dl._library_db, unrelated_sibling, ISRC_B, title="Later")
     dl._library_db.commit()
 
-    track = _make_track(507, ISRC_A, name="Opening")
-
-    def fake_download(media, path_media_dst, *_args, **_kwargs):
-        written = Path(path_media_dst)
-        written.parent.mkdir(parents=True, exist_ok=True)
-        written.write_bytes(b"hires")
-        return True, written
-
-    with (
-        patch.object(dl, "_validate_and_prepare_media", return_value=track),
-        patch.object(dl, "extension_guess", return_value=".flac"),
-        patch.object(dl, "_adjust_quality_settings", return_value=(None, None)),
-        patch.object(dl, "_download_and_process_media", side_effect=fake_download),
-        patch.object(dl, "_perform_post_processing", return_value=None),
-        patch("tidal_dl.download.items.register_downloaded_track", return_value=None),
-    ):
-        outcome, result_path = dl.item(
-            file_template="{track_title}",
-            media=track,
-            duplicate_action_override="redownload",
-        )
-
-    live = _live_library_row(dl._library_db, ISRC_A)
-    is_local = dl._library_db.has_live_isrc(ISRC_A)
-    final = Path(result_path)
+    track = _LocalTrack(507, ISRC_A, name="Opening")
+    outcome, result_path = dl.item(
+        file_template="{track_title}",
+        media=track,
+        duplicate_action_override="redownload",
+    )
     dl._library_db.close()
+
+    final = Path(result_path)
+    reopened = _open_db(tmp_path)
+    try:
+        live = _live_library_row(reopened, ISRC_A)
+        is_local = reopened.has_live_isrc(ISRC_A)
+        primary_live = reopened.primary_live_path_for_isrc(ISRC_A)
+        scanned_row = reopened.get(str(final))
+        isrc_a_rows = [Path(r["path"]).resolve() for r in reopened.tracks_by_isrc(ISRC_A)]
+    finally:
+        reopened.close()
 
     assert outcome == DownloadOutcome.DOWNLOADED
     assert final.is_file()
-    assert final.read_bytes() == b"hires"
+    assert final.resolve() == numbered.resolve()
+    assert _sha256(final.read_bytes()) == _sha256(_TINY_HIRES_FLAC_BYTES)
+    assert FLAC(final).info.length > 0
     assert is_local is True
+    assert primary_live is not None
+    assert Path(primary_live).resolve() == final.resolve()
     assert live is not None
     assert Path(live["path"]).resolve() == final.resolve()
-    assert sorted(p.name for p in album.glob("*.flac")) == [final.name]
+    assert scanned_row is not None
+    assert Path(scanned_row["path"]).resolve() == final.resolve()
+    assert scanned_row["isrc"] == ISRC_A
+    assert isrc_a_rows == [final.resolve()]
+    assert sorted(p.name for p in album.glob("*.flac")) == sorted([final.name, unrelated_sibling.name])
+    assert unrelated_sibling.read_bytes() == _TINY_FLAC_BYTES
 
 
 def test_item_preserves_migrated_metadata_after_adopt(tmp_path):
@@ -692,9 +794,15 @@ def test_item_preserves_migrated_metadata_after_adopt(tmp_path):
     track = _make_track(508, ISRC_A, name="Opening")
 
     def fake_download(media, path_media_dst, *_args, **_kwargs):
+        import base64
+
+        tiny_flac = base64.b64decode(
+            "ZkxhQwAAACIBuQG5AAANAAANCsRA8AAAAbnl+CiEcM+L0UCXUFCB5jQfBAAALg0AAABMYXZm"
+            "NjMuMTYuMTAwAQAAABUAAABlbmNvZGVyPUxhdmY2My4xNi4xMDCBAAAA//h5CAABuFUAAACMQw=="
+        )
         written = Path(path_media_dst)
         written.parent.mkdir(parents=True, exist_ok=True)
-        written.write_bytes(b"hires")
+        written.write_bytes(tiny_flac)
         _record(dl._library_db, written, ISRC_A)
         dl._library_db.commit()
         return True, written
@@ -725,3 +833,52 @@ def test_item_preserves_migrated_metadata_after_adopt(tmp_path):
     _assert_live_metadata(row, final)
     assert live is not None
     assert Path(live["path"]).resolve() == final.resolve()
+
+
+def _assert_invalid_replacement_preserves_original(tmp_path: Path, bad_payload: bytes) -> None:
+    album = tmp_path / "library"
+    # Sort original after template name ("Opening.flac") so unverified ISRC writes would hijack lookup.
+    original = _flac(album / "z - Opening.flac", _TINY_FLAC_BYTES)
+    unrelated_sibling = _flac(album / "02 - Later.flac", _TINY_FLAC_BYTES)
+
+    dl = _ReplacementDownload(tmp_path, bad_payload, skip_existing=False)
+    _record(dl._library_db, original, ISRC_A)
+    _record(dl._library_db, unrelated_sibling, ISRC_B, title="Later")
+    dl._library_db.commit()
+
+    track = _LocalTrack(509, ISRC_A, name="Opening")
+    dl.item(
+        file_template="{track_title}",
+        media=track,
+        duplicate_action_override="redownload",
+    )
+    dl._library_db.close()
+
+    reopened = _open_db(tmp_path)
+    try:
+        primary_live = reopened.primary_live_path_for_isrc(ISRC_A)
+        live_row = _live_library_row(reopened, ISRC_A)
+        isrc_a_rows = [Path(r["path"]).resolve() for r in reopened.tracks_by_isrc(ISRC_A)]
+        bad_row = reopened.get(str(album / "Opening.flac"))
+    finally:
+        reopened.close()
+
+    assert original.is_file()
+    assert _sha256(original.read_bytes()) == _sha256(_TINY_FLAC_BYTES)
+    assert FLAC(original).info.length > 0
+    assert unrelated_sibling.is_file()
+    assert _sha256(unrelated_sibling.read_bytes()) == _sha256(_TINY_FLAC_BYTES)
+    assert primary_live is not None
+    assert Path(primary_live).resolve() == original.resolve()
+    assert live_row is not None
+    assert Path(live_row["path"]).resolve() == original.resolve()
+    assert isrc_a_rows == [original.resolve()]
+    assert bad_row is None
+
+
+def test_redownload_empty_replacement_preserves_original_and_live_isrc(tmp_path):
+    _assert_invalid_replacement_preserves_original(tmp_path, b"")
+
+
+def test_redownload_malformed_replacement_preserves_original_and_live_isrc(tmp_path):
+    _assert_invalid_replacement_preserves_original(tmp_path, b"hires")

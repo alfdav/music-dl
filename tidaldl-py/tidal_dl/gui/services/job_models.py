@@ -17,6 +17,8 @@ class JobStatus(StrEnum):
     RETRYING = "retrying"
     PAUSED = "paused"
     DONE = "done"
+    SKIPPED = "skipped"
+    UNAVAILABLE = "unavailable"
     ERROR = "error"
     CANCELLED = "cancelled"
     INTERRUPTED = "interrupted"

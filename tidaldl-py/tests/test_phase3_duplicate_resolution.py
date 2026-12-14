@@ -510,7 +510,7 @@ class TestItemCopyAction:
             patch.object(dl, "_prepare_file_paths_and_skip_logic", return_value=(dummy_path, ".flac", False, False)),
             patch.object(dl, "_adjust_quality_settings", return_value=(None, None)),
             patch.object(dl, "_get_stream_info", return_value=(MagicMock(), ".m4a", False, None)),
-            patch.object(dl, "_perform_actual_download", return_value=True),
+            patch.object(dl, "_perform_actual_download", side_effect=lambda *_a, **_k: bool(_write_valid_m4a(final_path))),
             patch.object(dl, "_perform_post_processing", return_value=None),
         ):
             outcome, result_path = dl.item(
@@ -556,7 +556,7 @@ class TestItemCopyAction:
             patch.object(dl, "_prepare_file_paths_and_skip_logic", return_value=(dummy_path, ".flac", False, False)),
             patch.object(dl, "_adjust_quality_settings", return_value=(None, None)),
             patch.object(dl, "_get_stream_info", return_value=(MagicMock(), ".flac", False, None)),
-            patch.object(dl, "_perform_actual_download", return_value=(True, final_path)),
+            patch.object(dl, "_perform_actual_download", side_effect=lambda *_a, **_k: (True, _write_valid_m4a(final_path))),
             patch.object(dl, "_perform_post_processing", return_value=None),
         ):
             outcome, result_path = dl.item(
@@ -567,6 +567,34 @@ class TestItemCopyAction:
         assert outcome == DownloadOutcome.DOWNLOADED
         assert result_path == final_path
         assert dl._library_db.primary_path_for_isrc(track.isrc) == str(final_path.resolve())
+
+
+_TINY_M4A_B64 = (
+    "AAAAHGZ0eXBNNEEgAAACAE00QSBpc29taXNvMgAAAAhmcmVlAAAAIW1kYXTeAgBMYXZjNjMu"
+    "MjQuMTAwAAAAQA4AACAHAAAC+21vb3YAAABsbXZoZAAAAAAAAAAAAAAAAAAArEQAAANyAAEA"
+    "AAEAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAAAAAQAAAAAAAAAAA"
+    "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIAAAIldHJhawAAAFx0a2hkAAAAAwAAAAAAAAAAAAAA"
+    "AQAAAAAAAANyAAAAAAAAAAAAAAABAQAAAAABAAAAAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAA"
+    "AAAAQAAAAAAAAAAAAAAAAAAAJGVkdHMAAAAcZWxzdAAAAAAAAAABAAADcgAABAAAAQAAAAAB"
+    "nW1kaWEAAAAgbWRoZAAAAAAAAAAAAAAAAAAArEQAAAgAVcQAAAAAAC1oZGxyAAAAAAAAAABz"
+    "b3VuAAAAAAAAAAAAAAAAU291bmRIYW5kbGVyAAAAAUhtaW5mAAAAEHNtaGQAAAAAAAAAAAAA"
+    "ACRkaW5mAAAAHGRyZWYAAAAAAAAAAQAAAAx1cmwgAAAAAQAAAQxzdGJsAAAAanN0c2QAAAAA"
+    "AAAAAQAAAFptcDRhAAAAAAAAAAEAAAAAAAAAAAABABAAAAAArEQAAAAAADZlc2RzAAAAAAOA"
+    "gIAlAAEABICAgBdAFQAAAAABDYgAABDSBYCAgAUSCFblAAaAgIABAgAAABhzdHRzAAAAAAAA"
+    "AAEAAAACAAAEAAAAABxzdHNjAAAAAAAAAAEAAAABAAAAAgAAAAEAAAAcc3RzegAAAAAAAAAA"
+    "AAAAAgAAABUAAAAEAAAAFHN0Y28AAAAAAAAAAQAAACwAAAAac2dwZAEAAAByb2xsAAAAAgAA"
+    "AAH//wAAABxzYmdwAAAAAHJvbGwAAAABAAAAAgAAAAEAAABidWR0YQAAAFptZXRhAAAAAAAA"
+    "ACFoZGxyAAAAAAAAAABtZGlyYXBwbAAAAAAAAAAAAAAAAC1pbHN0AAAAJal0b28AAAAdZGF0"
+    "YQAAAAEAAAAATGF2ZjYzLjE2LjEwMA=="
+)
+
+
+def _write_valid_m4a(path):
+    import base64
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(base64.b64decode(_TINY_M4A_B64))
+    return path
 
 
 class TestCheckpointOutcomeMapping:
