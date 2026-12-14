@@ -2,16 +2,17 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
 import json
 import os
-from pathlib import Path
 import socket
+import sys
 import time
-from collections.abc import Callable, Iterator
-from typing import Literal
 import urllib.error
 import urllib.request
+from collections.abc import Callable, Iterator
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Literal
 
 import uvicorn
 
@@ -49,7 +50,7 @@ class DaemonMetadata:
         status: DaemonStatus = "starting",
         host: str = DEFAULT_HOST,
         version: str | None = None,
-    ) -> "DaemonMetadata":
+    ) -> DaemonMetadata:
         from tidal_dl import __version__
 
         actual_version = version or __version__
@@ -67,7 +68,7 @@ class DaemonMetadata:
             started_at=time.time(),
         )
 
-    def with_status(self, status: DaemonStatus) -> "DaemonMetadata":
+    def with_status(self, status: DaemonStatus) -> DaemonMetadata:
         return DaemonMetadata(**{**asdict(self), "status": status})
 
 
@@ -103,9 +104,42 @@ def remove_metadata(meta: DaemonMetadata | None = None, *, config_dir: Path | No
         pass
 
 
+def _win32_pid_exists(pid: int, *, kernel32=None, get_last_error=None) -> bool:
+    if pid <= 0:
+        return False
+    if kernel32 is None:
+        import ctypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.OpenProcess.restype = ctypes.c_void_p
+        kernel32.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
+        kernel32.WaitForSingleObject.restype = ctypes.c_uint32
+        kernel32.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+        kernel32.CloseHandle.restype = ctypes.c_int
+        kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+        if get_last_error is None:
+            get_last_error = ctypes.get_last_error
+    elif get_last_error is None:
+        get_last_error = lambda: 0
+
+    synchronize = 0x00100000
+    process_query_limited_information = 0x1000
+    handle = kernel32.OpenProcess(
+        synchronize | process_query_limited_information, False, pid
+    )
+    if not handle:
+        return get_last_error() == 5
+    try:
+        return kernel32.WaitForSingleObject(handle, 0) != 0
+    finally:
+        kernel32.CloseHandle(handle)
+
+
 def pid_exists(pid: int) -> bool:
     if pid <= 0:
         return False
+    if sys.platform == "win32":
+        return _win32_pid_exists(pid)
     try:
         os.kill(pid, 0)
     except ProcessLookupError:

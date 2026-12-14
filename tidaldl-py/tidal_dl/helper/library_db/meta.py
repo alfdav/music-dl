@@ -1,6 +1,7 @@
 """Key-value library metadata."""
 
-from tidal_dl.helper.library_db._common import *  # noqa: F403
+from tidal_dl.helper.library_db._common import *
+
 
 class MetaMixin:
     def get_meta(self, key: str) -> str | None:

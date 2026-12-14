@@ -159,7 +159,9 @@ def _scan_broadcast(event: dict) -> None:
     """Send event to all connected scan SSE clients (thread-safe)."""
     if _scan_event_loop is None or _scan_event_loop.is_closed():
         return
-    for q in _scan_clients[:]:
+    with _scan_lock:
+        clients = list(_scan_clients)
+    for q in clients:
         try:
             _scan_event_loop.call_soon_threadsafe(q.put_nowait, event)
         except Exception:  # noqa: BLE001, S110
@@ -632,13 +634,13 @@ def start_upgrade(req: UpgradeStartRequest, request: Request) -> dict:
 
 
 @router.get("/upgrade/scan")
-async def scan_sse() -> StreamingResponse:
+async def scan_sse(request: Request) -> StreamingResponse:
     """SSE stream for bulk upgrade scan progress."""
-    if len(_scan_clients) >= _MAX_SSE_CLIENTS:
-        raise HTTPException(status_code=429, detail="Too many SSE connections")
-
-    # If scan already finished (complete/error/cancelled), return cached terminal event
     with _scan_lock:
+        if len(_scan_clients) >= _MAX_SSE_CLIENTS:
+            raise HTTPException(status_code=429, detail="Too many SSE connections")
+
+        # If scan already finished (complete/error/cancelled), return cached terminal event
         if not _scan_state["running"] and _scan_state["status"] in ("complete", "error", "cancelled"):
             terminal = _scan_state.copy()
             terminal.pop("cancel", None)
@@ -665,12 +667,14 @@ async def scan_sse() -> StreamingResponse:
             thread = threading.Thread(target=_start_bulk_scan, args=(cancel_event,), daemon=True)
             thread.start()
 
-    queue: asyncio.Queue = asyncio.Queue()
-    _scan_clients.append(queue)
+        queue: asyncio.Queue = asyncio.Queue()
+        _scan_clients.append(queue)
 
     async def event_stream():
         try:
             while True:
+                if await request.is_disconnected():
+                    break
                 try:
                     event = await asyncio.wait_for(queue.get(), timeout=30)
                     yield f"data: {_json(event)}\n\n"
@@ -682,8 +686,9 @@ async def scan_sse() -> StreamingResponse:
         except Exception:  # noqa: BLE001, S110
             pass
         finally:
-            if queue in _scan_clients:
-                _scan_clients.remove(queue)
+            with _scan_lock:
+                if queue in _scan_clients:
+                    _scan_clients.remove(queue)
 
     return StreamingResponse(event_stream(), media_type="text/event-stream")
 
@@ -806,7 +811,11 @@ def _start_bulk_scan(cancel_event: threading.Event) -> None:
                     max_quality = probe["max_quality"]
                     with db.write_transaction(immediate=True):
                         db.set_probe(isrc, tidal_track_id, max_quality)
-                time.sleep(2)  # 0.5 req/sec rate limit
+                from tidal_dl.download.api_pacing import shared_pacer
+
+                wait_sec = max(2.0, min(shared_pacer().delay_min, 15.0))
+                if cancel_event.wait(wait_sec):
+                    break
 
             # Check if upgradeable
             if probe.get("tidal_track_id") and probe.get("max_quality"):
@@ -971,11 +980,20 @@ def scan_status(include_results: bool = Query(False)) -> dict:
 @router.post("/upgrade/scan/cancel")
 def cancel_scan() -> dict:
     """Cancel a running bulk scan."""
-    cancel = _scan_state.get("cancel")
+    with _scan_lock:
+        cancel = _scan_state.get("cancel")
     if cancel and isinstance(cancel, threading.Event):
         cancel.set()
         return {"status": "cancelling"}
     return {"status": "not_running"}
+
+
+def cancel_active_scan() -> None:
+    """Signal any in-progress upgrade scan to stop (used during shutdown)."""
+    with _scan_lock:
+        cancel = _scan_state.get("cancel")
+    if cancel and isinstance(cancel, threading.Event):
+        cancel.set()
 
 
 @router.get("/upgrade/status")

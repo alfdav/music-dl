@@ -65,7 +65,7 @@ INTERNAL LATEST (Windows 10/11):
   irm https://raw.githubusercontent.com/alfdav/music-dl/master/scripts/install-windows-local.ps1 | iex
 
 DEV:   cd tidaldl-py && uv sync && uv run music-dl gui   # http://localhost:8765
-TEST:  cd tidaldl-py && PYTHONNOUSERSITE=1 uv run --extra test python -m pytest
+TEST:  cd tidaldl-py && PYTHONNOUSERSITE=1 uv run --extra test python -m pytest && bun test
 BUILD: cd tidaldl-py && uv sync --extra build && bun install && bunx tauri build --bundles dmg
 
 STACK: Python 3.12–3.13, FastAPI, vanilla JS, Tauri v2, Bun/discord.js for the optional bot.
@@ -108,7 +108,7 @@ Selected audio quality is a ceiling. Lossy `LOW`/`HIGH` stay exact. Lossless set
 
 Dolby Atmos is a separate opt-in lossy spatial-audio mode delivered as EC-3/EAC3; it is not an ordinary exact lossless tier and does not weaken the ordinary quality contract.
 
-Each download thread owns its `LibraryDB` connection. Successful tracks commit their ISRC registration before download history or other library writers open a second connection. Current-schema opens read SQLite's native `PRAGMA user_version` and skip migration writes; older or unversioned databases migrate and record that version in the same commit. Failed download history visibly shows its stored reason, and each terminal worker error is logged once.
+Each download thread owns its `LibraryDB` connection. Successful tracks commit their ISRC registration before download history or other library writers open a second connection. Current-schema opens read SQLite's native `PRAGMA user_version` and skip migration writes; older or unversioned databases migrate and record that version in the same commit. Failed download history visibly shows its stored reason, and each terminal worker error is logged once. Cross-device file moves and copies stream through a `.part` staging file, `fsync` before close, and verify SHA-256 readback digests before atomic promotion so network or SMB zero-fill errors fail closed instead of leaving silent corruption. Download cancellations serialize behind ticketed cutoffs and report superseded or deferred states cleanly to the queue UI.
 
 ## Install
 
@@ -250,7 +250,7 @@ Your browser opens automatically. The wizard handles the rest.
 - **Library browser** — your local collection organized by artist or album with page-sized/cached loading, a dedicated Recently Added category, album art, codec-backed quality badges, and instant search. Meaningful embedded tags win; missing artist/album and generic `Track 05` titles can fall back to an `artist/album/file` library path without rewriting audio files.
 - **Home dashboard** — recent additions, recently played, top artists, genres, repeat listening stats, and Continue Listening resume
 - **Tidal search & download** — search the full Tidal catalog, refine the current cached page of album results by quality or content rating, see independent resolution, Atmos, and Explicit badges, and download what you're missing
-- **Quality upgrades** — re-download existing tracks at higher quality without duplicates
+- **Quality upgrades** — re-download existing tracks at higher quality without duplicates; Tidal album pages also show catalog-vs-local upgrade badges, **Check for Upgrades**, and session-quality cap warnings when the active session cannot reach Hi-Res
 - **Duplicate cleanup** — ISRC-based deduplication finds exact copies across your collection
 - **In-browser playback** — play anything in your library, bit-perfect to your DAC, with persisted queue, volume, repeat/shuffle preferences, keyboard shortcuts, and queue actions
 - **Waveform visualizer** — pre-computed amplitude data drives a ripple animation from the playhead, zero audio post-processing

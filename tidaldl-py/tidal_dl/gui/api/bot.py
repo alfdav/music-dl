@@ -464,6 +464,8 @@ _STATUS_NORMALIZE = {
     "retrying": "in-progress",
     "paused": "queued",
     "done": "completed",
+    "skipped": "skipped",
+    "unavailable": "failed",
     "error": "failed",
     "cancelled": "failed",
     "interrupted": "failed",

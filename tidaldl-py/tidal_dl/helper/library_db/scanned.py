@@ -40,6 +40,7 @@ class ScannedMixin:
         vetoes: list[dict],
         contradictions: list[str],
         catalog: dict | None = None,
+        coverage: float = 0.0,
     ) -> None:
         assert self._conn
         left_signature, right_signature = sorted((left_signature, right_signature))
@@ -49,8 +50,8 @@ class ScannedMixin:
             """INSERT INTO album_grouping_assessments (
                    pair_key, left_signature, right_signature, score, outcome,
                    evidence_json, vetoes_json, contradictions_json, catalog_json,
-                   evaluated_at
-               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                   coverage, evaluated_at
+               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                ON CONFLICT(pair_key) DO UPDATE SET
                    left_signature = excluded.left_signature,
                    right_signature = excluded.right_signature,
@@ -63,11 +64,12 @@ class ScannedMixin:
                        WHEN excluded.catalog_json = '{}' THEN album_grouping_assessments.catalog_json
                        ELSE excluded.catalog_json
                    END,
+                   coverage = excluded.coverage,
                    evaluated_at = excluded.evaluated_at""",
             (
                 pair_key, left_signature, right_signature, int(score), outcome,
                 encode(evidence), encode(vetoes), encode(contradictions),
-                encode(catalog or {}), time.time(),
+                encode(catalog or {}), float(coverage), time.time(),
             ),
         )
 
@@ -482,6 +484,7 @@ class ScannedMixin:
         """Drop stamped release ids before a full-library regroup."""
         assert self._conn
         self._conn.execute("UPDATE scanned SET release_id = NULL")
+        self._conn.execute("DELETE FROM release_stamps")
 
     def stamp_release_ids(self, cards: list[dict]) -> None:
         """Remember which scanned rows belong to each grouped release card."""
@@ -497,13 +500,53 @@ class ScannedMixin:
                 "UPDATE scanned SET release_id = ? WHERE path = ?",
                 updates,
             )
+        stamps = [
+            (
+                card["id"],
+                card["name"],
+                json.dumps(
+                    {signature: title for signature, title in card.get("signatures") or ()},
+                    ensure_ascii=False,
+                    sort_keys=True,
+                    separators=(",", ":"),
+                ),
+            )
+            for card in cards
+            if card.get("name") is not None
+        ]
+        if stamps:
+            self._conn.executemany(
+                """INSERT INTO release_stamps (release_id, name, member_titles_json)
+                   VALUES (?, ?, ?)
+                   ON CONFLICT(release_id) DO UPDATE SET
+                       name = excluded.name,
+                       member_titles_json = excluded.member_titles_json""",
+                stamps,
+            )
 
     def remove(self, path: str) -> None:
         """Remove a path from the ledger (e.g. file deleted)."""
         assert self._conn
         keys = self._lookup_keys(path)
         placeholders = ", ".join("?" * len(keys))
+        release_ids = [
+            row["release_id"]
+            for row in self._conn.execute(
+                f"SELECT DISTINCT release_id FROM scanned WHERE path IN ({placeholders})",
+                keys,
+            )
+            if row["release_id"]
+        ]
         self._conn.execute(f"DELETE FROM scanned WHERE path IN ({placeholders})", keys)
+        for release_id in release_ids:
+            # A stamp outliving its last row would keep an assessment for a
+            # release the library no longer has.
+            self._conn.execute(
+                """DELETE FROM release_stamps
+                   WHERE release_id = ?
+                     AND NOT EXISTS (SELECT 1 FROM scanned WHERE release_id = ?)""",
+                (release_id, release_id),
+            )
 
     def collapse_unicode_path_twins(self) -> int:
         """Collapse genuine twin rows. A single stored spelling is left alone.

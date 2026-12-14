@@ -340,6 +340,7 @@ def test_artist_scoped_cards_keep_full_library_release_ids(tmp_path, monkeypatch
 
 def test_release_tracks_recovers_a_real_hash_when_stamps_are_missing(tmp_path, monkeypatch):
     from fastapi import HTTPException
+
     from tidal_dl.gui.api import library as library_api
     from tidal_dl.helper import album_grouping
 
@@ -601,7 +602,7 @@ def test_recent_albums_keeps_ids_flags_order_and_various_artists(tmp_path, monke
 
 
 def _stamp_unique_album_release_ids(db: LibraryDB) -> None:
-    """Pre-stamp one release id per album title without a full regroup."""
+    """Pre-stamp one titled release id per album title without a full regroup."""
     assert db._conn
     albums = [
         row["album"]
@@ -612,6 +613,12 @@ def _stamp_unique_album_release_ids(db: LibraryDB) -> None:
     ]
     db._conn.executemany(
         "UPDATE scanned SET release_id = ? WHERE album = ?",
+        [(f"release:{index:040d}", album) for index, album in enumerate(albums)],
+    )
+    db._conn.executemany(
+        """INSERT INTO release_stamps (release_id, name, member_titles_json)
+           VALUES (?, ?, '{}')
+           ON CONFLICT(release_id) DO UPDATE SET name = excluded.name""",
         [(f"release:{index:040d}", album) for index, album in enumerate(albums)],
     )
     db.commit()
@@ -736,4 +743,454 @@ def test_all_albums_does_not_regroup_whole_library_when_stamps_are_complete(
 
     assert payload["total"] == 1
     assert all(rows is not None for rows in calls)
+    db.close()
+
+
+def _seed_pagination_corpus(db: LibraryDB, *, stamp: bool = True) -> None:
+    """Seed duplicate names, VA compilations, canonical groups, and multiple albums."""
+    from tidal_dl.gui.api.library import _album_cards
+
+    # Duplicate album name + same artist across two distinct releases to verify tie-breaker order.
+    for suffix, track_total in (("dup_a", 8), ("dup_b", 12)):
+        for track in range(1, 3):
+            db.record(
+                f"/music/{suffix}/{track}.flac",
+                status="tagged",
+                artist="Same Artist",
+                album_artist="Same Artist",
+                title=f"Track {track}",
+                album="Same Title",
+                duration=200 + track,
+                track_number=track,
+                track_total=track_total,
+                musicbrainz_release_id=f"mb-{suffix}",
+                art_available=True,
+            )
+
+    # Various Artists compilation.
+    for track, artist in enumerate(("VA One", "VA Two"), start=1):
+        db.record(
+            f"/music/va/{track}.flac",
+            status="tagged",
+            artist=artist,
+            album_artist="Various Artists",
+            title=f"Comp {track}",
+            album="Shared Hits",
+            duration=190,
+            track_number=track,
+            track_total=2,
+            art_available=False,
+        )
+
+    # Review duplicate pair (Echoes / Echoes (Remaster)) and grouped/separate pairs.
+    for album, suffix in (("Echoes", "ea"), ("Echoes (Remaster)", "eb")):
+        for track in range(1, 4):
+            db.record(
+                f"/music/{suffix}/{track}.flac",
+                status="tagged",
+                artist="Echo Artist",
+                album_artist="Echo Artist",
+                title=f"Echo {track}",
+                album=album,
+                duration=210 + track,
+                isrc=f"USECH20{track:05d}",
+                track_number=track,
+                track_total=8,
+                disc_number=1,
+                disc_total=1,
+                art_available=False,
+            )
+
+    for album, suffix in (("Edition", "ed1"), ("Edition (Deluxe)", "ed2")):
+        for track in range(1, 4):
+            db.record(
+                f"/music/{suffix}/{track}.flac",
+                status="tagged",
+                artist="Edition Artist",
+                album_artist="Edition Artist",
+                title=f"Edition {track}",
+                album=album,
+                duration=220 + track,
+                isrc=f"USED20{track:05d}",
+                track_number=track,
+                track_total=8,
+                disc_number=1,
+                disc_total=1,
+                art_available=False,
+            )
+
+    for album, suffix in (("Live Cut", "lc1"), ("Live Cut (Acoustic)", "lc2")):
+        for track in range(1, 4):
+            db.record(
+                f"/music/{suffix}/{track}.flac",
+                status="tagged",
+                artist="Live Artist",
+                album_artist="Live Artist",
+                title=f"Live {track}",
+                album=album,
+                duration=230 + track,
+                isrc=f"USLIV20{track:05d}",
+                track_number=track,
+                track_total=8,
+                disc_number=1,
+                disc_total=1,
+                art_available=False,
+            )
+
+    for idx in range(1, 5):
+        _seed_album(
+            db,
+            artist=f"Catalog Artist {idx:02d}",
+            album=f"Catalog Album {idx:02d}",
+            tracks=3,
+            prefix=f"cat_{idx:02d}",
+        )
+    db.commit()
+
+    if stamp:
+        cards = _album_cards(db)
+        by_name = {card["name"]: card for card in cards}
+        edition_pair = by_name["Edition"]["assessments"][0]
+        assert db.set_grouping_decision(
+            edition_pair["left_signature"],
+            edition_pair["right_signature"],
+            decision="group_together",
+            canonical_title="Edition (Deluxe)",
+        )
+        live_pair = by_name["Live Cut"]["assessments"][0]
+        assert db.set_grouping_decision(
+            live_pair["left_signature"],
+            live_pair["right_signature"],
+            decision="keep_separate",
+        )
+        db.commit()
+        _album_cards(db)
+
+
+def test_albums_unpaged_preserves_legacy_response_shape(client, tmp_path):
+    from tidal_dl.gui.api import library as library_api
+
+    db = LibraryDB(Path(tmp_path) / "library.db")
+    db.open()
+    _seed_pagination_corpus(db, stamp=True)
+    db.close()
+    library_api._invalidate_db_cache()
+
+    resp = client.get("/api/library/albums", headers=client._host_header)
+    assert resp.status_code == 200
+    payload = resp.json()
+    assert set(payload.keys()) == {"albums", "total"}
+    assert payload["total"] == len(payload["albums"])
+    assert payload["total"] >= 10
+
+
+def test_albums_paged_concatenation_matches_unpaged_snapshot_exactly(client, tmp_path):
+    from tidal_dl.gui.api import library as library_api
+
+    db = LibraryDB(Path(tmp_path) / "library.db")
+    db.open()
+    _seed_pagination_corpus(db, stamp=True)
+    db.close()
+    library_api._invalidate_db_cache()
+
+    snapshot = client.get("/api/library/albums", headers=client._host_header).json()
+
+    collected: list[dict] = []
+    offset = 0
+    limit = 2
+    while True:
+        page = client.get(
+            f"/api/library/albums?limit={limit}&offset={offset}",
+            headers=client._host_header,
+        )
+        assert page.status_code == 200
+        data = page.json()
+        assert data["limit"] == limit
+        assert data["offset"] == offset
+        assert data["total"] == snapshot["total"]
+        expected_more = (offset + len(data["albums"])) < snapshot["total"]
+        assert data["has_more"] is expected_more
+        collected.extend(data["albums"])
+        if not data["has_more"]:
+            break
+        offset += limit
+
+    assert collected == snapshot["albums"]
+    names = [album["name"] for album in collected]
+    assert "Edition (Deluxe)" in names
+    assert "Edition" not in names
+    va_hits = [album for album in collected if album["name"] == "Shared Hits"]
+    assert len(va_hits) == 1
+    assert va_hits[0]["artist"] == "Various Artists"
+
+    offset_only = client.get("/api/library/albums?offset=3", headers=client._host_header).json()
+    assert offset_only["limit"] == 80
+    assert offset_only["offset"] == 3
+    assert offset_only["has_more"] is False
+    assert offset_only["albums"] == snapshot["albums"][3:]
+
+
+def test_albums_paged_search_empty_and_final_pages(client, tmp_path):
+    from tidal_dl.gui.api import library as library_api
+
+    db = LibraryDB(Path(tmp_path) / "library.db")
+    db.open()
+    _seed_pagination_corpus(db, stamp=True)
+    db.close()
+    library_api._invalidate_db_cache()
+
+    unpaged_echoes = client.get("/api/library/albums?q=Echoes", headers=client._host_header).json()
+    p0 = client.get(
+        "/api/library/albums?q=Echoes&limit=1&offset=0",
+        headers=client._host_header,
+    ).json()
+    p1 = client.get(
+        "/api/library/albums?q=Echoes&limit=1&offset=1",
+        headers=client._host_header,
+    ).json()
+    assert p0["total"] == 2
+    assert p0["has_more"] is True
+    assert p1["total"] == 2
+    assert p1["has_more"] is False
+    assert p0["albums"] + p1["albums"] == unpaged_echoes["albums"]
+
+    member_match = client.get(
+        "/api/library/albums?q=Edition&limit=5&offset=0",
+        headers=client._host_header,
+    ).json()
+    assert member_match["total"] == 1
+    assert member_match["albums"][0]["name"] == "Edition (Deluxe)"
+
+    past_end = client.get(
+        "/api/library/albums?limit=5&offset=999",
+        headers=client._host_header,
+    ).json()
+    assert past_end["albums"] == []
+    assert past_end["has_more"] is False
+    assert past_end["total"] >= 10
+
+    empty_search = client.get(
+        "/api/library/albums?q=zzzz-no-match&limit=5&offset=0",
+        headers=client._host_header,
+    ).json()
+    assert empty_search == {
+        "albums": [],
+        "total": 0,
+        "limit": 5,
+        "offset": 0,
+        "has_more": False,
+    }
+
+
+def test_albums_paged_cold_unstamped_db_stamps_and_returns_exact_page(client, tmp_path):
+    from tidal_dl.gui.api import library as library_api
+
+    db_path = Path(tmp_path) / "library.db"
+    db = LibraryDB(db_path)
+    db.open()
+    _seed_pagination_corpus(db, stamp=False)
+    assert db.release_stamps_complete() is False
+    db.close()
+    library_api._invalidate_db_cache()
+
+    paged_cold = client.get("/api/library/albums?limit=3&offset=2", headers=client._host_header)
+    assert paged_cold.status_code == 200
+    paged_cold_data = paged_cold.json()
+    unpaged_warm = client.get("/api/library/albums", headers=client._host_header).json()
+    paged_warm_data = client.get(
+        "/api/library/albums?limit=3&offset=2",
+        headers=client._host_header,
+    ).json()
+
+    assert paged_cold_data["total"] == unpaged_warm["total"]
+    assert paged_cold_data["has_more"] is True
+    assert [a["id"] for a in paged_cold_data["albums"]] == [
+        a["id"] for a in unpaged_warm["albums"][2:5]
+    ]
+    assert paged_warm_data["albums"] == unpaged_warm["albums"][2:5]
+
+    verify_db = LibraryDB(db_path)
+    verify_db.open()
+    assert verify_db.release_stamps_complete() is True
+    verify_db.close()
+
+
+def test_albums_paged_validation_rejects_invalid_limit_or_offset(client, tmp_path):
+    from tidal_dl.gui.api import library as library_api
+
+    db = LibraryDB(Path(tmp_path) / "library.db")
+    db.open()
+    _seed_album(db, artist="Solo", album="Record", tracks=2, prefix="solo")
+    db.close()
+    library_api._invalidate_db_cache()
+
+    for query in ("limit=0", "limit=501", "offset=-1"):
+        resp = client.get(f"/api/library/albums?{query}", headers=client._host_header)
+        assert resp.status_code == 422, query
+
+
+
+def _seed_unequal_edition_pair(db: LibraryDB) -> None:
+    """One release whose editions hold unequal shares of the track list."""
+    for track in range(1, 11):
+        db.record(
+            f"/music/expanded/{track}.flac",
+            status="tagged",
+            artist="Twin Artist",
+            album_artist="Twin Artist",
+            title=f"Aurora {track}",
+            album="Aurora (Expanded)",
+            duration=200,
+            isrc=f"USTWN20{track:05d}",
+            track_number=track,
+            track_total=10,
+            disc_number=1,
+            disc_total=1,
+            musicbrainz_release_id="mb-aurora",
+            art_available=False,
+        )
+    for track in range(1, 4):
+        db.record(
+            f"/music/aurora/{track}.flac",
+            status="tagged",
+            artist="Twin Artist",
+            album_artist="Twin Artist",
+            title=f"Aurora {track}",
+            album="Aurora",
+            duration=200,
+            isrc=f"USTWN20{track:05d}",
+            track_number=track,
+            track_total=10,
+            disc_number=1,
+            disc_total=1,
+            musicbrainz_release_id="mb-aurora",
+            art_available=False,
+        )
+    db.commit()
+
+
+def test_albums_cold_and_warm_payloads_identical_for_unequal_editions(client, tmp_path):
+    from tidal_dl.gui.api import library as library_api
+
+    db = LibraryDB(Path(tmp_path) / "library.db")
+    db.open()
+    _seed_unequal_edition_pair(db)
+    db.close()
+    library_api._invalidate_db_cache()
+
+    cold = client.get("/api/library/albums", headers=client._host_header).json()
+    warm = client.get("/api/library/albums", headers=client._host_header).json()
+
+    # The complete edition wins the canonical title, which an alphabetical
+    # fallback ("Aurora") gets wrong.
+    assert cold["albums"][0]["name"] == "Aurora (Expanded)"
+    assert cold["albums"][0]["assessments"][0]["coverage"] == 1.0
+    assert cold == warm
+
+    collected: list[dict] = []
+    offset = 0
+    while True:
+        page = client.get(
+            f"/api/library/albums?limit=1&offset={offset}",
+            headers=client._host_header,
+        ).json()
+        collected.extend(page["albums"])
+        if not page["has_more"]:
+            break
+        offset += len(page["albums"])
+    assert collected == cold["albums"]
+
+
+class _ConcurrentWriterLibraryDB(LibraryDB):
+    """Commits a foreign write between the two retrieval stages."""
+
+    doomed: str = ""
+    wrote: bool = False
+
+    def stamped_album_summaries(self):
+        rows = super().stamped_album_summaries()
+        if self.doomed and not self.wrote:
+            self.wrote = True
+            writer = LibraryDB(self._path)
+            writer.open()
+            try:
+                writer._conn.execute(
+                    "UPDATE scanned SET release_id = NULL WHERE release_id = ?",
+                    (self.doomed,),
+                )
+                writer._conn.commit()
+            finally:
+                writer.close()
+        return rows
+
+
+def test_albums_page_reads_one_snapshot_while_a_release_changes(tmp_path):
+    from tidal_dl.gui.api import library as library_api
+
+    db = _ConcurrentWriterLibraryDB(tmp_path / "library.db")
+    db.open()
+    _seed_pagination_corpus(db, stamp=True)
+    snapshot, snapshot_total = library_api._stamped_album_cards_page(db)
+
+    db.doomed = snapshot[0]["id"]
+    albums, total = library_api._stamped_album_cards_page(db, limit=2, offset=0)
+
+    assert db.wrote is True
+    assert total == snapshot_total
+    assert albums == snapshot[:2]
+
+    fresh = LibraryDB(tmp_path / "library.db")
+    fresh.open()
+    assert len(fresh.stamped_album_summaries()) == snapshot_total - 1
+    fresh.close()
+    db.close()
+
+
+def test_removed_release_stops_contributing_assessments(tmp_path):
+    from tidal_dl.gui.api import library as library_api
+
+    db = LibraryDB(tmp_path / "library.db")
+    db.open()
+    _seed_pair(db)
+    cards = library_api._album_cards(db)
+    assert len(cards) == 2
+    assert all(card["assessments"] for card in cards)
+
+    survivor, doomed = sorted(cards, key=lambda card: card["name"])
+    assert survivor["name"] == "Album"
+    doomed_paths = [
+        row["path"]
+        for row in db._conn.execute(
+            "SELECT path FROM scanned WHERE release_id = ?", (doomed["id"],)
+        )
+    ]
+    assert doomed_paths
+    for path in doomed_paths:
+        db.remove(path)
+    db.commit()
+
+    assert db.stamped_album_index()[2].keys() == {survivor["id"]}
+    warm = library_api._stamped_album_cards(db)
+
+    assert [card["name"] for card in warm] == ["Album"]
+    assert warm[0]["assessments"] == []
+    assert warm[0]["possible_duplicate"] is False
+    db.close()
+
+
+def test_release_stamps_without_canonical_names_force_one_regroup(tmp_path):
+    from tidal_dl.gui.api.library import _album_cards
+
+    db = LibraryDB(tmp_path / "library.db")
+    db.open()
+    _seed_unequal_edition_pair(db)
+    db._conn.execute("UPDATE scanned SET release_id = 'release:legacy'")
+    db.commit()
+    assert db.release_stamps_complete() is False
+
+    _album_cards(db)
+
+    assert db.release_stamps_complete() is True
+    summaries = db.stamped_album_summaries()
+    assert [summary["name"] for summary in summaries] == ["Aurora (Expanded)"]
     db.close()

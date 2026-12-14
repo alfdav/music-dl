@@ -32,7 +32,12 @@ def download(req: DownloadRequest, request: Request) -> dict:
 
     require_tidal(Tidal())
 
-    return _job_service(request).enqueue_download(req.track_ids)
+    from tidal_dl.download.streams import QualityMismatchError
+
+    try:
+        return _job_service(request).enqueue_download(req.track_ids)
+    except (QualityMismatchError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.post("/downloads/pause")
@@ -54,7 +59,16 @@ class CancelRequest(BaseModel):
 @router.post("/downloads/cancel")
 def cancel_downloads(request: Request, req: CancelRequest | None = None) -> dict:
     """Cancel downloads. If track_ids given, cancel those; otherwise cancel all."""
-    return _job_service(request).cancel(req.track_ids if req else None)
+    from tidal_dl.gui.services.download_job_service import CancelTargetBusyError
+
+    try:
+        return _job_service(request).cancel(req.track_ids if req else None)
+    except CancelTargetBusyError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail=str(exc),
+            headers={"Retry-After": "1"},
+        ) from exc
 
 
 @router.get("/downloads/queue-state")
@@ -84,13 +98,16 @@ async def downloads_sse(request: Request) -> StreamingResponse:
 
     async def event_stream():
         try:
-            for event in service.initial_events():
+            initial = await asyncio.to_thread(service.initial_events)
+            for event in initial:
                 yield f"data: {_json(event)}\n\n"
             while True:
+                if await request.is_disconnected():
+                    break
                 try:
                     event = await asyncio.wait_for(queue.get(), timeout=30)
                     yield f"data: {_json(event)}\n\n"
-                except asyncio.TimeoutError:
+                except TimeoutError:
                     yield f"data: {_json({'type': 'ping'})}\n\n"
         finally:
             service.events.unsubscribe(queue)
@@ -111,30 +128,39 @@ def downloads_history(limit: int = Query(50, ge=1, le=500)) -> dict:
     try:
         history = db.download_history(limit)
 
-        # Enrich with local file path from scanned table for reveal-in-finder
+        # Enrich with exact local file path (prefer attempt-matched job.new_path, then exact album match)
         for entry in history:
-            name = entry.get("name")
-            artist = entry.get("artist")
-            album = entry.get("album")
-            if name and artist:
-                assert db._conn
-                # Include album in match to avoid wrong-album hits for same-name tracks
-                if album:
+            assert db._conn
+            file_path = None
+            track_id = entry.get("track_id")
+            finished_at = entry.get("finished_at")
+            if track_id is not None and entry.get("status") in ("done", "skipped") and finished_at is not None:
+                job_row = db._conn.execute(
+                    """SELECT new_path FROM download_jobs
+                       WHERE track_id = ? AND new_path IS NOT NULL
+                         AND finished_at = ?
+                       ORDER BY id DESC
+                       LIMIT 1""",
+                    (track_id, float(finished_at)),
+                ).fetchone()
+                if job_row and job_row["new_path"]:
+                    live = db.get(job_row["new_path"])
+                    if live and live.get("missing_since") is None:
+                        file_path = live["path"]
+
+            if file_path is None:
+                name = entry.get("name")
+                artist = entry.get("artist")
+                album = entry.get("album")
+                if name and artist and album:
                     row = db._conn.execute(
-                        "SELECT path FROM scanned WHERE title = ? AND artist = ? AND album = ? LIMIT 1",
+                        "SELECT path FROM scanned WHERE title = ? AND artist = ? AND album = ? AND missing_since IS NULL LIMIT 1",
                         (name, artist, album),
                     ).fetchone()
-                else:
-                    row = None
-                # Fallback without album if no match (e.g. album metadata differs)
-                if not row:
-                    row = db._conn.execute(
-                        "SELECT path FROM scanned WHERE title = ? AND artist = ? LIMIT 1",
-                        (name, artist),
-                    ).fetchone()
-                entry["file_path"] = row["path"] if row else None
-            else:
-                entry["file_path"] = None
+                    if row:
+                        file_path = row["path"]
+
+            entry["file_path"] = file_path
     finally:
         db.close()
     return {"downloads": history}
@@ -152,12 +178,11 @@ def delete_track(req: DeleteTrackRequest) -> dict:
     import subprocess
     from pathlib import Path
 
+    # Validate path is within configured library directories
+    from tidal_dl.config import Settings
     from tidal_dl.gui.security import validate_audio_path
     from tidal_dl.helper.library_db import LibraryDB
     from tidal_dl.helper.path import path_config_base
-
-    # Validate path is within configured library directories
-    from tidal_dl.config import Settings
     s = Settings()
     bp = s.data.download_base_path if hasattr(s.data, "download_base_path") else ""
     allowed = [str(Path(bp).expanduser())] if bp else []
@@ -178,6 +203,7 @@ def delete_track(req: DeleteTrackRequest) -> dict:
                 subprocess.run(
                     ["osascript", "-e", f'tell application "Finder" to delete POSIX file "{posix}"'],
                     capture_output=True,
+                    check=False,
                 )
             else:
                 raise HTTPException(status_code=500, detail="Failed to delete file")
@@ -203,12 +229,10 @@ def reveal_in_finder(req: RevealRequest) -> dict:
     """Reveal a file in Finder (macOS) or file manager."""
     import platform
     import subprocess
-
-    from tidal_dl.gui.security import validate_audio_path
-
     from pathlib import Path
 
     from tidal_dl.config import Settings
+    from tidal_dl.gui.security import validate_audio_path
     s = Settings()
     bp = s.data.download_base_path if hasattr(s.data, "download_base_path") else ""
     allowed = [str(Path(bp).expanduser())] if bp else []

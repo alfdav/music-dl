@@ -70,7 +70,8 @@ tidaldl-py/tidal-gui.spec
 .worktrees/
 test-results/
 *.pyc
-.venv/
+.venv
+.venv.nosync/
 output/
 **/docs/superpowers/
 

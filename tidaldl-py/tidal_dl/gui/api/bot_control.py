@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import logging
 import os
 import secrets
 import shutil
@@ -17,9 +19,11 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, SecretStr
 
 from tidal_dl.gui.bot_onboarding import TokenSource, bot_token_source, shared_token_path
+from tidal_dl.gui.daemon import pid_exists
 from tidal_dl.helper.path import path_config_base
 
 router = APIRouter(prefix="/bot-control", tags=["bot-control"])
+logger = logging.getLogger(__name__)
 
 BOT_ENV_FILENAME = "discord-bot.env"
 BOT_PID_FILENAME = "discord-bot.pid"
@@ -71,6 +75,11 @@ def bot_pid_path() -> Path:
     if override:
         return Path(override)
     return Path(path_config_base()) / BOT_PID_FILENAME
+
+
+def bot_pid_meta_path() -> Path:
+    pid_path = bot_pid_path()
+    return pid_path.with_name(f"{pid_path.name}.meta.json")
 
 
 def bot_root_path() -> Path:
@@ -206,8 +215,17 @@ def _start_bot_for_app(app) -> dict:
     except OSError as exc:
         raise HTTPException(status_code=500, detail=f"Could not start Discord bot: {exc}") from exc
 
+    create_time = _win32_process_create_time(proc.pid)
+    meta_payload = json.dumps(
+        {
+            "pid": proc.pid,
+            "create_time": create_time,
+            "exe": Path(bun).name.lower(),
+        }
+    )
     with _bot_lifecycle_lock:
         _write_private_file_atomic(bot_pid_path(), f"{proc.pid}\n")
+        _write_private_file_atomic(bot_pid_meta_path(), meta_payload + "\n")
         app.state.discord_bot_process = proc
         app.state.discord_bot_pid = proc.pid
     return _status_for_app(app)
@@ -284,14 +302,15 @@ def _running_process(request: Request):
     return _running_process_for_app(request.app)
 
 
-def _running_process_for_app(app):
+def _running_process_for_app(app, *, pid_alive=None):
+    check_alive = pid_alive or _pid_alive
     with _bot_lifecycle_lock:
         proc = getattr(app.state, "discord_bot_process", None)
         if proc is None:
             pid = getattr(app.state, "discord_bot_pid", None) or _read_recorded_pid()
             if pid is None:
                 return None
-            if _pid_alive(pid):
+            if check_alive(pid):
                 app.state.discord_bot_pid = pid
                 return pid
             _forget_recorded_pid(app)
@@ -306,48 +325,258 @@ def _stop_bot(request: Request) -> None:
     _stop_bot_for_app(request.app)
 
 
-def _stop_bot_for_app(app) -> None:
-    proc = _running_process_for_app(app)
+def _win32_kernel32():
+    import ctypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.OpenProcess.restype = ctypes.c_void_p
+    kernel32.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
+    kernel32.TerminateProcess.restype = ctypes.c_int
+    kernel32.TerminateProcess.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+    kernel32.WaitForSingleObject.restype = ctypes.c_uint32
+    kernel32.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+    kernel32.CloseHandle.restype = ctypes.c_int
+    kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+    return kernel32, ctypes.get_last_error
+
+
+def _win32_read_create_time_from_handle(handle) -> int | None:
+    import ctypes
+
+    class _FileTime(ctypes.Structure):
+        _fields_ = [
+            ("dwLowDateTime", ctypes.c_uint32),
+            ("dwHighDateTime", ctypes.c_uint32),
+        ]
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.GetProcessTimes.restype = ctypes.c_int
+    kernel32.GetProcessTimes.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(_FileTime),
+        ctypes.POINTER(_FileTime),
+        ctypes.POINTER(_FileTime),
+        ctypes.POINTER(_FileTime),
+    ]
+    created, exited, kernel_t, user_t = _FileTime(), _FileTime(), _FileTime(), _FileTime()
+    if not kernel32.GetProcessTimes(
+        handle,
+        ctypes.byref(created),
+        ctypes.byref(exited),
+        ctypes.byref(kernel_t),
+        ctypes.byref(user_t),
+    ):
+        return None
+    return (int(created.dwHighDateTime) << 32) | int(created.dwLowDateTime)
+
+
+def _win32_read_image_name_from_handle(handle) -> str | None:
+    import ctypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.QueryFullProcessImageNameW.restype = ctypes.c_int
+    kernel32.QueryFullProcessImageNameW.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_uint32,
+        ctypes.c_wchar_p,
+        ctypes.POINTER(ctypes.c_uint32),
+    ]
+    buf = ctypes.create_unicode_buffer(1024)
+    size = ctypes.c_uint32(len(buf))
+    if not kernel32.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(size)):
+        return None
+    return buf.value
+
+
+def _win32_process_create_time(pid: int) -> int | None:
+    if sys.platform != "win32" or pid <= 0:
+        return None
+    kernel32, _ = _win32_kernel32()
+    process_query_limited_information = 0x1000
+    handle = kernel32.OpenProcess(process_query_limited_information, False, pid)
+    if not handle:
+        return None
+    try:
+        return _win32_read_create_time_from_handle(handle)
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+def _read_pid_metadata(pid: int) -> dict | None:
+    try:
+        raw = bot_pid_meta_path().read_text(encoding="utf-8")
+        data = json.loads(raw)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict) or data.get("pid") != pid:
+        return None
+    return data
+
+
+def _win32_terminate_pid(
+    pid: int,
+    *,
+    expected_create_time: int | None = None,
+    expected_exe_names: tuple[str, ...] = ("bun.exe", "bun"),
+    timeout_ms: int = int(STOP_TIMEOUT_SECONDS * 1000),
+    kernel32=None,
+    get_last_error=None,
+    query_image_name=None,
+    query_create_time=None,
+) -> str:
+    if kernel32 is None:
+        k32, real_gle = _win32_kernel32()
+        kernel32 = k32
+        if get_last_error is None:
+            get_last_error = real_gle
+    elif get_last_error is None:
+        get_last_error = lambda: 0
+
+    if query_image_name is None:
+        query_image_name = _win32_read_image_name_from_handle
+    if query_create_time is None:
+        query_create_time = _win32_read_create_time_from_handle
+
+    process_terminate = 0x0001
+    process_query_limited_information = 0x1000
+    synchronize = 0x00100000
+    handle = kernel32.OpenProcess(
+        process_terminate | process_query_limited_information | synchronize,
+        False,
+        pid,
+    )
+    if not handle:
+        return "exited" if get_last_error() == 87 else "failed"
+    try:
+        if expected_create_time is None:
+            logger.warning("Refusing to terminate PID %s: expected creation time unavailable", pid)
+            return "failed"
+        actual_create_time = query_create_time(handle)
+        if actual_create_time is None:
+            logger.warning("Refusing to terminate PID %s: creation time query failed", pid)
+            return "failed"
+        if actual_create_time != expected_create_time:
+            logger.warning("Refusing to terminate PID %s: process creation time mismatch", pid)
+            return "owner_mismatch"
+        image_name = query_image_name(handle)
+        if not image_name:
+            logger.warning("Refusing to terminate PID %s: executable identity query failed", pid)
+            return "failed"
+        exe_base = Path(image_name.replace("\\", "/")).name.lower()
+        allowed = {name.lower() for name in expected_exe_names}
+        if exe_base not in allowed:
+            logger.warning(
+                "Refusing to terminate PID %s (%s): unexpected executable",
+                pid,
+                exe_base,
+            )
+            return "owner_mismatch"
+        if not kernel32.TerminateProcess(handle, 1):
+            return "failed"
+        return "exited" if kernel32.WaitForSingleObject(handle, timeout_ms) == 0 else "failed"
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+def _terminate_pid(pid: int, *, force: bool = False) -> None:
+    if sys.platform == "win32":
+        meta = _read_pid_metadata(pid)
+        expected_create_time = meta.get("create_time") if meta else None
+        expected_exe = meta.get("exe") if meta else None
+        expected_exe_names = (expected_exe, "bun.exe", "bun") if expected_exe else ("bun.exe", "bun")
+        _win32_terminate_pid(
+            pid,
+            expected_create_time=expected_create_time,
+            expected_exe_names=expected_exe_names,
+        )
+        return
+
+    sig = signal.SIGKILL if force and hasattr(signal, "SIGKILL") else signal.SIGTERM
+    if hasattr(os, "killpg"):
+        try:
+            os.killpg(pid, sig)
+            return
+        except ProcessLookupError:
+            return
+        except OSError:
+            pass
+    try:
+        os.kill(pid, sig)
+    except ProcessLookupError:
+        pass
+
+
+def _stop_bot_for_app(app, *, win32_terminator=None, pid_alive=None) -> None:
+    proc = _running_process_for_app(app, pid_alive=pid_alive)
     if proc is None:
         _forget_recorded_pid(app)
         return
 
+    check_alive = pid_alive or _pid_alive
     pid = proc if isinstance(proc, int) else proc.pid
-    try:
-        os.killpg(pid, signal.SIGTERM)
-    except ProcessLookupError:
-        pass
-    except OSError:
-        if isinstance(proc, int):
-            try:
-                os.kill(pid, signal.SIGTERM)
-            except ProcessLookupError:
-                pass
+    if isinstance(proc, int) and (sys.platform == "win32" or win32_terminator is not None):
+        meta = _read_pid_metadata(pid)
+        expected_create_time = meta.get("create_time") if meta else None
+        expected_exe = meta.get("exe") if meta else None
+        expected_exe_names = (expected_exe, "bun.exe", "bun") if expected_exe else ("bun.exe", "bun")
+        terminator = win32_terminator or _win32_terminate_pid
+        outcome = terminator(
+            pid,
+            expected_create_time=expected_create_time,
+            expected_exe_names=expected_exe_names,
+        )
+        if outcome in ("exited", "owner_mismatch"):
+            _forget_recorded_pid(app)
         else:
-            proc.terminate()
+            logger.error("Failed to confirm termination of Windows Discord bot PID %s", pid)
+        return
 
-    try:
-        if isinstance(proc, int):
-            _wait_for_pid_exit(pid, STOP_TIMEOUT_SECONDS)
-        else:
-            proc.wait(timeout=STOP_TIMEOUT_SECONDS)
-    except subprocess.TimeoutExpired:
+    if isinstance(proc, int):
+        _terminate_pid(pid, force=False)
         try:
-            os.killpg(pid, signal.SIGKILL)
+            _wait_for_pid_exit(pid, STOP_TIMEOUT_SECONDS, pid_alive=check_alive)
+        except subprocess.TimeoutExpired:
+            _terminate_pid(pid, force=True)
+            try:
+                _wait_for_pid_exit(pid, STOP_TIMEOUT_SECONDS, pid_alive=check_alive)
+            except subprocess.TimeoutExpired:
+                pass
+        if not check_alive(pid):
+            _forget_recorded_pid(app)
+        else:
+            logger.error("Failed to confirm termination of Discord bot PID %s", pid)
+        return
+
+    if sys.platform != "win32" and hasattr(os, "killpg"):
+        try:
+            os.killpg(pid, signal.SIGTERM)
         except ProcessLookupError:
             pass
         except OSError:
-            if isinstance(proc, int):
-                try:
-                    os.kill(pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-            else:
+            proc.terminate()
+    else:
+        proc.terminate()
+
+    try:
+        proc.wait(timeout=STOP_TIMEOUT_SECONDS)
+    except subprocess.TimeoutExpired:
+        if sys.platform != "win32" and hasattr(os, "killpg"):
+            try:
+                os.killpg(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            except OSError:
                 proc.kill()
-        if not isinstance(proc, int):
+        else:
+            proc.kill()
+        try:
             proc.wait(timeout=STOP_TIMEOUT_SECONDS)
-    finally:
+        except subprocess.TimeoutExpired:
+            pass
+    if proc.poll() is not None:
         _forget_recorded_pid(app)
+    else:
+        logger.error("Failed to confirm termination of Discord bot process PID %s", pid)
 
 
 def _missing_user_fields(values: dict[str, str]) -> list[str]:
@@ -372,21 +601,14 @@ def _read_recorded_pid() -> int | None:
 
 
 def _pid_alive(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    except OSError:
-        return False
-    return True
+    return pid_exists(pid)
 
 
-def _wait_for_pid_exit(pid: int, timeout: float) -> None:
+def _wait_for_pid_exit(pid: int, timeout: float, *, pid_alive=None) -> None:
+    check_alive = pid_alive or _pid_alive
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
-        if not _pid_alive(pid):
+        if not check_alive(pid):
             return
         time.sleep(0.1)
     raise subprocess.TimeoutExpired(str(pid), timeout)
@@ -399,12 +621,13 @@ def _forget_recorded_pid(app) -> None:
 
 
 def _remove_pid_file() -> None:
-    try:
-        bot_pid_path().unlink()
-    except FileNotFoundError:
-        pass
-    except OSError:
-        pass
+    for path in (bot_pid_path(), bot_pid_meta_path()):
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            pass
+        except OSError:
+            pass
 
 
 def _active_env() -> tuple[Path, dict[str, str]]:

@@ -403,3 +403,84 @@ def test_album_lookup_persists_artist_album_layout_heal(monkeypatch, clear_singl
     assert check.get(str(live)) is not None
     assert check.get(str(old)) is None
     check.close()
+
+
+def test_build_album_tracks_payload_preserves_local_quality_adds_catalog_and_account_quality(tmp_path):
+    from tidal_dl.gui.api import albums as albums_api
+
+    local_file = tmp_path / "Artist A" / "Album X" / "01 - Track One.flac"
+    local_file.parent.mkdir(parents=True)
+    local_file.write_bytes(b"fLaC")
+
+    album_obj = SimpleNamespace(id=777, name="Album X", artist=SimpleNamespace(name="Artist A"), num_tracks=2)
+    tracks = [
+        SimpleNamespace(
+            id=101,
+            name="Track One",
+            artist=SimpleNamespace(name="Artist A"),
+            album=SimpleNamespace(name="Album X", id=777),
+            isrc="US1234567890",
+            duration=180,
+            track_num=1,
+            volume_num=1,
+            audio_quality="HI_RES_LOSSLESS",
+        ),
+        SimpleNamespace(
+            id=102,
+            name="Track Two",
+            artist=SimpleNamespace(name="Artist A"),
+            album=SimpleNamespace(name="Album X", id=777),
+            isrc="US1234567891",
+            duration=200,
+            track_num=2,
+            volume_num=1,
+            audio_quality="HI_RES_LOSSLESS",
+        ),
+    ]
+    local_rows = [
+        {
+            "title": "Track One",
+            "artist": "Artist A",
+            "album": "Album X",
+            "isrc": "US1234567890",
+            "path": str(local_file),
+            "quality": "LOSSLESS",
+            "fmt": "FLAC",
+            "codec": "flac",
+        }
+    ]
+
+    def _serialize(t):
+        return {
+            "id": t.id,
+            "name": t.name,
+            "artist": t.artist.name,
+            "album": t.album.name,
+            "album_id": t.album.id,
+            "isrc": t.isrc,
+            "duration": t.duration,
+            "track_num": t.track_num,
+            "volume_num": t.volume_num,
+            "quality": t.audio_quality,
+            "is_local": False,
+        }
+
+    payload = albums_api._build_album_tracks_payload(
+        album_obj,
+        tracks,
+        cover_url="https://example.test/cover.jpg",
+        local_rows=local_rows,
+        serialize_track_fn=_serialize,
+        catalog_quality_fn=lambda t: t.audio_quality,
+        account_quality="LOSSLESS",
+    )
+
+    assert payload["account_quality"] == "LOSSLESS"
+    assert payload["total"] == 2
+    first, second = payload["tracks"]
+    assert first["is_local"] is True
+    assert first["quality"] == "LOSSLESS"
+    assert first["catalog_quality"] == "HI_RES_LOSSLESS"
+    assert second["is_local"] is False
+    assert second["quality"] == "HI_RES_LOSSLESS"
+    assert second["catalog_quality"] == "HI_RES_LOSSLESS"

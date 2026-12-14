@@ -1,6 +1,7 @@
 """Artist image and playlist cover cache."""
 
-from tidal_dl.helper.library_db._common import *  # noqa: F403
+from tidal_dl.helper.library_db._common import *
+
 
 class ImagesMixin:
     def get_artist_image(self, artist: str) -> str | None:

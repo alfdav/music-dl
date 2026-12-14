@@ -23,9 +23,18 @@ from pathlib import Path
 # dependency overrides have a single, documented injection contract.
 BotTokenResolver = Callable[[], str]
 
-from starlette.middleware.base import BaseHTTPMiddleware
-from starlette.requests import Request
 from starlette.responses import JSONResponse
+
+_ASGI_SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+
+
+def _asgi_headers(scope: dict) -> dict[bytes, str]:
+    headers: dict[bytes, str] = {}
+    for raw_name, raw_val in scope.get("headers") or ():
+        key = raw_name.lower()
+        if key not in headers:
+            headers[key] = raw_val.decode("latin-1")
+    return headers
 
 # Audio extensions allowed for local file serving
 AUDIO_EXTENSIONS = frozenset({".flac", ".mp3", ".m4a", ".ogg", ".wav", ".aac", ".wma"})
@@ -75,7 +84,7 @@ def generate_csrf_token() -> str:
     return secrets.token_urlsafe(32)
 
 
-class HostValidationMiddleware(BaseHTTPMiddleware):
+class HostValidationMiddleware:
     """Reject requests with unexpected Host headers to prevent DNS rebinding.
 
     Only allows requests where the Host header exactly matches an allowed value.
@@ -84,17 +93,23 @@ class HostValidationMiddleware(BaseHTTPMiddleware):
     """
 
     def __init__(self, app, allowed_hosts: list[str]) -> None:
-        super().__init__(app)
+        self.app = app
         self.allowed_hosts = set(allowed_hosts)
 
-    async def dispatch(self, request: Request, call_next):
-        host = request.headers.get("host", "")
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+        headers = _asgi_headers(scope)
+        host = headers.get(b"host", "")
         if host not in self.allowed_hosts:
-            return JSONResponse({"detail": "Forbidden: invalid Host header"}, status_code=403)
-        return await call_next(request)
+            resp = JSONResponse({"detail": "Forbidden: invalid Host header"}, status_code=403)
+            await resp(scope, receive, send)
+            return
+        await self.app(scope, receive, send)
 
 
-class CSRFMiddleware(BaseHTTPMiddleware):
+class CSRFMiddleware:
     """Require a CSRF token on all state-mutating requests (POST/PATCH/PUT/DELETE).
 
     The token is generated at server startup, embedded in index.html, and must
@@ -104,52 +119,65 @@ class CSRFMiddleware(BaseHTTPMiddleware):
     GET/HEAD/OPTIONS are exempt (safe methods per HTTP spec).
     """
 
-    SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+    SAFE_METHODS = _ASGI_SAFE_METHODS
 
     def __init__(self, app, csrf_token: str) -> None:
-        super().__init__(app)
+        self.app = app
         self.csrf_token = csrf_token
 
-    async def dispatch(self, request: Request, call_next):
-        if request.method in self.SAFE_METHODS:
-            return await call_next(request)
-
-        # Bot API uses bearer tokens, not CSRF — skip CSRF check
-        if request.url.path.startswith("/api/bot/"):
-            return await call_next(request)
-
-        token = request.headers.get("X-Music-DL-UI", "") or request.headers.get("X-CSRF-Token", "")
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+        if scope.get("method", "GET") in self.SAFE_METHODS:
+            await self.app(scope, receive, send)
+            return
+        if scope.get("path", "").startswith("/api/bot/"):
+            await self.app(scope, receive, send)
+            return
+        headers = _asgi_headers(scope)
+        token = headers.get(b"x-music-dl-ui", "") or headers.get(b"x-csrf-token", "")
         if not token or not secrets.compare_digest(token, self.csrf_token):
-            return JSONResponse({"detail": "Forbidden: invalid or missing CSRF token"}, status_code=403)
-        return await call_next(request)
+            resp = JSONResponse({"detail": "Forbidden: invalid or missing CSRF token"}, status_code=403)
+            await resp(scope, receive, send)
+            return
+        await self.app(scope, receive, send)
 
 
 UI_SECRET_HEADER = "X-Music-DL-UI"
 UI_SECRET_COOKIE = "music_dl_ui"
 
 
-class UISecretMiddleware(BaseHTTPMiddleware):
+class UISecretMiddleware:
     """Require the per-launch UI secret on mutating and auth endpoints."""
 
-    SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+    SAFE_METHODS = _ASGI_SAFE_METHODS
     SKIP_PREFIXES = ("/api/bot/",)
     SKIP_PATHS = frozenset({"/api/server/health"})
 
     def __init__(self, app, ui_secret: str) -> None:
-        super().__init__(app)
+        self.app = app
         self.ui_secret = ui_secret
 
-    async def dispatch(self, request: Request, call_next):
-        path = request.url.path
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+        path = scope.get("path", "")
         if path in self.SKIP_PATHS or any(path.startswith(prefix) for prefix in self.SKIP_PREFIXES):
-            return await call_next(request)
-        needs_secret = request.method not in self.SAFE_METHODS or path.startswith("/api/auth")
+            await self.app(scope, receive, send)
+            return
+        needs_secret = scope.get("method", "GET") not in self.SAFE_METHODS or path.startswith("/api/auth")
         if not needs_secret:
-            return await call_next(request)
-        token = request.headers.get(UI_SECRET_HEADER, "") or request.headers.get("X-CSRF-Token", "")
+            await self.app(scope, receive, send)
+            return
+        headers = _asgi_headers(scope)
+        token = headers.get(b"x-music-dl-ui", "") or headers.get(b"x-csrf-token", "")
         if not token or not secrets.compare_digest(token, self.ui_secret):
-            return JSONResponse({"detail": "Forbidden: invalid or missing UI secret"}, status_code=403)
-        return await call_next(request)
+            resp = JSONResponse({"detail": "Forbidden: invalid or missing UI secret"}, status_code=403)
+            await resp(scope, receive, send)
+            return
+        await self.app(scope, receive, send)
 
 
 def validate_audio_path(path_str: str, allowed_dirs: list[str]) -> Path | None:
@@ -265,7 +293,7 @@ def validate_stream_url(url: str) -> bool:
 
     try:
         parsed = urlparse(url)
-    except Exception:
+    except Exception:  # noqa: BLE001
         return False
 
     if parsed.scheme != "https":
@@ -424,7 +452,7 @@ def verify_bot_stream_token(
 
     try:
         blob = base64.urlsafe_b64decode(token)
-    except Exception:
+    except Exception:  # noqa: BLE001
         return None
 
     # Minimum length: 12-byte nonce + 16-byte tag + 1 byte ciphertext
@@ -438,12 +466,12 @@ def verify_bot_stream_token(
     cipher = AES.new(key, AES.MODE_GCM, nonce=nonce)
     try:
         raw = cipher.decrypt_and_verify(ciphertext, tag)
-    except Exception:
+    except Exception:  # noqa: BLE001
         return None
 
     try:
         data = json.loads(raw)
-    except Exception:
+    except Exception:  # noqa: BLE001
         return None
 
     # F-025: reject non-dict payloads (e.g. arrays, null) before accessing keys
