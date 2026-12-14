@@ -47,52 +47,28 @@ _db_generation_lock = threading.Lock()
 
 
 def _close_thread_db() -> None:
-    db = getattr(_db_local, "db", None)
-    if db is not None:
-        try:
-            db.close()
-        except Exception:  # noqa: BLE001, S110 - best-effort, failure is non-fatal
-            pass
+    from tidal_dl.gui.services import db as shared_db
+
+    shared_db._close_thread_db()
     _db_local.db = None
     _db_local.generation = -1
 
 
 def _invalidate_db_cache() -> None:
-    global _db, _db_generation
-    _close_thread_db()
+    global _db
+    from tidal_dl.gui.services import db as shared_db
+
+    shared_db._invalidate_db_cache()
     _db = None
-    with _db_generation_lock:
-        _db_generation += 1
 
 
 def _get_db() -> LibraryDB:
     global _db
+    from tidal_dl.gui.services import db as shared_db
+
     db_path = Path(path_config_base()) / "library.db"
-    db = getattr(_db_local, "db", None)
-    generation = getattr(_db_local, "generation", -1)
-
-    if db is not None and (generation != _db_generation or db._path != db_path):
-        _close_thread_db()
-        db = None
-
-    if db is None:
-        db = LibraryDB(db_path)
-        db.open()
-        _db_local.db = db
-        _db_local.generation = _db_generation
-    else:
-        try:
-            db._conn.execute("SELECT 1")
-        except Exception:  # noqa: BLE001 - best-effort, failure is non-fatal
-            _close_thread_db()
-            db = LibraryDB(db_path)
-            db.open()
-            _db_local.db = db
-            _db_local.generation = _db_generation
-
-    from tidal_dl.helper.library_scanner import purge_skipped_library_rows
-
-    purge_skipped_library_rows(db)
+    db = shared_db.get_library_db(db_path=db_path, check_alive=True)
+    _db_local.db = db
     _db = db
     return db
 
@@ -145,15 +121,15 @@ def record_play(event: PlayEvent):
             try:
                 from mutagen import File as MutagenFile
 
-                from tidal_dl.gui.api.library import _normalize_genre
+                from tidal_dl.helper.library_scanner import normalize_genre
 
                 audio = MutagenFile(stored_path, easy=True)
                 if audio and audio.tags:
                     raw = audio.tags.get("genre")
                     if raw and isinstance(raw, list):
-                        genre = _normalize_genre(str(raw[0]))
+                        genre = normalize_genre(str(raw[0]))
                     elif raw:
-                        genre = _normalize_genre(str(raw))
+                        genre = normalize_genre(str(raw))
                     # Update the scanned table so future plays have it
                     if genre and stored_path:
                         db._conn.execute(

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import threading
+import time
 from pathlib import Path
 
 from tidal_dl.helper.library_db import LibraryDB
@@ -21,10 +22,12 @@ def _close_thread_db() -> None:
         except Exception:
             pass
     _local.db = None
+    _local.opened_at = 0.0
     _local.generation = -1
 
 
-def _invalidate_db_cache() -> None:
+def invalidate_db_cache() -> None:
+    """Bump the shared DB generation so HTTP routes open fresh handles on next read."""
     global _db, _generation
     _close_thread_db()
     _db = None
@@ -32,21 +35,52 @@ def _invalidate_db_cache() -> None:
         _generation += 1
 
 
-def get_library_db() -> LibraryDB:
-    global _db
-    db_path = Path(path_config_base()) / "library.db"
+_invalidate_db_cache = invalidate_db_cache
+
+
+def shutdown_db_cache() -> None:
+    """Best-effort WAL checkpoint and close on app shutdown."""
     db = getattr(_local, "db", None)
+    if db is not None and getattr(db, "_conn", None) is not None:
+        try:
+            db.release_transaction()
+            db._conn.execute("PRAGMA wal_checkpoint(PASSIVE)")
+        except Exception:
+            pass
+    invalidate_db_cache()
+
+
+def get_library_db(
+    db_path: Path | None = None,
+    *,
+    check_alive: bool = True,
+    max_age: float | None = None,
+) -> LibraryDB:
+    global _db
+    now = time.time()
+    target_path = db_path or (Path(path_config_base()) / "library.db")
+    db = getattr(_local, "db", None)
+    opened_at = getattr(_local, "opened_at", 0.0)
     generation = getattr(_local, "generation", -1)
 
-    if db is not None and (generation != _generation or db._path != db_path):
+    expired = max_age is not None and (now - opened_at) > max_age
+    if db is not None and (expired or generation != _generation or db._path != target_path):
         _close_thread_db()
         db = None
 
+    if db is not None and check_alive:
+        try:
+            db._conn.execute("SELECT 1")
+        except Exception:
+            _close_thread_db()
+            db = None
+
     if db is None:
-        db = LibraryDB(db_path)
+        db = LibraryDB(target_path)
         db.open()
-        db.import_legacy_isrc_index(Path(path_config_base()) / "isrc_index.json")
+        db.import_legacy_isrc_index(target_path.parent / "isrc_index.json")
         _local.db = db
+        _local.opened_at = now
         _local.generation = _generation
         _db = db
 

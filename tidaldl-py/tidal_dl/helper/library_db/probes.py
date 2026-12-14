@@ -1,6 +1,7 @@
 """Tidal quality probe cache."""
 
-from tidal_dl.helper.library_db._common import *  # noqa: F403
+from tidal_dl.helper.library_db._common import *
+
 
 class ProbesMixin:
     def _latest_scanned_at_by_isrc(self, isrcs: list[str]) -> dict[str, int]:

@@ -17,6 +17,7 @@ from __future__ import annotations
 import os
 import pathlib
 import re
+import threading
 import time
 import unicodedata
 from collections.abc import Callable
@@ -27,14 +28,20 @@ import mutagen.flac
 import mutagen.mp3
 import mutagen.mp4
 import mutagen.oggvorbis
+from mutagen import File as MutagenFile
 from mutagen._file import File as mutagen_file
 
 if TYPE_CHECKING:
     from tidal_dl.helper.library_db import LibraryDB
 
 
-# Audio file extensions to consider during scanning.
+# Audio file extensions to consider during ISRC / CLI scanning.
 SCAN_EXTENSIONS: frozenset[str] = frozenset({".flac", ".mp3", ".m4a", ".mp4", ".ogg"})
+
+# Audio file extensions indexed by the GUI library and post-download scans.
+LIBRARY_AUDIO_EXTENSIONS: frozenset[str] = frozenset(
+    {".flac", ".mp3", ".m4a", ".ogg", ".wav", ".aac"}
+)
 
 # Directory names that are never music. Match the whole component, case-insensitive.
 # `#recycle` is NAS recycle/trash (UGreen, Synology, and any NAS that uses that name).
@@ -96,12 +103,42 @@ def _sql_like_literal(value: str) -> str:
     return escaped.replace("'", "''")
 
 
+_PURGED_SKIPPED_LOCK = threading.Lock()
+_PURGED_SKIPPED_DB_KEYS: set[tuple[str, int]] = set()
+
+
+def _skipped_db_key(library_db: LibraryDB) -> tuple[str, int] | None:
+    db_path = getattr(library_db, "_path", None)
+    if db_path is None:
+        return None
+    resolved = pathlib.Path(db_path).resolve()
+    try:
+        return (str(resolved), int(resolved.stat().st_ino))
+    except OSError:
+        return (str(resolved), 0)
+
+
+def reset_purged_skipped_cache() -> None:
+    """Clear the process-wide skipped-row purge cache (tests only)."""
+    with _PURGED_SKIPPED_LOCK:
+        _PURGED_SKIPPED_DB_KEYS.clear()
+
+
 def purge_skipped_library_rows(library_db: LibraryDB) -> int:
     """Drop leftover NAS recycle/trash rows on first API open, without walking disk."""
     if getattr(library_db, "_skipped_paths_purged", False):
         return 0
+    db_key = _skipped_db_key(library_db)
+    if db_key is not None:
+        with _PURGED_SKIPPED_LOCK:
+            if db_key in _PURGED_SKIPPED_DB_KEYS:
+                library_db._skipped_paths_purged = True
+                return 0
     dropped = drop_skipped_scan_paths(library_db)
     library_db._skipped_paths_purged = True
+    if db_key is not None:
+        with _PURGED_SKIPPED_LOCK:
+            _PURGED_SKIPPED_DB_KEYS.add(db_key)
     if dropped:
         print(f"[library] Dropped {dropped} leftover rows under skipped directories")
     return dropped
@@ -294,6 +331,361 @@ def _extract_isrc(path: pathlib.Path) -> str | None:
 # ---------------------------------------------------------------------------
 # Public scanner
 # ---------------------------------------------------------------------------
+
+
+def flush_record_batch(db: LibraryDB, batch: list[dict]) -> None:
+    """Persist already-prepared scan rows atomically without doing more I/O."""
+    if not batch:
+        return
+    with db.write_transaction():
+        for item in batch:
+            path = item["path"]
+            fields = {key: value for key, value in item.items() if key != "path"}
+            db.record(path, **fields)
+
+
+_GENRE_MAP = {
+    "electronica/dance": "Electronic",
+    "electronica": "Electronic",
+    "electronic/dance": "Electronic",
+    "hip-hop/rap": "Hip-Hop",
+    "hip hop": "Hip-Hop",
+    "r&b/soul": "R&B",
+    "alternative rock": "Alt Rock",
+    "alt-rock": "Alt Rock",
+    "indie rock": "Alt Rock",
+}
+
+
+def normalize_genre(raw: str | None) -> str | None:
+    """Normalize common genre variants to concise display labels."""
+    if not raw or not raw.strip():
+        return None
+    cleaned = raw.strip()
+    return _GENRE_MAP.get(cleaned.lower(), cleaned)
+
+
+def codec_family(info: object | None) -> str:
+    """Map a Mutagen stream info object to a normalized codec family string."""
+    if info is None:
+        return "unknown"
+    codec = " ".join(
+        str(value).casefold()
+        for value in (
+            getattr(info, "codec", None),
+            getattr(info, "codec_description", None),
+        )
+        if value
+    )
+    for family, markers in (
+        ("flac", ("flac",)),
+        ("alac", ("alac", "apple lossless")),
+        ("aac", ("aac", "mp4a")),
+        ("mp3", ("mp3", "mpeg layer iii", "mpeg-1 layer 3")),
+        ("opus", ("opus",)),
+        ("vorbis", ("vorbis",)),
+        ("pcm", ("pcm", "wave")),
+    ):
+        if any(marker in codec for marker in markers):
+            return family
+    return "unknown"
+
+
+def native_codec_from_extension(file_path: pathlib.Path) -> str | None:
+    """Infer fallback codec family from extension when Mutagen lacks stream codec info."""
+    return {
+        ".flac": "flac",
+        ".mp3": "mp3",
+        ".aac": "aac",
+        ".ogg": "ogg",
+        ".wav": "pcm",
+    }.get(file_path.suffix.casefold())
+
+
+_GENERIC_TRACK = re.compile(r"^track\s*\d+$", re.IGNORECASE)
+
+
+def _meaningful(value: str | None, unknown: str) -> bool:
+    cleaned = (value or "").strip()
+    return bool(cleaned and cleaned.casefold() != unknown.casefold())
+
+
+def _meaningful_title(value: str | None) -> bool:
+    cleaned = (value or "").strip()
+    return bool(cleaned and not _GENERIC_TRACK.fullmatch(cleaned))
+
+
+def structured_path_metadata(
+    file_path: pathlib.Path,
+    scan_dirs: list[pathlib.Path],
+) -> tuple[str, str] | None:
+    """Extract (artist, album) from a standard `<root>/<Artist>/<Album>/<Track>` hierarchy."""
+    if path_has_skipped_scan_dir(file_path):
+        return None
+    resolved_file = file_path.resolve(strict=False)
+    roots = sorted(
+        (root.resolve(strict=False) for root in scan_dirs),
+        key=lambda root: len(root.parts),
+        reverse=True,
+    )
+    for root in roots:
+        try:
+            relative = resolved_file.relative_to(root)
+        except ValueError:
+            continue
+        if len(relative.parts) >= 3:
+            artist = relative.parts[0].strip()
+            album = relative.parts[-2].strip()
+            if is_skipped_scan_dir(artist) or is_skipped_scan_dir(album):
+                return None
+            return artist, album
+    return None
+
+
+def resolve_local_metadata(
+    file_path: pathlib.Path,
+    scan_dirs: list[pathlib.Path],
+    *,
+    title: str = "",
+    artist: str = "",
+    album: str = "",
+) -> dict:
+    """Resolve missing tags using folder hierarchy and track filename conventions."""
+    structured = structured_path_metadata(file_path, scan_dirs)
+    path_artist, path_album = structured or ("", "")
+    if is_skipped_scan_dir(path_artist):
+        path_artist = ""
+    if is_skipped_scan_dir(path_album):
+        path_album = ""
+    resolved_artist = artist.strip() if _meaningful(artist, "Unknown Artist") else path_artist
+    resolved_artist = resolved_artist or "Unknown Artist"
+
+    resolved_album = album.strip() if _meaningful(album, "Unknown Album") else path_album
+    if path_artist and resolved_album == path_album:
+        for separator in (" - ", " – ", " — "):
+            prefix = path_artist + separator
+            if resolved_album.casefold().startswith(prefix.casefold()):
+                resolved_album = resolved_album[len(prefix):].strip()
+                break
+    resolved_album = resolved_album or "Unknown Album"
+
+    filename_title = re.sub(r"^\d{1,3}[\s._-]+", "", file_path.stem).strip()
+    if _meaningful_title(title):
+        resolved_title = title.strip()
+    elif _meaningful_title(filename_title):
+        resolved_title = filename_title
+    else:
+        resolved_title = title.strip() or file_path.stem
+
+    return {
+        "name": resolved_title,
+        "artist": resolved_artist,
+        "album": resolved_album,
+    }
+
+
+def _tag_key_forms(name: object) -> set[str]:
+    raw = str(name).casefold()
+    collapsed = raw.replace(" ", "").replace("_", "")
+    return {raw, collapsed} if collapsed else {raw}
+
+
+def _raw_tag(tags: object, *names: str) -> object | None:
+    if not tags or not hasattr(tags, "items"):
+        return None
+    wanted: set[str] = set()
+    for name in names:
+        wanted.update(_tag_key_forms(name))
+    for key, value in tags.items():
+        if _tag_key_forms(key) & wanted:
+            return value
+    return None
+
+
+def _tag_scalar(value: object | None) -> str | None:
+    if value is None:
+        return None
+    if hasattr(value, "text"):
+        value = value.text
+    if isinstance(value, (list, tuple)):
+        if not value:
+            return None
+        value = value[0]
+    if isinstance(value, bytes):
+        value = value.decode("utf-8", errors="ignore")
+    cleaned = str(value).strip()
+    return cleaned or None
+
+
+def _tag_join(value: object | None, *, sep: str = "; ") -> str | None:
+    """Join multi-value tags so every album-artist credit is stored."""
+    if value is None:
+        return None
+    if hasattr(value, "text"):
+        value = value.text
+    if isinstance(value, (list, tuple)):
+        parts: list[str] = []
+        seen: set[str] = set()
+        for item in value:
+            scalar = _tag_scalar(item)
+            if scalar and scalar not in seen:
+                parts.append(scalar)
+                seen.add(scalar)
+        return sep.join(parts) if parts else None
+    return _tag_scalar(value)
+
+
+def _tag_position(value: object | None, total: object | None = None) -> tuple[int | None, int | None]:
+    if hasattr(value, "text"):
+        value = value.text
+    if isinstance(value, list) and value:
+        value = value[0]
+    if isinstance(value, tuple):
+        first = value[0] if value else None
+        second = value[1] if len(value) > 1 else None
+    else:
+        parts = (_tag_scalar(value) or "").split("/", 1)
+        first = parts[0] or None
+        second = parts[1] if len(parts) > 1 else None
+    total_value = _tag_scalar(total) or second
+
+    def positive_int(raw: object | None) -> int | None:
+        try:
+            number = int(str(raw))
+        except (TypeError, ValueError):
+            return None
+        return number if number > 0 else None
+
+    return positive_int(first), positive_int(total_value)
+
+
+def extract_release_metadata(easy_tags: object, raw_tags: object) -> dict:
+    """Normalize release identity fields from Vorbis, ID3, and MP4 tag shapes."""
+    def value(*names: str) -> object | None:
+        return _raw_tag(easy_tags, *names) or _raw_tag(raw_tags, *names)
+
+    track_number, track_total = _tag_position(
+        value("tracknumber", "TRCK", "trkn"),
+        value("tracktotal", "totaltracks", "TRACKTOTAL"),
+    )
+    disc_number, disc_total = _tag_position(
+        value("discnumber", "TPOS", "disk"),
+        value("disctotal", "totaldiscs", "DISCTOTAL"),
+    )
+    tidal_album_id = _tag_scalar(value(
+        "tidal_album_id",
+        "TXXX:TIDAL_ALBUM_ID",
+        "----:com.apple.iTunes:TIDAL_ALBUM_ID",
+    ))
+    provider_namespace = _tag_scalar(value("provider_namespace", "PROVIDER_NAMESPACE"))
+    provider_album_id = _tag_scalar(value("provider_album_id", "PROVIDER_ALBUM_ID"))
+    if tidal_album_id:
+        provider_namespace = "tidal"
+        provider_album_id = tidal_album_id
+
+    return {
+        "album_artist": _tag_join(value(
+            "albumartist",
+            "ALBUMARTIST",
+            "ALBUM ARTIST",
+            "album artist",
+            "album_artist",
+            "ALBUM_ARTIST",
+            "TPE2",
+            "aART",
+        )),
+        "release_date": _tag_scalar(value("date", "DATE", "TDRC", "\xa9day")),
+        "track_number": track_number,
+        "track_total": track_total,
+        "disc_number": disc_number,
+        "disc_total": disc_total,
+        "musicbrainz_release_id": _tag_scalar(value(
+            "musicbrainz_albumid",
+            "MUSICBRAINZ_ALBUMID",
+            "TXXX:MusicBrainz Album Id",
+            "----:com.apple.iTunes:MusicBrainz Album Id",
+        )),
+        "musicbrainz_release_group_id": _tag_scalar(value(
+            "musicbrainz_releasegroupid",
+            "MUSICBRAINZ_RELEASEGROUPID",
+            "TXXX:MusicBrainz Release Group Id",
+            "----:com.apple.iTunes:MusicBrainz Release Group Id",
+        )),
+        "provider_namespace": provider_namespace,
+        "provider_album_id": provider_album_id,
+        "barcode": _tag_scalar(value(
+            "barcode", "upc", "ean", "TXXX:BARCODE", "TXXX:UPC", "TXXX:EAN",
+            "----:com.apple.iTunes:BARCODE", "----:com.apple.iTunes:UPC",
+            "----:com.apple.iTunes:EAN",
+        )),
+    }
+
+
+def read_metadata(file_path: pathlib.Path, scan_dirs: list[pathlib.Path] | None = None) -> dict | None:
+    """Read normalized track, release, and audio-property metadata from *file_path*."""
+    # Imported lazily outside try/except to avoid a module-load cycle with library_db.
+    from tidal_dl.helper.library_db.utils import local_quality_label
+
+    try:
+        # easy=True gives uniform tag keys across ID3, MP4, Vorbis, etc.
+        audio = MutagenFile(file_path, easy=True)
+        if audio is None:
+            return None
+
+        def _tag(key: str, fallback: str = "") -> str:
+            val = audio.get(key)
+            if val and isinstance(val, list):
+                return str(val[0])
+            return str(val) if val else fallback
+
+        # ISRC and release identities may require raw MP4 or ID3 tags.
+        raw = MutagenFile(file_path)
+        isrc = _tag("isrc")
+        if not isrc and raw and raw.tags:
+            # MP4: stored as freeform atom or direct key
+            for key in ("isrc", "----:com.apple.iTunes:isrc", "TSRC"):
+                val = raw.tags.get(key)
+                if val:
+                    if isinstance(val, list):
+                        isrc = str(val[0])
+                    else:
+                        isrc = str(val)
+                    break
+
+        release_metadata = extract_release_metadata(audio, raw.tags if raw else {})
+
+        resolved = resolve_local_metadata(
+            file_path,
+            scan_dirs or [],
+            title=_tag("title"),
+            artist=_tag("artist"),
+            album=_tag("album"),
+        )
+        codec = codec_family(audio.info)
+        if codec == "unknown":
+            codec = native_codec_from_extension(file_path) or "unknown"
+
+        fmt = file_path.suffix[1:].upper()
+        quality = fmt
+        if audio.info and getattr(audio.info, "bits_per_sample", None):
+            quality = f"{audio.info.sample_rate}Hz/{audio.info.bits_per_sample}bit"
+        quality = local_quality_label(quality, fmt, codec)
+
+        return {
+            "path": str(file_path),
+            **resolved,
+            **release_metadata,
+            "duration": round(audio.info.length) if audio.info else 0,
+            "isrc": isrc,
+            "genre": normalize_genre(_tag("genre")),
+            "quality": quality,
+            "format": fmt,
+            "codec": codec,
+            "metadata_complete": True,
+            "is_local": True,
+        }
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def scan_directory(

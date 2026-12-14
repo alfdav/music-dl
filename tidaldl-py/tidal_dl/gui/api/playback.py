@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import FileResponse, StreamingResponse
 
 from tidal_dl.config import Settings, Tidal
@@ -116,8 +117,45 @@ def serve_local_file(path: str = Query(..., description="Absolute path to audio 
     return FileResponse(validated_path, media_type=_local_media_type(validated_path))
 
 
+def _iter_stream_and_close(resp: Any, chunk_size: int = 65536):
+    try:
+        yield from resp.iter_content(chunk_size=chunk_size)
+    finally:
+        close = getattr(resp, "close", None)
+        if callable(close):
+            close()
+
+
+def _validated_stream_response(resp: Any, *, default_media_type: str):
+    from tidal_dl.gui.security import validate_stream_url
+
+    final_url = getattr(resp, "url", None)
+    if isinstance(final_url, str) and final_url and not validate_stream_url(final_url):
+        close = getattr(resp, "close", None)
+        if callable(close):
+            close()
+        raise HTTPException(status_code=502, detail="Untrusted stream source")
+
+    resp_headers = getattr(resp, "headers", None) or {}
+    content_type = resp_headers.get("Content-Type", default_media_type)
+    out_headers: dict[str, str] = {}
+    for key in ("Content-Length", "Content-Range", "Accept-Ranges"):
+        val = resp_headers.get(key)
+        if val:
+            out_headers[key] = str(val)
+    status_code = getattr(resp, "status_code", 200)
+    if not isinstance(status_code, int) or status_code < 200 or status_code >= 400:
+        status_code = 200
+    return StreamingResponse(
+        _iter_stream_and_close(resp),
+        status_code=status_code,
+        media_type=content_type,
+        headers=out_headers,
+    )
+
+
 @router.get("/stream/{track_id}")
-def stream_tidal_track(track_id: int):
+def stream_tidal_track(track_id: int, request: Request):
     """Proxy a Tidal stream to the browser. Full if OAuth, preview fallback."""
     import requests as http_requests
 
@@ -125,6 +163,10 @@ def stream_tidal_track(track_id: int):
     from tidal_dl.gui.security import validate_stream_url
 
     tidal = Tidal()
+    range_header = request.headers.get("range") if request is not None else None
+    req_kwargs: dict[str, Any] = {"stream": True, "timeout": 30, "allow_redirects": True}
+    if range_header:
+        req_kwargs["headers"] = {"Range": range_header}
 
     def _full_stream():
         track = tidal.session.track(track_id)
@@ -137,18 +179,8 @@ def stream_tidal_track(track_id: int):
             stream_url = urls[0]
             if not validate_stream_url(stream_url):
                 raise HTTPException(status_code=502, detail="Untrusted stream source")
-            resp = http_requests.get(
-                stream_url, stream=True, timeout=30, allow_redirects=True
-            )
-            content_type = resp.headers.get("Content-Type", "audio/flac")
-            headers = {}
-            if resp.headers.get("Content-Length"):
-                headers["Content-Length"] = resp.headers["Content-Length"]
-            return StreamingResponse(
-                resp.iter_content(chunk_size=8192),
-                media_type=content_type,
-                headers=headers,
-            )
+            resp = http_requests.get(stream_url, **req_kwargs)
+            return _validated_stream_response(resp, default_media_type="audio/flac")
     except HTTPException as exc:
         if exc.status_code != 401 or _persisted_refresh_token(tidal):
             raise
@@ -160,12 +192,15 @@ def stream_tidal_track(track_id: int):
         preview_url = f"https://listening-test.tidal.com/v1/tracks/{track_id}/preview"
         if not validate_stream_url(preview_url):
             raise HTTPException(status_code=502, detail="Untrusted preview source")
-        resp = http_requests.get(preview_url, stream=True, timeout=15)
-        if resp.status_code == 200:
-            return StreamingResponse(
-                resp.iter_content(chunk_size=8192),
-                media_type=resp.headers.get("Content-Type", "audio/mp4"),
-            )
+        preview_kwargs: dict[str, Any] = {"stream": True, "timeout": 15}
+        if range_header:
+            preview_kwargs["headers"] = {"Range": range_header}
+        resp = http_requests.get(preview_url, **preview_kwargs)
+        if resp.status_code in (200, 206):
+            return _validated_stream_response(resp, default_media_type="audio/mp4")
+        close = getattr(resp, "close", None)
+        if callable(close):
+            close()
     except Exception:  # noqa: BLE001, S110
         pass
 

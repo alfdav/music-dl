@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import random
 import time
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from threading import Event, Lock
 from typing import Callable
 
@@ -19,7 +21,7 @@ _shared_lock = Lock()
 
 
 def retry_after_seconds(response: object | None, fallback: float) -> float:
-    """Return Retry-After seconds from an HTTP response, else *fallback*."""
+    """Return Retry-After seconds from an HTTP response, supporting numeric & HTTP-date."""
     headers = getattr(response, "headers", None)
     if not headers:
         return float(fallback)
@@ -29,7 +31,16 @@ def retry_after_seconds(response: object | None, fallback: float) -> float:
     try:
         return max(0.0, float(raw))
     except (TypeError, ValueError):
+        pass
+    try:
+        parsed_dt = parsedate_to_datetime(str(raw))
+    except (TypeError, ValueError):
         return float(fallback)
+    if parsed_dt is None:
+        return float(fallback)
+    if parsed_dt.tzinfo is None:
+        parsed_dt = parsed_dt.replace(tzinfo=timezone.utc)
+    return max(0.0, (parsed_dt - datetime.now(timezone.utc)).total_seconds())
 
 
 class TidalApiPacer:

@@ -1,5 +1,8 @@
 """Album and artist browsing queries."""
 
+import json
+from collections.abc import Sequence
+
 from tidal_dl.helper.library_db._common import *
 from tidal_dl.helper.library_scanner import visible_scanned_path_sql
 
@@ -44,18 +47,71 @@ class BrowseMixin:
         ).fetchall()
         return [dict(r) for r in rows], total
 
-    def stamped_album_gallery(self) -> list[dict]:
-        """Build gallery rows from stamped release ids without loading SELECT *."""
+    def stamped_album_summaries(self) -> list[dict]:
+        """Return lightweight release summaries for stage-1 gallery filtering and sorting."""
         assert self._conn
         grouped: dict[str, dict] = {}
-        for row in self._conn.execute(
-            f"""SELECT release_id, album, artist, title, path, art_available, quality
-               FROM scanned
-               WHERE status != 'unreadable' AND missing_since IS NULL
-                 AND album IS NOT NULL
-                 AND release_id IS NOT NULL
-                 AND {visible_scanned_path_sql()}"""
-        ):
+        rows = self._conn.execute(
+            f"""SELECT DISTINCT s.release_id, s.album, s.artist, n.name AS release_name
+               FROM scanned s
+               LEFT JOIN release_stamps n ON n.release_id = s.release_id
+               WHERE s.status != 'unreadable' AND +s.missing_since IS NULL
+                 AND s.album IS NOT NULL
+                 AND s.release_id IS NOT NULL
+                 AND {visible_scanned_path_sql("s.path")}"""
+        )
+        for row in rows:
+            entry = grouped.setdefault(row["release_id"], {
+                "id": row["release_id"],
+                "name": row["release_name"],
+                "members": set(),
+                "artists": set(),
+            })
+            album = (row["album"] or "").strip()
+            if album:
+                entry["members"].add(album)
+            if row["artist"]:
+                entry["artists"].add(row["artist"])
+        return [
+            {
+                "id": entry["id"],
+                "name": entry["name"],
+                "members": sorted(entry["members"]),
+                "artist": (
+                    next(iter(entry["artists"]))
+                    if len(entry["artists"]) == 1
+                    else "Various Artists"
+                ),
+            }
+            for entry in grouped.values()
+        ]
+
+    def stamped_album_index(
+        self,
+    ) -> tuple[dict[str, str], dict[str, str], dict[str, str]]:
+        """Return ``(signature -> title, signature -> release id, release id -> name)``.
+
+        Signatures missing from the index belong to an older grouping, so stored
+        assessments that mention them are stale and must not surface.
+        """
+        assert self._conn
+        titles: dict[str, str] = {}
+        releases: dict[str, str] = {}
+        names: dict[str, str] = {}
+        rows = self._conn.execute(
+            "SELECT release_id, name, member_titles_json FROM release_stamps"
+        )
+        for row in rows:
+            names[row["release_id"]] = row["name"]
+            for signature, title in json.loads(row["member_titles_json"] or "{}").items():
+                titles[signature] = title
+                releases[signature] = row["release_id"]
+        return titles, releases, names
+
+    @staticmethod
+    def _accumulate_stamped_rows(grouped: dict[str, dict], rows) -> None:
+        """Aggregate scanned rows into per-release gallery state."""
+        for row in rows:
             card = grouped.setdefault(row["release_id"], {
                 "id": row["release_id"],
                 "members": set(),
@@ -65,8 +121,9 @@ class BrowseMixin:
                 "cover_art_available": None,
                 "best_quality": "",
             })
-            if row["album"]:
-                card["members"].add(row["album"])
+            album = (row["album"] or "").strip()
+            if album:
+                card["members"].add(album)
             if row["artist"]:
                 card["artists"].add(row["artist"])
             card["track_keys"].add(_album_track_key({
@@ -81,6 +138,41 @@ class BrowseMixin:
                 card["cover_art_available"] = art
             quality = str(row["quality"] or "")
             card["best_quality"] = max(card["best_quality"], quality)
+
+    def stamped_album_gallery(self, release_ids: Sequence[str] | None = None) -> list[dict]:
+        """Build gallery rows from stamped release ids without loading SELECT *."""
+        assert self._conn
+        grouped: dict[str, dict] = {}
+        visible_sql = visible_scanned_path_sql()
+        if release_ids is not None:
+            unique_ids = list(dict.fromkeys(release_ids))
+            if not unique_ids:
+                return []
+            # Prefix +missing_since keeps SQLite on idx_scanned_release_id instead of scanning missing_since.
+            for start in range(0, len(unique_ids), 500):
+                chunk = unique_ids[start:start + 500]
+                placeholders = ",".join("?" for _ in chunk)
+                rows = self._conn.execute(
+                    f"""SELECT release_id, album, artist, title, path, art_available, quality
+                       FROM scanned
+                       WHERE release_id IN ({placeholders})
+                         AND status != 'unreadable'
+                         AND +missing_since IS NULL
+                         AND album IS NOT NULL
+                         AND {visible_sql}""",
+                    chunk,
+                )
+                self._accumulate_stamped_rows(grouped, rows)
+        else:
+            rows = self._conn.execute(
+                f"""SELECT release_id, album, artist, title, path, art_available, quality
+                   FROM scanned
+                   WHERE status != 'unreadable' AND missing_since IS NULL
+                     AND album IS NOT NULL
+                     AND release_id IS NOT NULL
+                     AND {visible_sql}"""
+            )
+            self._accumulate_stamped_rows(grouped, rows)
         result = []
         for card in grouped.values():
             artists = card["artists"]
@@ -302,18 +394,22 @@ class BrowseMixin:
         return [dict(r) for r in rows]
 
     def release_stamps_complete(self) -> bool:
-        """True when every readable album row already has a grouped release id."""
+        """True when every readable album row is stamped with a titled release."""
         assert self._conn
         row = self._conn.execute(
             f"""SELECT COUNT(*) AS album_rows,
-                      SUM(CASE WHEN release_id IS NOT NULL THEN 1 ELSE 0 END) AS stamped
-               FROM scanned
-               WHERE status != 'unreadable' AND missing_since IS NULL AND album IS NOT NULL
-                 AND {visible_scanned_path_sql()}"""
+                      SUM(CASE WHEN s.release_id IS NOT NULL THEN 1 ELSE 0 END) AS stamped,
+                      SUM(CASE WHEN n.release_id IS NOT NULL THEN 1 ELSE 0 END) AS titled
+               FROM scanned s
+               LEFT JOIN release_stamps n ON n.release_id = s.release_id
+               WHERE s.status != 'unreadable' AND s.missing_since IS NULL
+                 AND s.album IS NOT NULL
+                 AND {visible_scanned_path_sql("s.path")}"""
         ).fetchone()
         album_rows = int(row["album_rows"] or 0)
         stamped = int(row["stamped"] or 0)
-        return album_rows > 0 and album_rows == stamped
+        titled = int(row["titled"] or 0)
+        return album_rows > 0 and album_rows == stamped == titled
 
     def albums_by_artist(self, artist: str) -> list[dict]:
         """Return albums for an artist with track count and a representative path for art."""
@@ -422,7 +518,7 @@ class BrowseMixin:
 
     def tracks_for_album_identity(self, artist: str, album: str) -> list[dict]:
         """Album rows by identity, not an exact album-tag string."""
-        from tidal_dl.helper.local_identity import filter_album_rows, folder_siblings_for_album, fold_identity
+        from tidal_dl.helper.local_identity import filter_album_rows, fold_identity, folder_siblings_for_album
 
         exact = self.album_tracks(artist, album)
         pool = list(exact)

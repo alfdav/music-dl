@@ -26,11 +26,43 @@ def tier_rank_for_quality(
     return _local_quality_rank(q, fmt, codec)
 
 
+_GUI_SESSION: bool | None = None
+
+
+def _gui_session_available() -> bool:
+    """True for a logged-in Aqua session, detected without an AppleScript probe.
+
+    A TCC Automation prompt would block that probe and then cache "no Finder",
+    which must never turn into permanent deletes for every later duplicate.
+    """
+    global _GUI_SESSION
+    if _GUI_SESSION is None:
+        try:
+            probe = subprocess.run(
+                ["launchctl", "managername"],
+                capture_output=True,
+                text=True,
+                timeout=1.0,
+                check=False,
+            )
+            _GUI_SESSION = probe.returncode == 0 and probe.stdout.strip() == "Aqua"
+        except Exception:  # noqa: BLE001
+            _GUI_SESSION = False
+    return _GUI_SESSION
+
+
 def trash_file(path: str) -> None:
+    """Move *path* to the Finder Trash, or delete it when no GUI session exists.
+
+    With a GUI session the file is never permanently deleted: a refused or
+    unanswered AppleScript leaves it in place for a retry. Headless processes
+    (daemon, tests, packaged sidecar without a session) delete directly instead
+    of paying the Finder timeout per file.
+    """
     if not os.path.exists(path):
         return
 
-    if platform.system() == "Darwin":
+    if platform.system() == "Darwin" and _gui_session_available():
         posix = path.replace('"', '\\"')
         try:
             subprocess.run(
@@ -39,9 +71,15 @@ def trash_file(path: str) -> None:
                 timeout=10,
                 check=False,
             )
+        except subprocess.TimeoutExpired:
+            logger.warning("Finder did not respond; kept %s in place", path)
             return
-        except Exception:  # noqa: BLE001, S110
-            pass
+        except Exception:  # noqa: BLE001
+            logger.warning("Could not ask Finder to trash %s; kept it in place", path)
+            return
+        if os.path.exists(path):
+            logger.warning("Finder did not move %s to the Trash; kept it in place", path)
+        return
 
     try:
         os.remove(path)
