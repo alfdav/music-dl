@@ -890,3 +890,30 @@ upgrades already past the irrevocable `indexing` boundary):
 - **UI reconciliation**: Deferred responses surface `"Cancellation pending..."`
   and reconcile via SSE/queue snapshots rather than prematurely reporting
   completion.
+- **Ticketed ordering and superseded cancels**: Each enqueue or cancellation
+  captures monotonic sequence cutoffs so delayed cancel requests never cancel
+  newly requeued work, returning `superseded: true` when overtaken by a fresher
+  enqueue.
+
+### Verified cross-device transfers
+
+`safe_copy_file()` and `safe_move_file()` in `tidal_dl/download/files.py` guard
+against silent corruption on SMB/network mounts (`errno.EXDEV` / `winerror == 17`
+where `shutil.move` falls back to `fcopyfile`):
+
+- Copies stream to a sibling `.{name}.{hex}.part` file, flush and `os.fsync()`
+  to storage, and verify both byte size and full SHA-256 readback digest before
+  `os.replace()` (removing only the temporary `.part` file on mismatch and
+  leaving existing destinations untouched).
+- `safe_move_file()` attempts same-filesystem `os.replace()` first and falls back
+  to verified `safe_copy_file()` before unlinking the source, failing closed if
+  verification raises `OSError`.
+- `_segments_merge()` flushes and `os.fsync()`s assembled DASH/HLS targets before
+  moving them into the library.
+
+### Windows PID verification for managed processes
+
+Sidecar and Discord bot lifecycle management verifies recorded PIDs against their
+recorded start time / executable identity before reusing or terminating processes,
+preventing recycled Windows PIDs from matching unrelated host processes across
+restarts.
