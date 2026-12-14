@@ -268,10 +268,11 @@ class SegmentMixin:
         if merged_and_synced:
             for dl_segment_result in dl_segment_results:
                 try:
-                    dl_segment_result.path_segment.unlink()
-                except OSError:
-                    if dl_segment_result is not dl_segment_results[-1]:
-                        result = False
+                    dl_segment_result.path_segment.unlink(missing_ok=True)
+                except OSError as exc:
+                    self.fn_logger.debug(
+                        f"Could not delete segment `{dl_segment_result.path_segment}`: {exc}"
+                    )
 
         return result
 
