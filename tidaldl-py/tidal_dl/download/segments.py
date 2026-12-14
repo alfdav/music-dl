@@ -1,6 +1,7 @@
 """Download segments helpers."""
 
-from tidal_dl.download._common import *  # noqa: F403
+from tidal_dl.download._common import *
+
 
 class SegmentMixin:
     def _get_media_urls(
@@ -209,15 +210,15 @@ class SegmentMixin:
 
         try:
             urls: list[str] = self._get_media_urls(media, stream_manifest)
-        except Exception:
+        except Exception:  # noqa: BLE001
             return False, path_file
 
         # Always output progress to stdout (no GUI)
         progress_to_stdout: bool = True
 
         try:
-            p_task, progress_total, block_size = self._setup_progress(media_name, urls, progress_to_stdout)
-        except Exception:
+            p_task, _progress_total, block_size = self._setup_progress(media_name, urls, progress_to_stdout)
+        except Exception:  # noqa: BLE001
             return False, path_file
 
         result_segments, dl_segment_results = self._download_segments(
@@ -254,8 +255,10 @@ class SegmentMixin:
 
                     # Delete segment from HDD
                     dl_segment_result.path_segment.unlink()
+                f_target.flush()
+                os.fsync(f_target.fileno())
 
-        except Exception:
+        except Exception:  # noqa: BLE001
             if dl_segment_result is None or dl_segment_result is not dl_segment_results[-1]:
                 result = False
 
@@ -327,7 +330,7 @@ class SegmentMixin:
                         result = True
                 else:
                     result = True
-            except Exception:
+            except Exception:  # noqa: BLE001
                 self.progress.advance(p_task)
 
         return DownloadSegmentResult(

@@ -1,6 +1,7 @@
 """Download items helpers."""
 
 from tidal_dl.download._common import *
+from tidal_dl.download.files import safe_copy_file, safe_move_file
 from tidal_dl.download.registry import register_downloaded_track
 from tidal_dl.helper.path import resolve_library_relative
 from tidal_dl.helper.recording_identity import (
@@ -171,7 +172,7 @@ class ItemMixin:
                 # the audio bytes still have to land, and one track must not abort the run.
                 dest_copy = win_long_path(path_copy_dst)
                 try:
-                    shutil.copyfile(src_path_str, dest_copy)
+                    safe_copy_file(src_path_str, dest_copy, verify=True)
                 except OSError as exc:
                     self.fn_logger.exception(
                         f"Could not copy '{name_builder_item(media)}' from '{src_path_str}'."
@@ -657,8 +658,15 @@ class ItemMixin:
 
             self.fn_logger.info(f"Downloaded item '{name_builder_item(media)}'.")
 
-            # Move final file to the configured destination directory.
-            shutil.move(tmp_path_file, win_long_path(path_media_dst))
+            # Move final file to the configured destination directory without fcopyfile.
+            try:
+                safe_move_file(tmp_path_file, win_long_path(path_media_dst), verify=True)
+            except OSError as exc:
+                self.fn_logger.exception(
+                    f"Destination write verification failed for '{name_builder_item(media)}'"
+                )
+                self._note_item_failure(media, f"OSError: {exc}")
+                return False, path_media_dst
 
             return True, path_media_dst
 

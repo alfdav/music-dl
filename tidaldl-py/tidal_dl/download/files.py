@@ -1,7 +1,90 @@
 """Download files helpers."""
 
-from tidal_dl.download._common import *  # noqa: F403
+import errno
+import hashlib
+import secrets
+from collections.abc import Callable
+
+from tidal_dl.download._common import *
 from tidal_dl.helper.path import resolve_library_relative
+
+
+def safe_copy_file(
+    src: str | os.PathLike[str],
+    dst: str | os.PathLike[str],
+    *,
+    verify: bool = True,
+    chunk_size: int = 1024 * 1024,
+    write_hook: Callable[[pathlib.Path], None] | None = None,
+) -> pathlib.Path:
+    """Copy *src* to *dst* via a sibling staging file without ``fcopyfile``.
+
+    Uses an explicit chunked read/write loop, ``fsync``, optional full
+    SHA-256 readback verification, and atomic ``os.replace`` so silent
+    zero-fill corruption on SMB shares fails closed.
+    """
+    src_p = pathlib.Path(src)
+    dst_p = pathlib.Path(dst)
+    dst_p.parent.mkdir(parents=True, exist_ok=True)
+    staged = dst_p.with_name(f".{dst_p.name}.{secrets.token_hex(6)}.part")
+    src_hash = hashlib.sha256()
+    bytes_written = 0
+    try:
+        with src_p.open("rb") as f_src, staged.open("wb") as f_dst:
+            while chunk := f_src.read(chunk_size):
+                f_dst.write(chunk)
+                src_hash.update(chunk)
+                bytes_written += len(chunk)
+            f_dst.flush()
+            os.fsync(f_dst.fileno())
+        if write_hook is not None:
+            write_hook(staged)
+        if verify:
+            actual_size = staged.stat().st_size
+            if actual_size != bytes_written:
+                raise OSError(
+                    f"Destination size mismatch for '{dst_p}' "
+                    f"(expected {bytes_written} B, got {actual_size} B)"
+                )
+            dst_hash = hashlib.sha256()
+            with staged.open("rb") as f_check:
+                while chunk := f_check.read(chunk_size):
+                    dst_hash.update(chunk)
+            if dst_hash.digest() != src_hash.digest():
+                raise OSError(
+                    f"Destination file verification failed for '{dst_p}' (digest mismatch)"
+                )
+        os.replace(staged, dst_p)
+    except Exception:
+        try:
+            staged.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+    return dst_p
+
+
+def safe_move_file(
+    src: str | os.PathLike[str],
+    dst: str | os.PathLike[str],
+    *,
+    verify: bool = True,
+    replace_fn: Callable[[pathlib.Path, pathlib.Path], object] = os.replace,
+    copy_fn: Callable[..., pathlib.Path] | None = None,
+) -> pathlib.Path:
+    """Move *src* to *dst*, falling back to verified chunked copy across mounts."""
+    src_p = pathlib.Path(src)
+    dst_p = pathlib.Path(dst)
+    dst_p.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        replace_fn(src_p, dst_p)
+        return dst_p
+    except OSError as exc:
+        if exc.errno != errno.EXDEV and getattr(exc, "winerror", None) != 17:
+            raise
+    (copy_fn or safe_copy_file)(src_p, dst_p, verify=verify)
+    src_p.unlink(missing_ok=True)
+    return dst_p
 
 
 class FileMixin:
@@ -45,7 +128,7 @@ class FileMixin:
 
             if not skip_file:
                 self.fn_logger.debug(f"Move: {path_media_src} -> {path_media_dst}")
-                shutil.move(path_media_src, win_long_path(path_media_dst))
+                safe_move_file(path_media_src, win_long_path(path_media_dst), verify=True)
 
             if not skip_symlink:
                 self.fn_logger.debug(f"Symlink: {path_media_src} -> {path_media_dst}")
@@ -71,7 +154,7 @@ class FileMixin:
         # Check if the file was downloaded
         if path_file_source and path_file_source.is_file():
             # Move it.
-            shutil.move(path_file_source, win_long_path(pathlib.Path(path_file_destination)))
+            safe_move_file(path_file_source, win_long_path(pathlib.Path(path_file_destination)), verify=True)
 
             result = True
         else:
@@ -245,7 +328,7 @@ class FileMixin:
                         lyrics_synced = lyrics_obj.subtitles
                         lyrics = lyrics_synced
                     break
-                except Exception:
+                except Exception:  # noqa: BLE001
                     if attempt < 2:
                         time.sleep(2**attempt)
                     else:
