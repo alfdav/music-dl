@@ -20,7 +20,7 @@ uv tool install --from git+https://github.com/alfdav/music-dl.git#subdirectory=t
 
 ---
 
-## Unreleased
+## v1.8.1 (2026-12-14)
 - Verified cross-device file transfers (`safe_copy_file` / `safe_move_file` with `.part` staging, `fsync`, and full SHA-256 readback before `os.replace()`) plus `fsync` on merged segments so SMB/cross-mount copy corruptions fail closed instead of writing silent zero-filled audio files ([#239](https://github.com/alfdav/music-dl/issues/239)).
 - Tidal album pages now show catalog-vs-local `.upgrade-badge` hints, a **Check for Upgrades** workflow, and a session-quality cap warning when a Lossless session cannot upgrade past CD quality ([#240](https://github.com/alfdav/music-dl/issues/240)).
 - Hardened backend cancellation, media integrity, and process management: ticketed cancel ordering with cutoff timestamps and `superseded: true` reporting under enqueue races, stricter FLAC/container integrity checks, and Windows PID start-time verification when adopting or stopping managed child processes.
