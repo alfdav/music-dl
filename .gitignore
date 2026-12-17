@@ -88,6 +88,7 @@ output/
 !/scripts/check_tauri_cli_plugin_versions.py
 !/scripts/playlist_sync_share_recover.sh
 !/scripts/qa_performance.baseline.json
+!/scripts/ci_failures.py
 /tidaldl-py/scripts/
 
 # Local MCP config
