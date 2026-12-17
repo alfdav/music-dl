@@ -2484,7 +2484,18 @@ def test_duplicate_recording_pending_plex_replay_does_not_redownload(tmp_path: P
     assert len([item for item in report2.pending_plex if item["source_track"]["title"] == "Example Song"]) <= 1
 
 
-@pytest.mark.parametrize("status", ["pending_plex", "refused_smart", "unmapped_path", "failed", "dry_run"])
+@pytest.mark.parametrize(
+    "status",
+    [
+        "pending_plex",
+        "refused_smart",
+        "unmapped_path",
+        "failed",
+        "dry_run",
+        "removed_in_plex",
+        "plex_unavailable",
+    ],
+)
 @pytest.mark.parametrize("held", ["downloaded", "local_library", "plex_library"])
 def test_held_copy_stays_in_its_bucket_after_a_later_settle(tmp_path: Path, status: str, held: str):
     """A finished download or local match is still that copy when Plex settles later."""
@@ -2531,6 +2542,14 @@ def test_held_copy_stays_in_its_bucket_after_a_later_settle(tmp_path: Path, stat
         assert report.pending_plex == []
         assert report.plex_errors == []
         assert playlist.tracks[-1]["status"] == "dry_run"
+    elif status == "removed_in_plex":
+        assert _titles(report.removed_in_plex) == ["Example Song"]
+        assert report.plex_errors == []
+        assert playlist.removed_in_plex == 1
+    elif status == "plex_unavailable":
+        assert report.halted_reason == "plex_unavailable"
+        assert report.plex_errors == []
+        assert report.removed_in_plex == []
     else:
         assert _titles(report.plex_errors) == ["Example Song"]
         assert report.pending_plex == []

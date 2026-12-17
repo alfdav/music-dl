@@ -1397,6 +1397,8 @@ _HELD_COPY = {
     Outcome.FAILED,
     Outcome.REFUSED_SMART,
     Outcome.UNMAPPED_PATH,
+    Outcome.REMOVED_IN_PLEX,
+    Outcome.PLEX_UNAVAILABLE,
 }
 
 
