@@ -53,6 +53,12 @@ class TestHostValidation:
         resp = client.get("/api/test", headers={"Host": "attacker.localhost:8765", "X-CSRF-Token": token})
         assert resp.status_code == 403
 
+    def test_rejects_localhost_with_wrong_port(self):
+        app, token = _create_secured_app()
+        client = TestClient(app)
+        resp = client.get("/api/test", headers={"Host": "localhost:9", "X-CSRF-Token": token})
+        assert resp.status_code == 403
+
 
 class TestCSRF:
     def test_get_requests_pass_without_token(self):
@@ -186,6 +192,14 @@ class TestPathValidation:
         assert _lexically_under_roots(f"{root}/song.flac\x00.flac", [str(root)]) is None
         assert _lexically_under_roots("~/Music/song.flac", [str(root)]) is None
         assert _lexically_under_roots(f"{root}/notes.txt", [str(root)]) is None
+        assert _lexically_under_roots(
+            r"C:\Users\Demo\Music/Artist\Album/song.flac",
+            [r"C:\Users\Demo\Music"],
+        ) == r"C:\Users\Demo\Music/Artist\Album/song.flac"
+        assert _lexically_under_roots(
+            r"C:\Users\Demo\Music\..\escape.flac",
+            [r"C:\Users\Demo\Music"],
+        ) is None
 
     def test_trusted_library_path_uses_allowlisted_db_value(self, tmp_path, monkeypatch):
         from tidal_dl.gui.api import library as library_api

@@ -4,7 +4,6 @@ from __future__ import annotations
 import threading
 import time
 from pathlib import Path
-from typing import Optional
 
 from fastapi import APIRouter, Query
 from fastapi.responses import Response
@@ -48,52 +47,28 @@ _db_generation_lock = threading.Lock()
 
 
 def _close_thread_db() -> None:
-    db = getattr(_db_local, "db", None)
-    if db is not None:
-        try:
-            db.close()
-        except Exception:
-            pass
+    from tidal_dl.gui.services import db as shared_db
+
+    shared_db._close_thread_db()
     _db_local.db = None
     _db_local.generation = -1
 
 
 def _invalidate_db_cache() -> None:
-    global _db, _db_generation
-    _close_thread_db()
+    global _db
+    from tidal_dl.gui.services import db as shared_db
+
+    shared_db._invalidate_db_cache()
     _db = None
-    with _db_generation_lock:
-        _db_generation += 1
 
 
 def _get_db() -> LibraryDB:
     global _db
+    from tidal_dl.gui.services import db as shared_db
+
     db_path = Path(path_config_base()) / "library.db"
-    db = getattr(_db_local, "db", None)
-    generation = getattr(_db_local, "generation", -1)
-
-    if db is not None and (generation != _db_generation or db._path != db_path):
-        _close_thread_db()
-        db = None
-
-    if db is None:
-        db = LibraryDB(db_path)
-        db.open()
-        _db_local.db = db
-        _db_local.generation = _db_generation
-    else:
-        try:
-            db._conn.execute("SELECT 1")
-        except Exception:
-            _close_thread_db()
-            db = LibraryDB(db_path)
-            db.open()
-            _db_local.db = db
-            _db_local.generation = _db_generation
-
-    from tidal_dl.helper.library_scanner import purge_skipped_library_rows
-
-    purge_skipped_library_rows(db)
+    db = shared_db.get_library_db(db_path=db_path, check_alive=True)
+    _db_local.db = db
     _db = db
     return db
 
@@ -102,10 +77,10 @@ _real_get_db = _get_db
 
 
 class PlayEvent(BaseModel):
-    path: Optional[str] = None
-    artist: Optional[str] = None
-    genre: Optional[str] = None
-    duration: Optional[int] = None
+    path: str | None = None
+    artist: str | None = None
+    genre: str | None = None
+    duration: int | None = None
 
 
 @router.post("/home/play", status_code=204)
@@ -117,53 +92,52 @@ def record_play(event: PlayEvent):
     db = _get_db()
 
     # --- Dedup guard: same path within 60 seconds is rejected silently ---
+    stored_path = event.path
     if event.path:
-        last = db._conn.execute(
-            "SELECT MAX(played_at) FROM play_events WHERE path = ?",
-            (event.path,),
-        ).fetchone()
-        if last and last[0] and (time.time() - last[0]) < 60:
+        from tidal_dl.helper.library_db.utils import library_path_lookup_keys
+
+        row = db.get(event.path)
+        if row and row.get("path"):
+            stored_path = row["path"]
+        keys = library_path_lookup_keys(stored_path or event.path)
+        last_played = db.latest_played_at(keys)
+        if last_played is not None and (time.time() - last_played) < 60:
             return Response(status_code=204)
 
     genre = event.genre
     # If genre missing but we have a file path, read it from the file
     if not genre and event.path:
         row = db.get(event.path)
+        if row and row.get("path"):
+            stored_path = row["path"]
         if row and row.get("genre"):
             genre = row["genre"]
         else:
-            # Try reading genre from file tags directly
+            # Try reading genre from the stored on-disk path.
             try:
-                from tidal_dl.gui.api.library import _normalize_genre
                 from mutagen import File as MutagenFile
 
-                audio = MutagenFile(event.path, easy=True)
+                from tidal_dl.helper.library_scanner import normalize_genre
+
+                audio = MutagenFile(stored_path, easy=True)
                 if audio and audio.tags:
                     raw = audio.tags.get("genre")
                     if raw and isinstance(raw, list):
-                        genre = _normalize_genre(str(raw[0]))
+                        genre = normalize_genre(str(raw[0]))
                     elif raw:
-                        genre = _normalize_genre(str(raw))
+                        genre = normalize_genre(str(raw))
                     # Update the scanned table so future plays have it
-                    if genre:
-                        db._conn.execute(
-                            "UPDATE scanned SET genre = ? WHERE path = ? AND (genre IS NULL OR genre = '')",
-                            (genre, event.path),
-                        )
-            except Exception:
+                    if genre and stored_path:
+                        db.set_genre_if_missing(stored_path, genre)
+            except Exception:  # noqa: BLE001, S110 - best-effort, failure is non-fatal
                 pass
     # Fallback: infer genre from the artist's other tracks in the library
     if not genre and event.artist:
         try:
-            artist_genre = db._conn.execute(
-                """SELECT genre FROM scanned
-                   WHERE artist = ? AND genre IS NOT NULL AND genre != ''
-                   GROUP BY genre ORDER BY COUNT(*) DESC LIMIT 1""",
-                (event.artist,),
-            ).fetchone()
-            if artist_genre:
-                genre = artist_genre[0]
-        except Exception:
+            inferred_genre = db.artist_genre(event.artist)
+            if inferred_genre:
+                genre = inferred_genre
+        except Exception:  # noqa: BLE001, S110 - best-effort, failure is non-fatal
             pass
     if event.path:
         db.increment_play(event.path)
@@ -290,7 +264,7 @@ def artist_image(name: str = Query(..., description="Artist name")):
     """Return a Tidal artist photo URL, with DB cache."""
     try:
         db = _get_db()
-    except Exception:
+    except Exception:  # noqa: BLE001 - best-effort, failure is non-fatal
         return {"image_url": None}
 
     cached = db.get_artist_image(name)
@@ -317,7 +291,7 @@ def artist_image(name: str = Query(..., description="Artist name")):
                 db.set_artist_image(name, url)
                 db.commit()
                 return {"image_url": url}
-    except Exception:
+    except Exception:  # noqa: BLE001, S110 - best-effort, failure is non-fatal
         pass
 
     # Tidal fallback — only if session is already active (avoid cold-start)
@@ -335,13 +309,13 @@ def artist_image(name: str = Query(..., description="Artist name")):
                 db.set_artist_image(name, url)
                 db.commit()
                 return {"image_url": url}
-    except Exception:
+    except Exception:  # noqa: BLE001, S110 - best-effort, failure is non-fatal
         pass
 
     # No image found — cache the miss so we don't retry
     try:
         db.set_artist_image(name, "")
         db.commit()
-    except Exception:
+    except Exception:  # noqa: BLE001, S110 - best-effort, failure is non-fatal
         pass
     return {"image_url": None}

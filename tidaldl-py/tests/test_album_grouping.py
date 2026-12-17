@@ -301,3 +301,79 @@ def test_weak_evidence_sets_use_all_paths_and_are_order_independent():
     assert forward == reverse
     assert forward[1] == ("album",)
     assert len(forward[0]) == 2
+
+
+def test_find_candidates_matches_musicbrainz_release_across_artists():
+    rows = [
+        _row("/mb/left.flac", album="Left", artist="Alice", album_artist="Alice", musicbrainz_release_id="mb-1"),
+        _row("/mb/right.flac", album="Right", artist="Bob", album_artist="Bob", title="Other", musicbrainz_release_id="mb-1"),
+    ]
+    groups = build_local_album_groups(rows)
+
+    candidates = find_candidates(groups)
+
+    assert [(left.title, right.title) for left, right in candidates] == [("Left", "Right")]
+
+
+def test_find_candidates_matches_provider_identity_across_titles():
+    rows = [
+        _row("/prov/left.flac", album="Tidal A", artist="Alice", album_artist="Alice", provider_namespace="tidal", provider_album_id="555"),
+        _row("/prov/right.flac", album="Tidal B", artist="Bob", album_artist="Bob", title="Other", provider_namespace="Tidal", provider_album_id=555),
+    ]
+    groups = build_local_album_groups(rows)
+
+    candidates = find_candidates(groups)
+
+    assert [(left.title, right.title) for left, right in candidates] == [("Tidal A", "Tidal B")]
+
+
+def test_find_candidates_matches_same_artist_compatible_titles():
+    normalized = build_local_album_groups([
+        _row("/title/a.flac", album="Álbum"),
+        _row("/title/b.flac", album="Album"),
+    ])
+    base = build_local_album_groups([
+        _row("/title/c.flac", album="Album"),
+        _row("/title/d.flac", album="Album (En Vivo)"),
+    ])
+
+    assert len(find_candidates(normalized)) == 1
+    assert len(find_candidates(base)) == 1
+
+
+def test_find_candidates_matches_same_artist_isrc_overlap():
+    left_rows = [_row(f"/showA/{n}.flac", album="Show A", track=n, isrc=f"USAAA20{n:05d}") for n in range(1, 5)]
+    right_rows = [_row(f"/showB/{n}.flac", album="Show B", track=n, isrc=f"USAAA20{n:05d}") for n in range(1, 5)]
+    right_rows[2]["isrc"] = "USBBB2000003"
+    right_rows[3]["isrc"] = "USBBB2000004"
+
+    candidates = find_candidates(build_local_album_groups(left_rows + right_rows))
+
+    assert [(left.title, right.title) for left, right in candidates] == [("Show A", "Show B")]
+
+
+def test_find_candidates_rejects_same_artist_unrelated_albums():
+    groups = build_local_album_groups([
+        _row("/unrelated/a.flac", album="Alpha", title="One"),
+        _row("/unrelated/b.flac", album="Beta", title="Two"),
+    ])
+
+    assert find_candidates(groups) == []
+
+
+def test_find_candidates_preserves_input_pair_order():
+    ordered = build_local_album_groups([
+        _row("/order/a.flac", album="A1", musicbrainz_release_id="mb-x"),
+        _row("/order/b1.flac", album="B1", track=1, musicbrainz_release_id="mb-x"),
+        _row("/order/b2.flac", album="B1", track=2, musicbrainz_release_id="mb-y"),
+        _row("/order/c.flac", album="C1", musicbrainz_release_id="mb-y"),
+    ])
+
+    assert [group.title for group in ordered] == ["A1", "B1", "C1"]
+
+    candidates = find_candidates(list(reversed(ordered)))
+
+    assert candidates == [
+        (ordered[2], ordered[1]),
+        (ordered[1], ordered[0]),
+    ]

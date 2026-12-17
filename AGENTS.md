@@ -1,13 +1,23 @@
+# Agent instructions
+
+Repo-wide guidance for coding agents working in this repository. The configuration the engineering skills expect lives under `docs/agents/`.
+
+## Where things are
+
+- Python package `tidaldl-py/tidal_dl/`, tests `tidaldl-py/tests/`, desktop shell `tidaldl-py/src-tauri/`.
+- Verify from `tidaldl-py/` with `uv run --extra test pytest`. CI pins Python 3.12 (`qa.yml`) while `uv run` takes the newest interpreter the project allows, so reproduce a CI-only failure with `uv run --python 3.12 …`. Canonical commands and the fast smoke subset are in `CONTRIBUTING.md` → *Running Tests*.
+- Test failures that predate your change: `docs/agents/known-failures.md`.
+
 ## Agent skills
 
 ### Issue tracker
 
-Issues live in GitHub Issues for `alfdav/music-dl`, via the `gh` CLI. See `docs/agents/issue-tracker.md`.
+Issues live in GitHub Issues for `alfdav/music-dl`, driven with the `gh` CLI. See `docs/agents/issue-tracker.md`.
 
 ### Triage labels
 
-Default five-role vocabulary: `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`. See `docs/agents/triage-labels.md`.
+Five canonical triage roles, using the default label names (`needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`). See `docs/agents/triage-labels.md`.
 
 ### Domain docs
 
-Single-context: root `GLOSSARY.md` plus `docs/adr/`. See `docs/agents/domain.md`.
+Single-context: `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/agents/domain.md`.

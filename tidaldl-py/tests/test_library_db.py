@@ -761,7 +761,7 @@ class TestMigration:
         assert "release_id" in cols
         assert "file_size" in cols
         assert "missing_since" in cols
-        assert LibraryDB._SCHEMA_VERSION == 11
+        assert LibraryDB._SCHEMA_VERSION == 13
         assert (
             db._conn.execute("PRAGMA user_version").fetchone()[0]
             == LibraryDB._SCHEMA_VERSION
@@ -848,3 +848,123 @@ class TestAlbumGroupingAssessments:
         assert stored["score"] == 82
         assert stored["user_decision"] == "group_together"
         assert stored["canonical_title"] == "Album"
+
+
+class TestAtomicDownloadCompletion:
+    def test_complete_download_job_commits_job_and_history_atomically(self, db):
+        job_id = db.create_download_job_if_not_active(
+            kind="download", track_id=901, name="Atomic Track", artist="Artist", album="Album"
+        )
+        assert job_id is not None
+        claimed = db.claim_next_download_job()
+        assert claimed is not None
+
+        committed = db.complete_download_job(
+            job_id=job_id,
+            job_status="done",
+            history_status="done",
+            track_id=901,
+            name="Atomic Track",
+            artist="Artist",
+            album="Album",
+            progress=100.0,
+            quality="LOSSLESS",
+            new_path="/music/atomic.flac",
+            finished_at=1000.0,
+        )
+        assert committed is True
+
+        # Calling a second time must be a no-op with no duplicate history row.
+        second = db.complete_download_job(
+            job_id=job_id,
+            job_status="done",
+            history_status="done",
+            track_id=901,
+            name="Atomic Track",
+            artist="Artist",
+            album="Album",
+            progress=100.0,
+            quality="LOSSLESS",
+            new_path="/music/atomic.flac",
+            finished_at=1001.0,
+        )
+        assert second is False
+        assert db.get_download_job(job_id)["status"] == "done"
+        assert len(db.download_history(limit=10)) == 1
+
+    def test_complete_download_job_respects_committed_cancellation(self, tmp_path):
+        db_path = tmp_path / "cancel_atomic.db"
+        db = LibraryDB(db_path)
+        db.open()
+        ext = LibraryDB(db_path)
+        ext.open()
+        try:
+            job_id = db.create_download_job_if_not_active(
+                kind="download", track_id=902, name="Cancel Race Track"
+            )
+            assert db.claim_next_download_job() is not None
+            assert ext.cancel_all_queued_download_jobs() == 1
+
+            committed = db.complete_download_job(
+                job_id=job_id,
+                job_status="done",
+                history_status="done",
+                track_id=902,
+                name="Cancel Race Track",
+                progress=100.0,
+                finished_at=1000.0,
+            )
+            assert committed is False
+            assert db.get_download_job(job_id)["status"] == "cancelled"
+            assert db.download_history(limit=10) == []
+        finally:
+            ext.close()
+            db.close()
+
+    def test_complete_download_job_rolls_back_on_history_failure(self, db):
+        job_id = db.create_download_job_if_not_active(
+            kind="download", track_id=903, name="Trigger Fail Track"
+        )
+        assert db.claim_next_download_job() is not None
+        with db.write_transaction():
+            db._conn.execute(
+                """CREATE TRIGGER fail_history_insert
+                   BEFORE INSERT ON download_history
+                   BEGIN
+                       SELECT RAISE(ABORT, 'simulated history write failure');
+                   END"""
+            )
+
+        with pytest.raises(sqlite3.IntegrityError, match="simulated history write failure"):
+            db.complete_download_job(
+                job_id=job_id,
+                job_status="done",
+                history_status="done",
+                track_id=903,
+                name="Trigger Fail Track",
+                progress=100.0,
+                finished_at=1000.0,
+            )
+
+        # Job update rolled back together with failed history insert.
+        assert db.get_download_job(job_id)["status"] == "running"
+        assert db.download_history(limit=10) == []
+
+    def test_cancel_after_committed_done_leaves_done_intact(self, db):
+        job_id = db.create_download_job_if_not_active(
+            kind="download", track_id=904, name="Completed Track"
+        )
+        assert db.claim_next_download_job() is not None
+        assert db.complete_download_job(
+            job_id=job_id,
+            job_status="done",
+            history_status="done",
+            track_id=904,
+            name="Completed Track",
+            progress=100.0,
+            finished_at=1000.0,
+        )
+
+        assert db.cancel_queued_download_jobs([904]) == 0
+        assert db.cancel_all_queued_download_jobs() == 0
+        assert db.get_download_job(job_id)["status"] == "done"

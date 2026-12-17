@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from itertools import pairwise
 from pathlib import Path
 
-from tidal_dl.helper.library_db.utils import sqlite_int64
+from tidal_dl.helper.library_db.utils import prefer_listed_spelling, sqlite_int64
 from tidal_dl.helper.library_scanner import is_skipped_scan_dir, path_has_skipped_scan_dir
 
 AUDIO_EXTENSIONS = {".flac", ".mp3", ".m4a", ".ogg", ".wav", ".aac"}
@@ -689,21 +689,31 @@ class PathReconciler:
         unreadable: set[str] = set()
         for root in self.roots:
             stack = [os.path.normpath(os.fspath(root))]
-            seen: set[str] = set()
+            seen_actual: set[str] = set()
             while stack:
-                actual = stack.pop()
-                directory = canon_path(actual)
-                if directory in seen:
+                actual_dir = stack.pop()
+                if actual_dir in seen_actual:
                     continue
-                seen.add(directory)
+                seen_actual.add(actual_dir)
+                key = canon_path(actual_dir)
+                previous = current.get(key)
+                if previous is not None:
+                    kept = previous.actual or previous.path
+                    if prefer_listed_spelling(kept, actual_dir) == kept:
+                        continue
+                    try:
+                        self._stat(actual_dir)
+                    except OSError:
+                        continue
                 try:
-                    st = self._stat(actual)
+                    st = self._stat(actual_dir)
                 except OSError:
-                    unreadable.add(directory)
+                    if previous is None:
+                        unreadable.add(key)
                     continue
                 audio_names: list[str] = []
                 try:
-                    with self.scandir_fn(actual) as iterator:
+                    with self.scandir_fn(actual_dir) as iterator:
                         for entry in iterator:
                             if path_has_skipped_scan_dir(Path(entry.path) / "x"):
                                 continue
@@ -712,7 +722,7 @@ class PathReconciler:
                                     continue
                                 if entry.is_dir(follow_symlinks=False):
                                     if not is_skipped_scan_dir(entry.name):
-                                        stack.append(entry.path)
+                                        stack.append(os.path.normpath(entry.path))
                                 elif (
                                     entry.is_file(follow_symlinks=False)
                                     and Path(entry.name).suffix.lower() in AUDIO_EXTENSIONS
@@ -721,14 +731,16 @@ class PathReconciler:
                             except OSError:
                                 continue
                 except OSError:
-                    unreadable.add(directory)
+                    if previous is None:
+                        unreadable.add(key)
                     continue
-                current[directory] = _DirInfo(
-                    path=directory,
+                current[key] = _DirInfo(
+                    path=key,
                     signature=directory_signature(st.st_mtime_ns, len(audio_names)),
                     audio_names=tuple(sorted(audio_names)),
-                    actual=actual,
+                    actual=actual_dir,
                 )
+                unreadable.discard(key)
         return current, unreadable
 
     def _file_identity(self, path: Path, *, read_tags: bool) -> tuple[FileIdentity, dict | None] | None:
@@ -816,8 +828,45 @@ class PathReconciler:
             base = info.actual or directory
             for name in info.audio_names:
                 actual = str(Path(base) / name)
-                on_disk[canon_path(actual)] = actual
+                key = canon_path(actual)
+                on_disk[key] = prefer_listed_spelling(on_disk.get(key), actual)
         return on_disk
+
+    def _align_listed_files(self, current: dict[str, _DirInfo]) -> None:
+        """Heal stored spellings onto the walk path. Not recorded as a move."""
+        on_disk = self._on_disk_by_canon(current)
+        if not on_disk:
+            return
+        rows = list(self.db.identity_rows())
+        self.db.commit()
+        identities: dict[str, dict] = {}
+        for row in rows:
+            actual = on_disk.get(canon_path(row["path"]))
+            if actual is None:
+                continue
+            if (
+                row["path"] == actual
+                and row.get("file_size") is not None
+                and row.get("file_inode") is not None
+            ):
+                continue
+            packed = self._file_identity(Path(actual), read_tags=False)
+            if packed is None:
+                identities[actual] = {}
+                continue
+            identity = packed[0]
+            identities[actual] = {
+                "file_size": identity.size,
+                "file_mtime": identity.mtime,
+                "file_inode": identity.inode,
+                "file_device": identity.device,
+                "duration": identity.duration,
+                "codec": identity.codec,
+                "title": identity.title,
+                "artist": identity.artist,
+                "album": identity.album,
+            }
+        self.db.align_stored_paths(on_disk, identities, canon_path)
 
     def _heal_layout_paths(
         self,
@@ -938,19 +987,17 @@ class PathReconciler:
 
     def _backfill_null_identity(self, current: dict[str, _DirInfo]) -> int:
         """Stat live NULL-identity rows this walk can see. One pass per row."""
-        conn = getattr(self.db, "_conn", None)
         backfill = getattr(self.db, "backfill_file_identity", None)
-        if conn is None or backfill is None:
+        pending_paths = getattr(self.db, "paths_missing_file_size", None)
+        if backfill is None or pending_paths is None:
             return 0
-        rows = conn.execute(
-            "SELECT path FROM scanned WHERE file_size IS NULL AND missing_since IS NULL"
-        ).fetchall()
+        stored_paths = pending_paths()
         if hasattr(self.db, "commit"):
             self.db.commit()
         on_disk = self._on_disk_by_canon(current)
         updates: list[tuple] = []
-        for row in rows:
-            actual = on_disk.get(canon_path(row["path"]))
+        for stored_path in stored_paths:
+            actual = on_disk.get(canon_path(stored_path))
             if actual is None:
                 continue
             try:
@@ -966,7 +1013,7 @@ class PathReconciler:
                 identity.mtime,
                 identity.inode,
                 identity.device,
-                row["path"],
+                stored_path,
             ))
         if not updates:
             return 0
@@ -998,6 +1045,7 @@ class PathReconciler:
         # already has the live files, so fill NULL identity here too.
         self._backfill_null_identity(current)
 
+        self._align_listed_files(current)
         stored = self.db.dir_signatures()
         stored_keys = set(stored)
         current_keys = set(current)
@@ -1207,10 +1255,6 @@ def _release_db_transaction(db) -> None:
     release = getattr(db, "release_transaction", None)
     if release is not None:
         release()
-        return
-    conn = getattr(db, "_conn", None)
-    if conn is not None and getattr(conn, "in_transaction", False):
-        conn.rollback()
 
 
 def heal_artist_album_layout_path(db, old_path: str, *, exists=None) -> str | None:

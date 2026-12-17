@@ -8,7 +8,7 @@ import math
 import re
 import unicodedata
 from collections import Counter, defaultdict
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from itertools import combinations
 from pathlib import Path
@@ -268,21 +268,62 @@ def _provider_values(group: LocalAlbumGroup, *, confirmed: bool = False) -> set[
     }
 
 
+def _candidate_bucket_keys(group: LocalAlbumGroup) -> Iterator[tuple[object, ...]]:
+    """Yield the keys whose sharing is a necessary condition of a candidate pair."""
+    for value in group.values("musicbrainz_release_id"):
+        yield ("musicbrainz", value)
+    for namespace, album_id in _provider_values(group):
+        yield ("provider", namespace, album_id)
+    artist = group.album_artist
+    if not artist:
+        return
+    yield ("title", artist, normalize_text(group.title))
+    yield ("base_title", artist, base_title(group.title))
+    for slot in group.slots:
+        if slot.isrc:
+            yield ("isrc", artist, slot.isrc)
+
+
+def _is_candidate(left: LocalAlbumGroup, right: LocalAlbumGroup) -> bool:
+    """The grouping rules. Frozen: candidate semantics must not change here."""
+    same_mb = bool(left.values("musicbrainz_release_id") & right.values("musicbrainz_release_id"))
+    same_provider = bool(_provider_values(left) & _provider_values(right))
+    same_artist = bool(left.album_artist and left.album_artist == right.album_artist)
+    title_match = compatible_title(left.title, right.title)
+    left_isrcs = {slot.isrc for slot in left.slots if slot.isrc}
+    right_isrcs = {slot.isrc for slot in right.slots if slot.isrc}
+    overlap = len(left_isrcs & right_isrcs)
+    smaller = min(len(left.slots), len(right.slots))
+    isrc_candidate = smaller > 0 and overlap >= min(2, smaller) and overlap / smaller >= 0.5
+    return same_mb or same_provider or (same_artist and title_match) or (same_artist and isrc_candidate)
+
+
 def find_candidates(groups: Iterable[LocalAlbumGroup]) -> list[tuple[LocalAlbumGroup, LocalAlbumGroup]]:
-    candidates: list[tuple[LocalAlbumGroup, LocalAlbumGroup]] = []
-    for left, right in combinations(groups, 2):
-        same_mb = bool(left.values("musicbrainz_release_id") & right.values("musicbrainz_release_id"))
-        same_provider = bool(_provider_values(left) & _provider_values(right))
-        same_artist = bool(left.album_artist and left.album_artist == right.album_artist)
-        title_match = compatible_title(left.title, right.title)
-        left_isrcs = {slot.isrc for slot in left.slots if slot.isrc}
-        right_isrcs = {slot.isrc for slot in right.slots if slot.isrc}
-        overlap = len(left_isrcs & right_isrcs)
-        smaller = min(len(left.slots), len(right.slots))
-        isrc_candidate = smaller > 0 and overlap >= min(2, smaller) and overlap / smaller >= 0.5
-        if same_mb or same_provider or (same_artist and title_match) or (same_artist and isrc_candidate):
-            candidates.append((left, right))
-    return candidates
+    """Group pairs that might be one release.
+
+    Candidate rules are unchanged; only enumeration changed. Instead of scanning every
+    pair, each group is filed under the keys that a matching pair would have to share,
+    then only the pairs inside each bucket are verified. All-pairs cost was 21 s on a
+    1,549-group library; bucketing is effectively linear in library size.
+    """
+    materialized = list(groups)
+    buckets: dict[tuple[object, ...], list[int]] = defaultdict(list)
+    for index, group in enumerate(materialized):
+        for key in set(_candidate_bucket_keys(group)):
+            buckets[key].append(index)
+
+    pairs: set[tuple[int, int]] = set()
+    for indexes in buckets.values():
+        if len(indexes) < 2:
+            continue
+        for left_index, right_index in combinations(indexes, 2):
+            pairs.add((left_index, right_index))
+
+    return [
+        (materialized[left_index], materialized[right_index])
+        for left_index, right_index in sorted(pairs)
+        if _is_candidate(materialized[left_index], materialized[right_index])
+    ]
 
 
 def _match_recordings(left: LocalAlbumGroup, right: LocalAlbumGroup) -> tuple[int, int]:

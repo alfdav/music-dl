@@ -302,6 +302,31 @@ describe("DJAI controller panel", () => {
     expect(JSON.stringify(interaction._calls)).toContain("DJAI remote action failed");
   });
 
+  test("late ACK (10062) in the failure fallback reply does not throw", async () => {
+    const logged: unknown[][] = [];
+    const deps = makeDeps({
+      queue: {
+        contents: () => {
+          throw new Error("boom");
+        },
+      } as never,
+      logger: { error: (...args: unknown[]) => void logged.push(args) },
+    });
+    const interaction = makeButtonInteraction();
+    const unknownInteraction = Object.assign(new Error("Unknown interaction"), { code: 10062 });
+    (interaction as never as Record<string, unknown>).reply = async () => {
+      throw unknownInteraction;
+    };
+    (interaction as never as Record<string, unknown>).followUp = async () => {
+      throw unknownInteraction;
+    };
+
+    const handled = await handleControllerInteraction(interaction as never, deps);
+
+    expect(handled).toBe(true);
+    expect(JSON.stringify(logged.map((a) => String(a[0])))).toContain("fallback reply failed");
+  });
+
   test("forceNew posts a fresh panel instead of editing old saved state", async () => {
     const deps = makeDeps();
     const dir = await mkdtemp(join(tmpdir(), "djai-panel-"));

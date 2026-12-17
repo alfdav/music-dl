@@ -35,7 +35,7 @@ _STATUS_ALIASES = {
 }
 _CHECK_STATUSES = {"pass", "fail", "regression", "slow", "missing", "not_applicable"}
 _LIVE_STATUSES = {"pass", "fail", "missing", "not_requested", "not_applicable"}
-_METRIC_NAMES = {"pagination_p95_ms", "search_p95_ms", "artists_p95_ms"}
+_METRIC_NAMES = {"pagination_p95_ms", "search_p95_ms", "artists_p95_ms", "grouping_p95_ms"}
 _DURATION_NAMES = {
     "python",
     "bot",

@@ -85,6 +85,10 @@ async function main(): Promise<void> {
   await client.login(config.discordToken);
 }
 
+// Log instead of crashing on stray async failures (e.g. Discord 10062).
+process.on("unhandledRejection", (reason) => console.error("[bot] unhandledRejection:", reason));
+process.on("uncaughtException", (error) => console.error("[bot] uncaughtException:", error));
+
 main().catch((err) => {
   console.error("Fatal:", err);
   process.exit(1);

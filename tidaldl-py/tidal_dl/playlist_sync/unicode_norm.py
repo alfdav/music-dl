@@ -17,12 +17,6 @@ def nfc_path(path: str | os.PathLike[str] | None) -> str:
     return unicodedata.normalize("NFC", os.fspath(path))
 
 
-def nfd_path(path: str | os.PathLike[str] | None) -> str:
-    if path is None:
-        return ""
-    return unicodedata.normalize("NFD", os.fspath(path))
-
-
 def filesystem_spellings(path: str | os.PathLike[str] | None) -> tuple[str, ...]:
     """Stored spelling, then NFD, then NFC. Empty strings are dropped.
 
@@ -41,6 +35,12 @@ def filesystem_spellings(path: str | os.PathLike[str] | None) -> tuple[str, ...]
         if item not in found:
             found.append(item)
     return tuple(found)
+
+
+def nfd_path(path: str | os.PathLike[str] | None) -> str:
+    if path is None:
+        return ""
+    return unicodedata.normalize("NFD", os.fspath(path))
 
 
 def _prefix_rest(path: str, prefix: str) -> str | None:

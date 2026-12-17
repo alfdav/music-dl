@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import FileResponse, StreamingResponse
 
 from tidal_dl.config import Settings, Tidal
@@ -116,8 +117,45 @@ def serve_local_file(path: str = Query(..., description="Absolute path to audio 
     return FileResponse(validated_path, media_type=_local_media_type(validated_path))
 
 
+def _iter_stream_and_close(resp: Any, chunk_size: int = 65536):
+    try:
+        yield from resp.iter_content(chunk_size=chunk_size)
+    finally:
+        close = getattr(resp, "close", None)
+        if callable(close):
+            close()
+
+
+def _validated_stream_response(resp: Any, *, default_media_type: str):
+    from tidal_dl.gui.security import validate_stream_url
+
+    final_url = getattr(resp, "url", None)
+    if isinstance(final_url, str) and final_url and not validate_stream_url(final_url):
+        close = getattr(resp, "close", None)
+        if callable(close):
+            close()
+        raise HTTPException(status_code=502, detail="Untrusted stream source")
+
+    resp_headers = getattr(resp, "headers", None) or {}
+    content_type = resp_headers.get("Content-Type", default_media_type)
+    out_headers: dict[str, str] = {}
+    for key in ("Content-Length", "Content-Range", "Accept-Ranges"):
+        val = resp_headers.get(key)
+        if val:
+            out_headers[key] = str(val)
+    status_code = getattr(resp, "status_code", 200)
+    if not isinstance(status_code, int) or status_code < 200 or status_code >= 400:
+        status_code = 200
+    return StreamingResponse(
+        _iter_stream_and_close(resp),
+        status_code=status_code,
+        media_type=content_type,
+        headers=out_headers,
+    )
+
+
 @router.get("/stream/{track_id}")
-def stream_tidal_track(track_id: int):
+def stream_tidal_track(track_id: int, request: Request):
     """Proxy a Tidal stream to the browser. Full if OAuth, preview fallback."""
     import requests as http_requests
 
@@ -125,6 +163,10 @@ def stream_tidal_track(track_id: int):
     from tidal_dl.gui.security import validate_stream_url
 
     tidal = Tidal()
+    range_header = request.headers.get("range") if request is not None else None
+    req_kwargs: dict[str, Any] = {"stream": True, "timeout": 30, "allow_redirects": True}
+    if range_header:
+        req_kwargs["headers"] = {"Range": range_header}
 
     def _full_stream():
         track = tidal.session.track(track_id)
@@ -137,37 +179,30 @@ def stream_tidal_track(track_id: int):
             stream_url = urls[0]
             if not validate_stream_url(stream_url):
                 raise HTTPException(status_code=502, detail="Untrusted stream source")
-            resp = http_requests.get(
-                stream_url, stream=True, timeout=30, allow_redirects=True
-            )
-            content_type = resp.headers.get("Content-Type", "audio/flac")
-            headers = {}
-            if resp.headers.get("Content-Length"):
-                headers["Content-Length"] = resp.headers["Content-Length"]
-            return StreamingResponse(
-                resp.iter_content(chunk_size=8192),
-                media_type=content_type,
-                headers=headers,
-            )
+            resp = http_requests.get(stream_url, **req_kwargs)
+            return _validated_stream_response(resp, default_media_type="audio/flac")
     except HTTPException as exc:
         if exc.status_code != 401 or _persisted_refresh_token(tidal):
             raise
-    except Exception:  # noqa: BLE001
-        pass  # noqa: S110
+    except Exception:  # noqa: BLE001, S110
+        pass
 
     # Fallback: 30-second preview (host is hardcoded + track_id is int, but validate anyway)
     try:
         preview_url = f"https://listening-test.tidal.com/v1/tracks/{track_id}/preview"
         if not validate_stream_url(preview_url):
             raise HTTPException(status_code=502, detail="Untrusted preview source")
-        resp = http_requests.get(preview_url, stream=True, timeout=15)
-        if resp.status_code == 200:
-            return StreamingResponse(
-                resp.iter_content(chunk_size=8192),
-                media_type=resp.headers.get("Content-Type", "audio/mp4"),
-            )
-    except Exception:  # noqa: BLE001
-        pass  # noqa: S110
+        preview_kwargs: dict[str, Any] = {"stream": True, "timeout": 15}
+        if range_header:
+            preview_kwargs["headers"] = {"Range": range_header}
+        resp = http_requests.get(preview_url, **preview_kwargs)
+        if resp.status_code in (200, 206):
+            return _validated_stream_response(resp, default_media_type="audio/mp4")
+        close = getattr(resp, "close", None)
+        if callable(close):
+            close()
+    except Exception:  # noqa: BLE001, S110
+        pass
 
     raise HTTPException(status_code=503, detail="Unable to stream track")
 
@@ -289,11 +324,10 @@ def get_waveform(path: str = Query(..., description="Absolute path to audio file
     db = LibraryDB(Path(path_config_base()) / "library.db")
     db.open()
     try:
-        row = db._conn.execute(
-            "SELECT waveform, waveform_hires FROM scanned WHERE path = ?", (str(validated_path),)
-        ).fetchone()
+        row = db.get(path) or db.get(str(validated_path))
+        stored_path = row["path"] if row and row.get("path") else str(validated_path)
 
-        if row and row["waveform"] and row["waveform_hires"]:
+        if row and row.get("waveform") and row.get("waveform_hires"):
             display = peaks_from_json(row["waveform"])
             hires = peaks_from_json(row["waveform_hires"])
             if display and hires:
@@ -302,11 +336,7 @@ def get_waveform(path: str = Query(..., description="Absolute path to audio file
         # Not cached — extract on demand (single ffmpeg decode) and store
         both = extract_both(validated_path)
         if both:
-            db._conn.execute(
-                "UPDATE scanned SET waveform = ?, waveform_hires = ? WHERE path = ?",
-                (peaks_to_json(both[0]), peaks_to_json(both[1]), str(validated_path)),
-            )
-            db.commit()
+            db.set_waveform(stored_path, peaks_to_json(both[0]), peaks_to_json(both[1]))
     finally:
         db.close()
 

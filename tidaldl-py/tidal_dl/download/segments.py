@@ -1,6 +1,7 @@
 """Download segments helpers."""
 
-from tidal_dl.download._common import *  # noqa: F403
+from tidal_dl.download._common import *
+
 
 class SegmentMixin:
     def _get_media_urls(
@@ -209,15 +210,15 @@ class SegmentMixin:
 
         try:
             urls: list[str] = self._get_media_urls(media, stream_manifest)
-        except Exception:
+        except Exception:  # noqa: BLE001
             return False, path_file
 
         # Always output progress to stdout (no GUI)
         progress_to_stdout: bool = True
 
         try:
-            p_task, progress_total, block_size = self._setup_progress(media_name, urls, progress_to_stdout)
-        except Exception:
+            p_task, _progress_total, block_size = self._setup_progress(media_name, urls, progress_to_stdout)
+        except Exception:  # noqa: BLE001
             return False, path_file
 
         result_segments, dl_segment_results = self._download_segments(
@@ -230,7 +231,13 @@ class SegmentMixin:
 
         return result_merge, tmp_path_file_decrypted
 
-    def _segments_merge(self, path_file: pathlib.Path, dl_segment_results: list[DownloadSegmentResult]) -> bool:
+    def _segments_merge(
+        self,
+        path_file: pathlib.Path,
+        dl_segment_results: list[DownloadSegmentResult],
+        *,
+        fsync_fn=os.fsync,
+    ) -> bool:
         """Merge downloaded segments into a single file and clean up segment files.
 
         Args:
@@ -241,9 +248,9 @@ class SegmentMixin:
             bool: True if merge succeeded, False otherwise.
         """
         result: bool = True
-        dl_segment_result: DownloadSegmentResult | None = None
+        merged_and_synced: bool = False
 
-        # Copy the content of all segments into one file.
+        # Copy the content of all segments into one file and sync before unlinking.
         try:
             with path_file.open("wb") as f_target:
                 for dl_segment_result in dl_segment_results:
@@ -252,12 +259,20 @@ class SegmentMixin:
                         while segment := f_segment.read(CHUNK_SIZE):
                             f_target.write(segment)
 
-                    # Delete segment from HDD
-                    dl_segment_result.path_segment.unlink()
+                f_target.flush()
+                fsync_fn(f_target.fileno())
+            merged_and_synced = True
+        except Exception:  # noqa: BLE001
+            result = False
 
-        except Exception:
-            if dl_segment_result is None or dl_segment_result is not dl_segment_results[-1]:
-                result = False
+        if merged_and_synced:
+            for dl_segment_result in dl_segment_results:
+                try:
+                    dl_segment_result.path_segment.unlink(missing_ok=True)
+                except OSError as exc:
+                    self.fn_logger.debug(
+                        f"Could not delete segment `{dl_segment_result.path_segment}`: {exc}"
+                    )
 
         return result
 
@@ -327,7 +342,7 @@ class SegmentMixin:
                         result = True
                 else:
                     result = True
-            except Exception:
+            except Exception:  # noqa: BLE001
                 self.progress.advance(p_task)
 
         return DownloadSegmentResult(

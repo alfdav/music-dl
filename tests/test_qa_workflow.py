@@ -25,7 +25,7 @@ CHECK_STEPS = {
     "python": (
         "Run GUI and API smoke tests",
         "Run Ruff checks",
-        "Run security tests",
+        "Run Python test suite",
         "Build Python package",
     ),
     "bot": ("Run bot tests", "Run GUI frontend tests", "Type-check bot"),
@@ -68,13 +68,14 @@ JOB_OUTPUTS = {
         "pagination_p95_ms",
         "search_p95_ms",
         "artists_p95_ms",
+        "grouping_p95_ms",
         "duration",
     ),
     "supply_chain": ("gitleaks", "dependency_review", "duration"),
     "affected_build": ("affected_build", "duration"),
 }
 SETUP_STEPS = {
-    "python": ("Start timer", "Checkout", "Set up uv"),
+    "python": ("Start timer", "Checkout", "Set up uv", "Install ffmpeg"),
     "bot": ("Start timer", "Checkout", "Set up Bun", "Install bot dependencies"),
     "contracts": ("Start timer", "Checkout", "Set up uv"),
     "performance": ("Start timer", "Checkout", "Set up uv"),
@@ -282,6 +283,9 @@ def test_python_smoke_preserves_original_gui_and_api_selection():
 def test_deterministic_checks_continue_but_setup_stays_fail_closed():
     text = workflow_text()
     auxiliary_steps = {"performance": ("Parse performance result",)}
+    # The performance probe is the one deterministic check that blocks: it is the
+    # only guard against the gallery regroup regressing to an all-pairs scan.
+    blocking_steps = {"performance": ("Run LibraryDB performance probe",)}
     for name in DETERMINISTIC_JOBS:
         block = job_block(text, name)
         actual_steps = set(re.findall(r"^      - name: (.+)$", block, re.MULTILINE))
@@ -293,7 +297,10 @@ def test_deterministic_checks_continue_but_setup_stays_fail_closed():
         }
         assert actual_steps == expected_steps
         for step in CHECK_STEPS[name]:
-            assert "continue-on-error: true" in step_block(block, step)
+            if step in blocking_steps.get(name, ()):
+                assert "continue-on-error" not in step_block(block, step)
+            else:
+                assert "continue-on-error: true" in step_block(block, step)
         for step in SETUP_STEPS[name]:
             assert "continue-on-error" not in step_block(block, step)
 
@@ -317,13 +324,10 @@ def test_deterministic_job_outputs_only_come_from_final_collectors():
 
 def test_python_job_uses_uv_and_keeps_security_contract_hard():
     block = job_block(workflow_text(), "python")
-    for path in (
-        "tests/test_gui_security.py",
-        "tests/test_bot_api.py",
-        "tests/test_bot_control_api.py",
-        "tests/test_qa_workflow.py",
-    ):
-        assert path in block
+    # The whole package suite, not a hand-picked subset: a guardrail test that no
+    # step runs is a guardrail that never fires.
+    assert "          tidaldl-py/tests\n" in block
+    assert "          tests/test_qa_workflow.py\n" in block
     assert "uv run --extra test python -m pytest" in block
     assert "ruff check --no-fix --select E9,F63,F7,F82" in block
     assert "origin/${{ github.base_ref }}...HEAD" in block
@@ -339,12 +343,14 @@ def test_bot_contract_and_performance_jobs_run_required_checks():
     assert "bun install --frozen-lockfile" in bot
     assert "bun test" in bot
     assert "bun run typecheck" in bot
+    assert "--baseline scripts/qa_performance.baseline.json" in performance
     for path in (
         "tests/test_release_version.py",
         "tests/test_edge_channel.py",
         "tests/test_macos_local_installer.sh",
         "tests/test_macos_release_installer.sh",
         "tests/test_windows_local_installer.sh",
+        "tests/test_playlist_sync_share_recover.sh",
         "tests/test_edge_installers.sh",
         "tests/test_edge_workflow.sh",
         "tests/test_one_line_install_docs.sh",
@@ -355,10 +361,8 @@ def test_bot_contract_and_performance_jobs_run_required_checks():
     assert "git diff --check" in contracts
     for junk in ("__pycache__", ".pytest_cache", "dist", "target", "output"):
         assert junk in contracts
-    assert (
-        'scripts/qa_performance.py --output "$RUNNER_TEMP/performance.json"'
-        in performance
-    )
+    assert "scripts/qa_performance.py" in performance
+    assert '--output "$RUNNER_TEMP/performance.json"' in performance
     assert "json.load" in performance
     for output in (
         "library_performance",
@@ -376,7 +380,7 @@ def test_performance_result_is_validated_without_artifact_upload():
     assert "data = json.load(handle)" in parsed
     assert 'data["status"]' in parsed
     assert 'data["p95_ms"]' in parsed
-    assert '("pagination", "search", "artists")' in parsed
+    assert '("pagination", "search", "artists", "grouping")' in parsed
     assert 'status not in {"pass", "regression", "fail"}' in parsed
     assert "math.isfinite" in parsed
     assert "except (OSError" in parsed
@@ -384,7 +388,8 @@ def test_performance_result_is_validated_without_artifact_upload():
     assert parsed.index("raise SystemExit(0)") < parsed.index(
         'os.environ["GITHUB_OUTPUT"]'
     )
-    assert parsed.count("_p95_ms={value}") == 1
+    assert parsed.count("_p95_ms={value}") == 2
+    assert 'print(f"{name}_p95_ms={value}")' in parsed
     assert "actions/upload-artifact" not in text
     assert "artifact upload" not in text.lower()
 
@@ -455,7 +460,7 @@ def test_final_qa_always_aggregates_all_evidence_in_enforcing_mode():
     ):
         assert f'"{name}:' in block
     assert "--duration live=" not in block
-    for name in ("pagination_p95_ms", "search_p95_ms", "artists_p95_ms"):
+    for name in ("pagination_p95_ms", "search_p95_ms", "artists_p95_ms", "grouping_p95_ms"):
         assert f'"{name}:' in block
     assert "--live-requested" in block
     assert "--live-trusted" in block

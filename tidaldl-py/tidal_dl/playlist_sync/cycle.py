@@ -662,9 +662,16 @@ def _stage_duplicate_in_source(ctx: _TrackContext) -> bool:
     prior = ctx.progress.prior(ctx.track)
     if prior is None:
         return False
+    # A review match already copies "review". An ISRC confirm copied "append",
+    # and the dry-run then planned a second Plex add for the same recording.
+    action = prior.action
+    confidence = prior.entry["confidence"]
+    if action in (Action.APPEND, Action.DOWNLOAD):
+        action = Action.REVIEW
+        confidence = "review"
     ctx.record(Verdict(
-        track=ctx.track, action=prior.action, outcome=Outcome.DUPLICATE_IN_SOURCE,
-        confidence=prior.entry["confidence"], notes=("duplicate_in_source",),
+        track=ctx.track, action=action, outcome=Outcome.DUPLICATE_IN_SOURCE,
+        confidence=confidence, notes=("duplicate_in_source",),
     ))
     return True
 
@@ -704,6 +711,8 @@ def _stage_review_local(ctx: _TrackContext) -> bool:
     local_state, candidate, result, _stale = ctx.local_match
     if local_state != "review":
         return False
+    if _saved_file_retry(ctx):
+        return True
     ctx.union.append(ctx.track)
     ctx.record(Verdict(
         track=ctx.track, action=Action.REVIEW, outcome=Outcome.NEEDS_REVIEW, confidence="review",
@@ -734,6 +743,8 @@ def _stage_plex_library(ctx: _TrackContext) -> bool:
         ctx.record(ctx.append(verdict, [plex_track], [None]))
         return True
     if state == "review":
+        if _saved_file_retry(ctx):
+            return True
         ctx.union.append(ctx.track)
         ctx.record(Verdict(
             track=ctx.track, action=Action.REVIEW, outcome=Outcome.NEEDS_REVIEW,
@@ -944,7 +955,6 @@ def _run_download(
         work, report, progress, track, candidate, result, notes, candidate_source=candidate_source
     ):
         return
-    work.recording_downloads.add(_recording_key(track))
     work.deps.ledger.set_status(track, normalize_playlist_name(report.name), "queued", seen_at=work.deps.seen_at)
 
     def once() -> DownloadResult:
@@ -974,6 +984,9 @@ def _run_download(
         ))
         return
 
+    # Claim the recording only once a download actually completed, so a cap
+    # deferral or failure leaves sibling playlists free to try it.
+    work.recording_downloads.add(_recording_key(track))
     checked, file_path = _post_download(work, track, outcome)
     if checked is None:
         path = file_path or None
@@ -1511,6 +1524,14 @@ def _note_file_missing(
         track=track, action=Action.REVIEW, outcome=Outcome.NEEDS_REVIEW, confidence="review",
         notes=("file_missing",),
     ))
+
+
+def _saved_file_retry(ctx: _TrackContext) -> bool:
+    """Append a downloaded file even when a later lookup only rates as review."""
+    row = ctx.ledger_row
+    if not row:
+        return False
+    return _retry_saved_file(ctx.work, ctx.group, ctx.report, ctx.union, ctx.progress, ctx.track, row)
 
 
 def _retry_saved_file(

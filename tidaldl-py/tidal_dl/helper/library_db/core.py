@@ -10,6 +10,7 @@ from tidal_dl.helper.library_db._common import *
 
 _WRITE_LOCKS: dict[str, threading.Lock] = {}
 _WRITE_LOCKS_GUARD = threading.Lock()
+_COLLAPSED_DB_KEYS: dict[tuple[str, int], tuple[int, int]] = {}
 _SQLITE_LOCK_MARKERS = (
     "database is locked",
     "database is busy",
@@ -37,14 +38,76 @@ def write_lock_for(db_path: pathlib.Path | str) -> threading.Lock:
         return _WRITE_LOCKS.setdefault(key, threading.Lock())
 
 
+def _db_identity_key(db_path: pathlib.Path) -> tuple[str, int]:
+    """Return a stable `(resolved_path, inode)` key for one library DB file."""
+    resolved = db_path.resolve()
+    try:
+        return (str(resolved), int(resolved.stat().st_ino))
+    except OSError:
+        return (str(resolved), 0)
+
+
+def _scanned_fingerprint(conn: sqlite3.Connection) -> tuple[int, int]:
+    """Cheap C-level `(row_count, max_rowid)` fingerprint of `scanned`."""
+    row = conn.execute("SELECT COUNT(*), COALESCE(MAX(rowid), 0) FROM scanned").fetchone()
+    return (int(row[0]), int(row[1]))
+
+
+def reset_collapsed_db_cache() -> None:
+    """Reset the per-process twin-collapse gate (tests only)."""
+    with _WRITE_LOCKS_GUARD:
+        _COLLAPSED_DB_KEYS.clear()
+
+_LOCK_STATS_TEMPLATE: dict[str, float] = {
+    "waiting": 0.0,
+    "retries": 0.0,
+    "exhausted": 0.0,
+    "last_wait_ms": 0.0,
+    "wait_ms_total": 0.0,
+    "last_exhausted_at": 0.0,
+    "writer_lock_blocks": 0.0,
+    "writer_lock_wait_ms_total": 0.0,
+}
+_LOCK_STATS: dict[str, float] = dict(_LOCK_STATS_TEMPLATE)
+_LOCK_STATS_GUARD = threading.Lock()
+
+
+def read_lock_stats() -> dict[str, float]:
+    """Return write-lock counters for this process, safe to read from any thread.
+
+    Scope: bounded ``BEGIN IMMEDIATE`` acquisition and the process writer lock
+    inside :meth:`LibraryDBCore.write_transaction`. Lock errors raised while a
+    connection initializes, and any SQLite wait outside that context manager,
+    are not counted.
+    """
+    with _LOCK_STATS_GUARD:
+        return dict(_LOCK_STATS)
+
+
+def reset_lock_stats_for_tests() -> None:
+    """Clear the write-lock counters (tests only)."""
+    with _LOCK_STATS_GUARD:
+        _LOCK_STATS.clear()
+        _LOCK_STATS.update(_LOCK_STATS_TEMPLATE)
+
+
+def _path_key_or_none(path: object) -> str | None:
+    return None if path is None else canonical_library_path(str(path))
+
+
 class LibraryDBCore:
     """Thin wrapper around a SQLite scan ledger."""
 
-    _SCHEMA_VERSION = 11
+    _SCHEMA_VERSION = 13
 
     def __init__(self, db_path: pathlib.Path) -> None:
         self._path = db_path
         self._conn: sqlite3.Connection | None = None
+
+    @property
+    def path(self) -> pathlib.Path:
+        """File this connection belongs to; used to identify a cached db."""
+        return self._path
 
     def open(self) -> None:
         try:
@@ -59,31 +122,49 @@ class LibraryDBCore:
     def _open_existing_or_new(self) -> None:
         self._path.parent.mkdir(parents=True, exist_ok=True)
         self._conn = sqlite3.connect(str(self._path))
-        self._conn.row_factory = sqlite3.Row
-        from tidal_dl.helper.local_identity import credits_include
+        try:
+            self._conn.row_factory = sqlite3.Row
+            from tidal_dl.helper.local_identity import credits_include
 
-        self._conn.create_function("fold_search", 1, fold_search_text, deterministic=True)
-        self._conn.create_function(
-            "credit_includes",
-            2,
-            lambda haystack, needle: credits_include(haystack, needle, fold=fold_search_text),
-            deterministic=True,
-        )
-        self._conn.execute("PRAGMA journal_mode=WAL")
-        self._conn.execute("PRAGMA busy_timeout=5000")
-        version = self._conn.execute("PRAGMA user_version").fetchone()[0]
-        if version < self._SCHEMA_VERSION:
-            lock = write_lock_for(self._path)
-            with lock:
-                version = self._conn.execute("PRAGMA user_version").fetchone()[0]
-                if version < self._SCHEMA_VERSION:
-                    self._migrate()
-                    self._conn.execute(f"PRAGMA user_version = {self._SCHEMA_VERSION}")
-                    self._conn.commit()
-        collapse = getattr(self, "collapse_unicode_path_twins", None)
-        if collapse is not None:
-            collapse()
-            self._conn.commit()
+            self._conn.create_function("fold_search", 1, fold_search_text, deterministic=True)
+            # Used by the path_key triggers; must be registered before any write.
+            self._conn.create_function("library_path_key", 1, _path_key_or_none, deterministic=True)
+            self._conn.create_function(
+                "credit_includes",
+                2,
+                lambda haystack, needle: credits_include(haystack, needle, fold=fold_search_text),
+                deterministic=True,
+            )
+            self._conn.execute(f"PRAGMA busy_timeout={_DEFAULT_BUSY_MS}")
+            self._conn.execute("PRAGMA journal_mode=WAL")
+            self._conn.execute("PRAGMA synchronous=NORMAL")
+            version = self._conn.execute("PRAGMA user_version").fetchone()[0]
+            migrated = False
+            if version < self._SCHEMA_VERSION:
+                lock = write_lock_for(self._path)
+                with lock:
+                    version = self._conn.execute("PRAGMA user_version").fetchone()[0]
+                    if version < self._SCHEMA_VERSION:
+                        self._migrate()
+                        self._conn.execute(f"PRAGMA user_version = {self._SCHEMA_VERSION}")
+                        self._conn.commit()
+                        migrated = True
+            collapse = getattr(self, "collapse_unicode_path_twins", None)
+            if collapse is not None:
+                db_key = _db_identity_key(self._path)
+                fp = _scanned_fingerprint(self._conn)
+                with _WRITE_LOCKS_GUARD:
+                    needs_collapse = migrated or (_COLLAPSED_DB_KEYS.get(db_key) != fp)
+                if needs_collapse:
+                    collapse()
+                    if self._conn.in_transaction:
+                        self._conn.commit()
+                    post_fp = _scanned_fingerprint(self._conn)
+                    with _WRITE_LOCKS_GUARD:
+                        _COLLAPSED_DB_KEYS[db_key] = post_fp
+        except Exception:
+            self.close()
+            raise
 
     def _migrate(self) -> None:
         assert self._conn
@@ -445,10 +526,108 @@ class LibraryDBCore:
             "CREATE INDEX IF NOT EXISTS idx_edition_advice_group ON edition_advice(group_id)"
         )
 
+        # v11 → v12: indexed NFC key so any stored spelling (NFC, NFD or mixed
+        # per segment) is found with one indexed lookup. Triggers keep it in
+        # sync with every path write.
+        for table in ("scanned", "favorites"):
+            cols = {r["name"] for r in self._conn.execute(f"PRAGMA table_info({table})")}
+            if "path_key" not in cols:
+                self._conn.execute(f"ALTER TABLE {table} ADD COLUMN path_key TEXT")
+            self._conn.execute(f"UPDATE {table} SET path_key = library_path_key(path)")
+            self._conn.execute(
+                f"CREATE INDEX IF NOT EXISTS idx_{table}_path_key ON {table}(path_key)"
+            )
+            self._conn.execute(
+                f"""CREATE TRIGGER IF NOT EXISTS trg_{table}_path_key_ins
+                    AFTER INSERT ON {table} BEGIN
+                        UPDATE {table} SET path_key = library_path_key(NEW.path)
+                        WHERE rowid = NEW.rowid;
+                    END"""
+            )
+            self._conn.execute(
+                f"""CREATE TRIGGER IF NOT EXISTS trg_{table}_path_key_upd
+                    AFTER UPDATE OF path ON {table} BEGIN
+                        UPDATE {table} SET path_key = library_path_key(NEW.path)
+                        WHERE rowid = NEW.rowid;
+                    END"""
+            )
+
+        # v12 → v13: warm reads must reproduce the cold regroup exactly, so
+        # stamp the canonical release title (and every member title) beside the
+        # release id, and keep each assessment's measured track coverage.
+        cols = {r["name"] for r in self._conn.execute(
+            "PRAGMA table_info(album_grouping_assessments)"
+        )}
+        if "coverage" not in cols:
+            self._conn.execute(
+                "ALTER TABLE album_grouping_assessments ADD COLUMN coverage REAL"
+            )
+        self._conn.execute(
+            """CREATE TABLE IF NOT EXISTS release_stamps (
+                release_id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                member_titles_json TEXT NOT NULL DEFAULT '{}'
+            )"""
+        )
+
+    def check_alive(self) -> bool:
+        """Probe the connection without raising; False means reopen."""
+        if self._conn is None:
+            return False
+        try:
+            self._conn.execute("SELECT 1")
+        except Exception:  # noqa: BLE001
+            return False
+        return True
+
+    def wal_checkpoint(self) -> None:
+        """Fold WAL pages back into the database file at shutdown."""
+        assert self._conn
+        self._conn.execute("PRAGMA wal_checkpoint(PASSIVE)")
+
+    def count_paths_under_prefix(self, prefix: str) -> int:
+        """Stored scanned rows whose path sits under a directory prefix."""
+        assert self._conn
+        row = self._conn.execute(
+            "SELECT COUNT(*) FROM scanned WHERE path LIKE ? || '/%'",
+            (prefix,),
+        ).fetchone()
+        return int(row[0]) if row else 0
+
+    def rewrite_volume_prefix(self, old_prefix: str, new_prefix: str) -> None:
+        """Rewrite a remounted volume's stored prefix across every path column."""
+        assert self._conn
+        for statement in (
+            "UPDATE scanned SET path = replace(path, ?, ?) WHERE path LIKE ? || '/%'",
+            "UPDATE play_events SET path = replace(path, ?, ?) WHERE path LIKE ? || '/%'",
+            "UPDATE favorites SET path = replace(path, ?, ?) WHERE path IS NOT NULL AND path LIKE ? || '/%'",
+        ):
+            self._conn.execute(statement, (old_prefix, new_prefix, old_prefix))
+        self.commit()
+
     def release_transaction(self) -> None:
         """End a leftover read or implicit transaction before slow work."""
         if self._conn is not None and self._conn.in_transaction:
             self._conn.rollback()
+
+    @contextmanager
+    def read_transaction(self) -> Iterator[None]:
+        """Hold one SQLite read snapshot across several statements.
+
+        WAL readers never block writers, and nothing written after ``BEGIN`` is
+        visible to the statements inside, so a multi-stage read cannot mix two
+        library states. Rolled back (never committed) because no write occurs.
+        """
+        assert self._conn
+        if self._conn.in_transaction:
+            yield
+            return
+        self._conn.execute("BEGIN")
+        try:
+            yield
+        finally:
+            if self._conn.in_transaction:
+                self._conn.rollback()
 
     def begin_immediate(self) -> None:
         """Take a reserved lock with a short acquire wait; caller retries."""
@@ -471,8 +650,16 @@ class LibraryDBCore:
         delay = _IMMEDIATE_RETRY_BASE_SEC
         last_error: sqlite3.OperationalError | None = None
         started = False
+        acquire_started = time.monotonic()
+        deferred = False
         for attempt in range(_IMMEDIATE_ATTEMPTS):
+            lock_started = time.monotonic()
             lock.acquire()
+            waited_ms = (time.monotonic() - lock_started) * 1000
+            if waited_ms >= 1.0:
+                with _LOCK_STATS_GUARD:
+                    _LOCK_STATS["writer_lock_blocks"] += 1
+                    _LOCK_STATS["writer_lock_wait_ms_total"] += waited_ms
             try:
                 if self._conn.in_transaction:
                     self._conn.rollback()
@@ -483,10 +670,28 @@ class LibraryDBCore:
             except sqlite3.OperationalError as exc:
                 lock.release()
                 last_error = exc
-                if not is_sqlite_lock_error(exc) or attempt == _IMMEDIATE_ATTEMPTS - 1:
-                    raise
+                lock_lost = is_sqlite_lock_error(exc)
+                if lock_lost and attempt == _IMMEDIATE_ATTEMPTS - 1:
+                    with _LOCK_STATS_GUARD:
+                        _LOCK_STATS["exhausted"] += 1
+                        _LOCK_STATS["last_exhausted_at"] = time.time()
+                if not lock_lost or attempt == _IMMEDIATE_ATTEMPTS - 1:
+                    break
+                with _LOCK_STATS_GUARD:
+                    _LOCK_STATS["retries"] += 1
+                    if not deferred:
+                        deferred = True
+                        _LOCK_STATS["waiting"] += 1
                 time.sleep(delay)
                 delay = min(delay * 2, _IMMEDIATE_RETRY_CAP_SEC)
+        if deferred:
+            # One measurement for the whole deferred acquisition, whether it
+            # succeeded or exhausted, so last_wait_ms and wait_ms_total agree.
+            elapsed_ms = (time.monotonic() - acquire_started) * 1000
+            with _LOCK_STATS_GUARD:
+                _LOCK_STATS["waiting"] = max(0.0, _LOCK_STATS["waiting"] - 1)
+                _LOCK_STATS["last_wait_ms"] = elapsed_ms
+                _LOCK_STATS["wait_ms_total"] += elapsed_ms
         if not started:
             if last_error is not None:
                 raise last_error

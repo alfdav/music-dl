@@ -65,7 +65,7 @@ INTERNAL LATEST (Windows 10/11):
   irm https://raw.githubusercontent.com/alfdav/music-dl/master/scripts/install-windows-local.ps1 | iex
 
 DEV:   cd tidaldl-py && uv sync && uv run music-dl gui   # http://localhost:8765
-TEST:  cd tidaldl-py && PYTHONNOUSERSITE=1 uv run --extra test python -m pytest
+TEST:  cd tidaldl-py && PYTHONNOUSERSITE=1 uv run --extra test python -m pytest && bun test
 BUILD: cd tidaldl-py && uv sync --extra build && bun install && bunx tauri build --bundles dmg
 
 STACK: Python 3.12–3.13, FastAPI, vanilla JS, Tauri v2, Bun/discord.js for the optional bot.
@@ -108,7 +108,7 @@ Selected audio quality is a ceiling. Lossy `LOW`/`HIGH` stay exact. Lossless set
 
 Dolby Atmos is a separate opt-in lossy spatial-audio mode delivered as EC-3/EAC3; it is not an ordinary exact lossless tier and does not weaken the ordinary quality contract.
 
-Each download thread owns its `LibraryDB` connection. Successful tracks commit their ISRC registration before download history or other library writers open a second connection. Current-schema opens read SQLite's native `PRAGMA user_version` and skip migration writes; older or unversioned databases migrate and record that version in the same commit. Failed download history visibly shows its stored reason, and each terminal worker error is logged once.
+Each download thread owns its `LibraryDB` connection. Successful tracks commit their ISRC registration before download history or other library writers open a second connection. Current-schema opens read SQLite's native `PRAGMA user_version` and skip migration writes; older or unversioned databases migrate and record that version in the same commit. Failed download history visibly shows its stored reason, and each terminal worker error is logged once. Cross-device file moves and copies stream through a `.part` staging file, `fsync` before close, and verify SHA-256 readback digests before atomic promotion so network or SMB zero-fill errors fail closed instead of leaving silent corruption. Download cancellations serialize behind ticketed cutoffs and report superseded or deferred states cleanly to the queue UI.
 
 ## Install
 
@@ -250,11 +250,11 @@ Your browser opens automatically. The wizard handles the rest.
 - **Library browser** — your local collection organized by artist or album with page-sized/cached loading, a dedicated Recently Added category, album art, codec-backed quality badges, and instant search. Meaningful embedded tags win; missing artist/album and generic `Track 05` titles can fall back to an `artist/album/file` library path without rewriting audio files.
 - **Home dashboard** — recent additions, recently played, top artists, genres, repeat listening stats, and Continue Listening resume
 - **Tidal search & download** — search the full Tidal catalog, refine the current cached page of album results by quality or content rating, see independent resolution, Atmos, and Explicit badges, and download what you're missing
-- **Quality upgrades** — re-download existing tracks at higher quality without duplicates
+- **Quality upgrades** — re-download existing tracks at higher quality without duplicates; Tidal album pages also show catalog-vs-local upgrade badges, **Check for Upgrades**, and session-quality cap warnings when the active session cannot reach Hi-Res
 - **Duplicate cleanup** — ISRC-based deduplication finds exact copies across your collection
 - **In-browser playback** — play anything in your library, bit-perfect to your DAC, with persisted queue, volume, repeat/shuffle preferences, keyboard shortcuts, and queue actions
 - **Waveform visualizer** — pre-computed amplitude data drives a ripple animation from the playhead, zero audio post-processing
-- **Playlist sync** — point it at a Tidal playlist and it downloads only the tracks you don't have
+- **Playlist sync** — `music-dl sync` compares the playlists in your Tidal collection with your library and downloads only the tracks you don't have. A separate append-only sync (with an optional Plex playlist writer) is off by default and has no scheduler or UI yet. `music-dl playlist-sync --dry-run` previews one cycle without touching Plex or Tidal; see [`tidaldl-py/docs/backend-guide.md`](tidaldl-py/docs/backend-guide.md#plex-writer).
 - **Favorites** — mark tracks you love, access them from one place
 - **Lyrics** — the now-playing panel reads a sidecar `.lrc` or embedded tags first, then Tidal `track.lyrics()` when signed in. Save lyrics writes that sidecar for the current local file so later plays work offline. Download-time embed/sidecar stay opt-in. See [`tidaldl-py/docs/local-lyrics.md`](tidaldl-py/docs/local-lyrics.md).
 - **Setup wizard** — first-run experience that walks you through Tidal login and library paths
@@ -274,10 +274,16 @@ music-dl dl <URL> --output ~/x  # one-off output directory override
 music-dl cfg                    # view/edit settings
 music-dl login                  # authenticate with Tidal from the terminal
 music-dl logout                 # clear stored Tidal credentials
-music-dl sync                   # sync library database
+music-dl sync                   # download missing tracks from your Tidal playlists (asks per playlist)
+music-dl sync --yes             # same, without the per-playlist prompt
+music-dl playlist-sync --dry-run # preview one append-only sync cycle; no Plex or Tidal writes
 music-dl import <file>          # import a playlist from CSV/JSON
 music-dl isrc-tag <path>        # write ISRC tags to local audio files
-music-dl scan add <PATH>        # add and scan a local library directory
+music-dl scan                   # scan configured library paths (--all, --dry-run, -v)
+music-dl scan add <PATH>        # add and scan a local library directory (--no-scan to only save it)
+music-dl scan remove <PATH>     # stop scanning a directory
+music-dl scan show              # list configured scan paths
+music-dl source show            # show the current download source
 music-dl dl_fav tracks --since 2026-01-01  # download favorite tracks incrementally
 music-dl gui --setup-bot        # compatibility reminder; bot setup stays in the DJAI panel
 ```
@@ -335,7 +341,8 @@ For deep dives, see:
 | Variable | Default | What it does |
 | --- | --- | --- |
 | `MUSIC_DL_CONFIG_DIR` | `~/.config/music-dl` | Config/credentials directory |
-| `MUSIC_DL_BIND_ALL` | _(unset)_ | Set to `1` to bind server to `0.0.0.0` (Docker sets this automatically) |
+| `MUSIC_DL_BIND_ALL` | _(unset)_ | Set to `1` to bind `0.0.0.0` (Docker opt-in only). Requires `MUSIC_DL_UI_SECRET`. |
+| `MUSIC_DL_UI_SECRET` | generated per launch on loopback | Shared by the Tauri shell, webview, and sidecar. Required on mutating and `/api/auth` requests as `X-Music-DL-UI`. Bind-all (`MUSIC_DL_BIND_ALL`) refuses to start unless this is already set; GET `/` does not mint it as a cookie. |
 | `MUSIC_DL_HOST` | `127.0.0.1` | Docker Compose host binding; changing it alone does not bypass localhost Host/CORS validation |
 | `MUSIC_DL_PORT` | `8765` | Docker compose port mapping |
 | `MUSIC_DL_CONFIG` | `~/.config/music-dl` | Docker compose config volume source |
@@ -374,6 +381,12 @@ cd apps/discord-bot && bun test && bun run typecheck
 
 CI also runs broader smoke, security, build, installer, performance,
 supply-chain, and affected-build checks.
+
+The `performance` job runs `scripts/qa_performance.py` and is the one
+deterministic check that blocks a merge: pagination, search, artists, and album
+grouping each have an absolute ceiling. Once the baseline artifact is committed,
+a material regression against it fails the run too. Raise a ceiling only with
+evidence that the runner, not the product, moved.
 
 The workflow reserves the optional `qa-live` job for internal, same-repository,
 read-only runs. It MUST NOT be used until rollout Step 8.2 creates and

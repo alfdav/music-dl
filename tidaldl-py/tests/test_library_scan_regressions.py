@@ -92,21 +92,26 @@ def test_reconcile_reports_total_0_when_share_not_mounted(library_scan_env, monk
 
 
 def test_nfd_disk_names_match_nfc_rows_in_normal_scan(library_scan_env):
+    """An NFD file matches its NFC row, then the row keeps the on-disk spelling."""
     lib, root, tmp_path = library_scan_env
     nfc_album = unicodedata.normalize("NFC", "Café Album")
     nfd_album = unicodedata.normalize("NFD", nfc_album)
+    on_disk_paths: list[str] = []
     db = open_db(tmp_path)
     for index in range(1, 4):
         name = f"0{index} Canción {index}.wav"
-        DURATIONS[unicodedata.normalize("NFD", name)] = 10 + index
-        on_disk = root / "Artista" / nfd_album / unicodedata.normalize("NFD", name)
+        nfd_name = unicodedata.normalize("NFD", name)
+        DURATIONS[nfd_name] = 10 + index
+        on_disk = root / "Artista" / nfd_album / nfd_name
         write_wav(on_disk, 10 + index)
+        on_disk_paths.append(str(on_disk))
+        nfc_path = str(root / "Artista" / nfc_album / unicodedata.normalize("NFC", name))
         db.record(
-            str(on_disk),
+            nfc_path,
             status="tagged",
             artist=on_disk.parts[-3],
-            title=on_disk.stem,
-            album=on_disk.parts[-2],
+            title=Path(nfd_name).stem,
+            album=nfc_album,
             duration=10 + index,
             quality="WAV",
             fmt="WAV",
@@ -118,9 +123,9 @@ def test_nfd_disk_names_match_nfc_rows_in_normal_scan(library_scan_env):
     lib._scan_running = True
     lib._background_scan(False)
     rows = rows_by_path(tmp_path)
-    assert len(rows) == 3
+    assert set(rows) == set(on_disk_paths)
     assert all(row["missing_since"] is None for row in rows.values())
-    assert all(path == unicodedata.normalize("NFC", path) for path in rows)
+    assert all(Path(path).exists() for path in rows)
 
 
 def test_normal_scan_indexes_compatibility_character_folder(library_scan_env):
@@ -464,21 +469,176 @@ def test_reconcile_unlistable_root_writes_nothing(library_scan_env, monkeypatch,
 
 
 def test_linux_nfd_named_new_file_is_stored_under_nfc_path(library_scan_env, monkeypatch):
-    """Byte-exact filesystems keep the NFC spelling the walk folded to.
+    """The row stores the on-disk walk string and the metadata read from it.
 
-    macOS lookups are normalization-insensitive, so this only describes a
-    Linux walk that opens the folded string.
+    The canonical key stays NFC for matching. On a byte-exact filesystem that
+    string is the NFD name ``os.walk`` returned, and that path is what opens.
     """
     import tidal_dl.gui.api.library as lib_mod
 
     lib, root, tmp_path = library_scan_env
     nfd = "Cafe\u0301"
-    write_wav(root / "Artist" / nfd / "01 Song.wav", 5)
+    on_disk = root / "Artist" / nfd / "01 Song.wav"
+    write_wav(on_disk, 5)
     monkeypatch.setattr(lib_mod, "_read_metadata", fake_metadata)
     lib._scan_running = True
     lib._background_scan(False)
-    (path,) = rows_by_path(tmp_path)
+    rows = rows_by_path(tmp_path)
+    assert len(rows) == 1
+    (path, row) = next(iter(rows.items()))
+    assert path == str(on_disk)
+    assert Path(path).exists()
     db = open_db(tmp_path)
-    status = db.get(path)["status"]
+    stored = db.get(path)
     db.close()
-    assert not Path(path).exists() and status == "unreadable"
+    assert stored["status"] != "unreadable"
+    assert stored["artist"] == "Artist"
+    assert stored["album"] == nfd
+    assert stored["title"] == "01 Song"
+    assert stored["file_inode"] is not None
+    assert row["file_inode"] is not None
+
+
+def _counting_reader(reads: list[str]):
+    def reader(path, scan_dirs=None):
+        reads.append(str(path))
+        return fake_metadata(path, scan_dirs)
+
+    return reader
+
+
+def test_rescan_does_not_re_read_unchanged_files(library_scan_env, monkeypatch):
+    """rescan=true re-verifies by identity; untouched files are not re-decoded."""
+    lib, root, _ = library_scan_env
+    track = root / "Artist" / "Album" / "01 Song.wav"
+    write_wav(track, 200)
+    lib._scan_running = True
+    lib._background_scan(False)
+    assert lib._scan_progress["phase"] == "done", lib._scan_progress
+
+    reads: list[str] = []
+    monkeypatch.setattr(lib, "_read_metadata", _counting_reader(reads))
+
+    lib._scan_running = True
+    lib._background_scan(True)
+
+    assert lib._scan_progress["phase"] == "done", lib._scan_progress
+    assert reads == []
+
+
+def test_rescan_re_reads_a_changed_file(library_scan_env, monkeypatch):
+    lib, root, _ = library_scan_env
+    track = root / "Artist" / "Album" / "01 Song.wav"
+    write_wav(track, 200)
+    lib._scan_running = True
+    lib._background_scan(False)
+    assert lib._scan_progress["phase"] == "done", lib._scan_progress
+
+    with open(track, "ab") as handle:
+        handle.write(b"\x00\x00" * 32)
+
+    reads: list[str] = []
+    monkeypatch.setattr(lib, "_read_metadata", _counting_reader(reads))
+
+    lib._scan_running = True
+    lib._background_scan(True)
+
+    assert [Path(path).name for path in reads] == ["01 Song.wav"]
+
+
+def test_force_rescan_still_re_reads_every_file(library_scan_env, monkeypatch):
+    lib, root, _ = library_scan_env
+    track = root / "Artist" / "Album" / "01 Song.wav"
+    write_wav(track, 200)
+    lib._scan_running = True
+    lib._background_scan(False)
+    assert lib._scan_progress["phase"] == "done", lib._scan_progress
+
+    reads: list[str] = []
+    monkeypatch.setattr(lib, "_read_metadata", _counting_reader(reads))
+
+    lib._scan_running = True
+    lib._background_scan(True, True)
+
+    assert [Path(path).name for path in reads] == ["01 Song.wav"]
+
+
+def test_force_alone_re_reads_every_file(library_scan_env, monkeypatch):
+    """force=true must not depend on rescan=true to beat the signature fast path."""
+    lib, root, _ = library_scan_env
+    track = root / "Artist" / "Album" / "01 Song.wav"
+    write_wav(track, 200)
+    lib._scan_running = True
+    lib._background_scan(False)
+    assert lib._scan_progress["phase"] == "done", lib._scan_progress
+
+    reads: list[str] = []
+    monkeypatch.setattr(lib, "_read_metadata", _counting_reader(reads))
+
+    lib._scan_running = True
+    lib._background_scan(False, True)
+
+    assert [Path(path).name for path in reads] == ["01 Song.wav"]
+
+
+def test_rescan_repairs_placeholder_rows_without_re_reading_unchanged_files(
+    library_scan_env, monkeypatch
+):
+    """A selective rescan must still repair placeholder tags in untouched files."""
+    import sqlite3
+
+    lib, root, tmp_path = library_scan_env
+    track = root / "Artist" / "Album" / "01 Song.wav"
+    write_wav(track, 200)
+    lib._scan_running = True
+    lib._background_scan(False)
+    assert lib._scan_progress["phase"] == "done", lib._scan_progress
+
+    conn = sqlite3.connect(tmp_path / "library.db")
+    with conn:
+        conn.execute(
+            "UPDATE scanned"
+            " SET metadata_complete = 0, artist = '', title = '', album = ''"
+        )
+    conn.close()
+
+    reads: list[str] = []
+    monkeypatch.setattr(lib, "_read_metadata", _counting_reader(reads))
+
+    lib._scan_running = True
+    lib._background_scan(True)
+
+    assert lib._scan_progress["phase"] == "done", lib._scan_progress
+    assert [Path(path).name for path in reads] == ["01 Song.wav"]
+    conn = sqlite3.connect(tmp_path / "library.db")
+    row = conn.execute("SELECT artist, title, album FROM scanned").fetchone()
+    conn.close()
+    assert row == ("Artist", "01 Song", "Album")
+
+
+def test_rescan_re_reads_rows_that_had_no_stored_identity(library_scan_env, monkeypatch):
+    """Spelling alignment stamps identity; the row must still be re-read once."""
+    import sqlite3
+
+    lib, root, tmp_path = library_scan_env
+    track = root / "Artist" / "Album" / "01 Song.wav"
+    write_wav(track, 200)
+    lib._scan_running = True
+    lib._background_scan(False)
+    assert lib._scan_progress["phase"] == "done", lib._scan_progress
+
+    conn = sqlite3.connect(tmp_path / "library.db")
+    with conn:
+        conn.execute(
+            "UPDATE scanned SET file_size = NULL, file_mtime = NULL, file_inode = NULL"
+        )
+    conn.close()
+
+    reads: list[str] = []
+    monkeypatch.setattr(lib, "_read_metadata", _counting_reader(reads))
+
+    lib._scan_running = True
+    lib._background_scan(True)
+
+    assert lib._scan_progress["phase"] == "done", lib._scan_progress
+    assert [Path(path).name for path in reads] == ["01 Song.wav"]

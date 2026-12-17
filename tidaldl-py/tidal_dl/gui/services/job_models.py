@@ -17,6 +17,8 @@ class JobStatus(StrEnum):
     RETRYING = "retrying"
     PAUSED = "paused"
     DONE = "done"
+    SKIPPED = "skipped"
+    UNAVAILABLE = "unavailable"
     ERROR = "error"
     CANCELLED = "cancelled"
     INTERRUPTED = "interrupted"
@@ -43,7 +45,7 @@ class DownloadJob:
     finished_at: float | None
 
     @classmethod
-    def from_row(cls, row: dict[str, Any]) -> "DownloadJob":
+    def from_row(cls, row: dict[str, Any]) -> DownloadJob:
         return cls(
             id=int(row["id"]),
             kind=JobKind(row["kind"]),

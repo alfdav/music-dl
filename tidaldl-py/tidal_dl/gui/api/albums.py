@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import re
 import unicodedata
 from pathlib import Path
@@ -20,6 +21,8 @@ from tidal_dl.helper.local_identity import (
     stamp_track,
 )
 from tidal_dl.helper.path import path_config_base
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -90,7 +93,7 @@ def _local_album_rows(artist: str, album: str, db=None) -> list[dict]:
         try:
             db = _get_library_db()
             close = True
-        except Exception:
+        except Exception:  # noqa: BLE001
             return []
     try:
         if hasattr(db, "tracks_for_album_identity"):
@@ -101,7 +104,7 @@ def _local_album_rows(artist: str, album: str, db=None) -> list[dict]:
         if hasattr(db, "tracks_for_artist"):
             return filter_album_rows(db.tracks_for_artist(artist), artist, album)
         return rows
-    except Exception:
+    except Exception:  # noqa: BLE001
         return []
     finally:
         if close and db is not None:
@@ -131,10 +134,58 @@ def _track_match_keys(track: object) -> set[tuple[str, str]]:
     return {(title, artist) for title in _track_title_variants(track) if title}
 
 
+def _build_album_tracks_payload(
+    album: object,
+    tracks: list,
+    *,
+    cover_url: str = "",
+    local_rows: list[dict] | None = None,
+    serialize_track_fn=_serialize_track,
+    catalog_quality_fn=_catalog_quality,
+    account_quality: str | None = None,
+) -> dict:
+    """Serialize album tracks with album-scoped local identity and catalog quality hints."""
+    album_name = getattr(album, "name", "")
+    artist = getattr(album, "artist", None) and album.artist.name or ""
+    rows = _local_album_rows(artist, album_name) if local_rows is None else local_rows
+    serialized = []
+    for track in tracks:
+        data = serialize_track_fn(track)
+        # Drop the catalog-wide ISRC / title+artist stamp from serialize_track_fn,
+        # then restamp from this release's library rows so a shared ISRC or
+        # title cannot steal a file from another album.
+        local_row = match_local_row(
+            data,
+            rows,
+            album_scoped=True,
+            scope_artist=artist,
+            scope_album=album_name,
+        )
+        finish_stamp(stamp_track(data, local_row))
+        catalog_q = catalog_quality_fn(track)
+        data["catalog_quality"] = catalog_q
+        if not local_row:
+            data["quality"] = catalog_q
+        serialized.append(data)
+
+    return {
+        "album": {
+            "id": album.id,
+            "name": album_name,
+            "artist": artist,
+            "cover_url": cover_url,
+            "num_tracks": getattr(album, "num_tracks", 0),
+        },
+        "tracks": serialized,
+        "total": len(tracks),
+        "account_quality": account_quality,
+    }
+
+
 @router.get("/albums/{album_id}/tracks")
 def album_tracks(album_id: int) -> dict:
     """Get tracks for a specific album with local-match flags."""
-    from tidal_dl.gui.api.settings import call_tidal
+    from tidal_dl.gui.api.settings import _local_auth_status, call_tidal
 
     tidal = Tidal()
 
@@ -149,46 +200,23 @@ def album_tracks(album_id: int) -> dict:
     except Exception as exc:
         raise HTTPException(status_code=404, detail=f"Album not found: {exc}") from exc
 
-
-
     cover_url = ""
     try:
         cover_url = album.image(320)
-    except Exception:
-        pass
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("Album cover lookup failed: %s", exc)
 
-    album_name = getattr(album, "name", "")
-    artist = getattr(album, "artist", None) and album.artist.name or ""
-    local_rows = _local_album_rows(artist, album_name)
-    serialized = []
-    for track in tracks:
-        data = _serialize_track(track)
-        # Drop the catalog-wide ISRC / title+artist stamp from _serialize_track,
-        # then restamp from this release's library rows so a shared ISRC or
-        # title cannot steal a file from another album.
-        local_row = match_local_row(
-            data,
-            local_rows,
-            album_scoped=True,
-            scope_artist=artist,
-            scope_album=album_name,
-        )
-        finish_stamp(stamp_track(data, local_row))
-        if not local_row:
-            data["quality"] = _catalog_quality(track)
-        serialized.append(data)
+    try:
+        account_quality = _local_auth_status(tidal).get("account_quality")
+    except (AttributeError, TypeError, ValueError, OSError, RuntimeError):
+        account_quality = None
 
-    return {
-        "album": {
-            "id": album.id,
-            "name": album_name,
-            "artist": artist,
-            "cover_url": cover_url,
-            "num_tracks": getattr(album, "num_tracks", 0),
-        },
-        "tracks": serialized,
-        "total": len(tracks),
-    }
+    return _build_album_tracks_payload(
+        album,
+        tracks,
+        cover_url=cover_url,
+        account_quality=account_quality,
+    )
 
 
 @router.get("/albums/lookup")
@@ -231,7 +259,7 @@ def album_lookup(
     db = None
     try:
         db = _get_library_db()
-    except Exception:
+    except Exception:  # noqa: BLE001
         db = None
     try:
         return _album_lookup_with_db(artist, album, albums, db)
@@ -272,7 +300,8 @@ def _album_lookup_with_db(artist: str, album: str, albums: list, db) -> dict:
     for candidate in ranked[:5]:
         try:
             candidate_tracks = candidate.tracks() or []
-        except Exception:
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Candidate tracks lookup failed: %s", exc)
             continue
 
         metadata_score = _album_metadata_score(
@@ -347,8 +376,8 @@ def _album_lookup_with_db(artist: str, album: str, albums: list, db) -> dict:
     cover_url = ""
     try:
         cover_url = best.image(320)
-    except Exception:
-        pass
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("Matched album cover lookup failed: %s", exc)
 
     return {
         "album": {

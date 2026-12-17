@@ -110,7 +110,7 @@ def _decode_local_id(item_id: str) -> str | None:
     padded = raw + "=" * (-len(raw) % 4)
     try:
         return base64.urlsafe_b64decode(padded.encode()).decode()
-    except Exception:
+    except Exception:  # noqa: BLE001 - best-effort, failure is non-fatal
         return None
 
 
@@ -122,15 +122,13 @@ def _lookup_local_metadata(path: str) -> dict[str, Any]:
     db = LibraryDB(Path(path_config_base()) / "library.db")
     try:
         db.open()
-        row = db._conn.execute(
-            "SELECT title, artist, duration FROM scanned WHERE path = ?", (path,)
-        ).fetchone()
-    except Exception:
+        row = db.get(path)
+    except Exception:  # noqa: BLE001 - best-effort, failure is non-fatal
         row = None
     finally:
         try:
             db.close()
-        except Exception:
+        except Exception:  # noqa: BLE001, S110 - best-effort, failure is non-fatal
             pass
 
     if row:
@@ -257,24 +255,18 @@ def resolve_play_request(
                 db = LibraryDB(Path(path_config_base()) / "library.db")
                 try:
                     db.open()
-                    placeholders = ",".join("?" * len(validated_paths))
-                    rows = db._conn.execute(
-                        f"SELECT path, title, artist, duration FROM scanned "
-                        f"WHERE path IN ({placeholders})",
-                        validated_paths,
-                    ).fetchall()
-                    for row in rows:
+                    for row in db.tracks_meta_by_paths(validated_paths):
                         meta_by_path[row["path"]] = {
                             "title": row["title"] or Path(row["path"]).stem,
                             "artist": row["artist"] or "",
                             "duration": row["duration"] or 0,
                         }
-                except Exception:
+                except Exception:  # noqa: BLE001, S110 - best-effort, failure is non-fatal
                     pass
                 finally:
                     try:
                         db.close()
-                    except Exception:
+                    except Exception:  # noqa: BLE001, S110 - best-effort, failure is non-fatal
                         pass
 
             items = []
@@ -466,6 +458,8 @@ _STATUS_NORMALIZE = {
     "retrying": "in-progress",
     "paused": "queued",
     "done": "completed",
+    "skipped": "skipped",
+    "unavailable": "failed",
     "error": "failed",
     "cancelled": "failed",
     "interrupted": "failed",

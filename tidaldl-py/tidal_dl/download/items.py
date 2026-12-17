@@ -1,6 +1,7 @@
 """Download items helpers."""
 
 from tidal_dl.download._common import *
+from tidal_dl.download.files import safe_copy_file, safe_move_file
 from tidal_dl.download.registry import register_downloaded_track
 from tidal_dl.helper.path import resolve_library_relative
 from tidal_dl.helper.recording_identity import (
@@ -12,6 +13,74 @@ from tidal_dl.helper.recording_identity import (
 _FAILURE_INIT_LOCK = Lock()
 
 UNAVAILABLE_ON_TIDAL_REASON = "This item is not available for listening anymore on TIDAL."
+
+
+def _is_verified_readable_audio(path: pathlib.Path | str | None) -> bool:
+    """Return True only when *path* exists, is non-empty, and parses as valid audio."""
+    if not path:
+        return False
+    target = pathlib.Path(path)
+    try:
+        if not target.is_file() or target.stat().st_size <= 0:
+            return False
+        from mutagen import File as MutagenFile
+
+        audio = MutagenFile(str(target))
+    except Exception:  # noqa: BLE001
+        return False
+    info = getattr(audio, "info", None) if audio is not None else None
+    length = getattr(info, "length", None)
+    return bool(audio is not None and info is not None and length is not None and length > 0)
+
+
+def _ensure_live_isrc_preserved(
+    library_db: LibraryDB,
+    isrc: str,
+    path_media_dst: pathlib.Path | str,
+) -> None:
+    """Restore a known track ISRC if tag registration wrote an untagged row."""
+    row = library_db.get(str(path_media_dst))
+    if row is not None and row.get("isrc"):
+        return
+    if row is None:
+        library_db.register_isrc_path(isrc, path_media_dst, commit=True)
+        return
+    status = row.get("status")
+    library_db.record(
+        row["path"],
+        status="downloaded" if not status or status == "needs_isrc" else status,
+        isrc=isrc,
+        artist=row.get("artist"),
+        title=row.get("title"),
+        album=row.get("album"),
+        album_artist=row.get("album_artist"),
+        release_date=row.get("release_date"),
+        track_number=row.get("track_number"),
+        track_total=row.get("track_total"),
+        disc_number=row.get("disc_number"),
+        disc_total=row.get("disc_total"),
+        musicbrainz_release_id=row.get("musicbrainz_release_id"),
+        musicbrainz_release_group_id=row.get("musicbrainz_release_group_id"),
+        provider_namespace=row.get("provider_namespace"),
+        provider_album_id=row.get("provider_album_id"),
+        barcode=row.get("barcode"),
+        duration=row.get("duration"),
+        quality=row.get("quality"),
+        fmt=row.get("format"),
+        genre=row.get("genre"),
+        waveform=row.get("waveform"),
+        waveform_hires=row.get("waveform_hires"),
+        art_available=bool(row["art_available"]) if row.get("art_available") is not None else None,
+        codec=row.get("codec"),
+        metadata_complete=(
+            bool(row["metadata_complete"]) if row.get("metadata_complete") is not None else None
+        ),
+        file_size=row.get("file_size"),
+        file_mtime=row.get("file_mtime"),
+        file_inode=row.get("file_inode"),
+        file_device=row.get("file_device"),
+    )
+    library_db.commit()
 
 
 class ItemMixin:
@@ -30,6 +99,7 @@ class ItemMixin:
         list_total: int = 0,
         event_stop: Event | None = None,
         duplicate_action_override: str | None = None,
+        defer_identity_collapse: bool = False,
     ) -> tuple[DownloadOutcome, pathlib.Path | str]:
         """Download a single media item, handling file naming, skipping, and post-processing.
 
@@ -102,7 +172,7 @@ class ItemMixin:
                 # the audio bytes still have to land, and one track must not abort the run.
                 dest_copy = win_long_path(path_copy_dst)
                 try:
-                    shutil.copyfile(src_path_str, dest_copy)
+                    safe_copy_file(src_path_str, dest_copy, verify=True)
                 except OSError as exc:
                     self.fn_logger.exception(
                         f"Could not copy '{name_builder_item(media)}' from '{src_path_str}'."
@@ -172,24 +242,44 @@ class ItemMixin:
         else:
             self._note_item_failure(media, "download failed", overwrite=False)
 
-        # Record the ISRC after a successful download so future duplicate checks work.
+        # Record the ISRC after a verified download so future duplicate checks work.
+        # Upgrades pass defer_identity_collapse=True so quality verification &
+        # cancellation run before deleting or renaming any existing library file.
         if outcome == DownloadOutcome.DOWNLOADED and isinstance(media, Track):
+            file_ready = bool(
+                path_media_dst
+                and pathlib.Path(path_media_dst).is_file()
+                and pathlib.Path(path_media_dst).stat().st_size > 0
+            )
+            dst_ready = _is_verified_readable_audio(path_media_dst)
             isrc = getattr(media, "isrc", None)
             library_db = self._library_db_for_current_thread()
-            if isrc and self.settings.data.skip_duplicate_isrc:
-                library_db.register_isrc_path(isrc, path_media_dst, commit=True)
-            if isrc and path_media_dst:
-                removed = collapse_folder_identity(
-                    library_db,
-                    isrc=isrc,
-                    keep_path=path_media_dst,
-                )
-                path_media_dst = adopt_original_name(
-                    path_media_dst, removed, library_db, isrc=isrc
-                )
-                library_db.commit()
+            if not defer_identity_collapse and isrc:
+                # Never let unreadable/corrupt bytes overwrite an existing live ISRC path;
+                # only fall back to file_ready when no live ISRC exists yet (test_downloads WAV-in-FLAC stub).
+                if self.settings.data.skip_duplicate_isrc and (
+                    dst_ready or (file_ready and not library_db.has_live_isrc(isrc))
+                ):
+                    library_db.register_isrc_path(isrc, path_media_dst, commit=True)
+                if dst_ready:
+                    removed = collapse_folder_identity(
+                        library_db,
+                        isrc=isrc,
+                        keep_path=path_media_dst,
+                    )
+                    path_media_dst = adopt_original_name(
+                        path_media_dst, removed, library_db, isrc=isrc
+                    )
+                    library_db.commit()
             self._on_successful_track()
             register_downloaded_track(path_media_dst)
+            if (
+                not defer_identity_collapse
+                and isrc
+                and self.settings.data.skip_duplicate_isrc
+                and dst_ready
+            ):
+                _ensure_live_isrc_preserved(library_db, isrc, path_media_dst)
 
         return outcome, path_media_dst
 
@@ -568,8 +658,15 @@ class ItemMixin:
 
             self.fn_logger.info(f"Downloaded item '{name_builder_item(media)}'.")
 
-            # Move final file to the configured destination directory.
-            shutil.move(tmp_path_file, win_long_path(path_media_dst))
+            # Move final file to the configured destination directory without fcopyfile.
+            try:
+                safe_move_file(tmp_path_file, win_long_path(path_media_dst), verify=True)
+            except OSError as exc:
+                self.fn_logger.exception(
+                    f"Destination write verification failed for '{name_builder_item(media)}'"
+                )
+                self._note_item_failure(media, f"OSError: {exc}")
+                return False, path_media_dst
 
             return True, path_media_dst
 
@@ -671,7 +768,10 @@ class ItemMixin:
         from tidal_dl.download.streams import is_flac_codec, mp4_box_contains_flac
 
         try:
-            header = path_media_src.read_bytes()[:16]
+            # 16 bytes decide the container; reading the whole file cost a full
+            # pass over every downloaded track.
+            with open(path_media_src, "rb") as handle:
+                header = handle.read(16)
         except OSError:
             return False
         if len(header) < 8 or header[4:8] != b"ftyp":
@@ -694,7 +794,8 @@ class ItemMixin:
         from tidal_dl.download.streams import is_flac_codec, mp4_box_contains_flac
 
         try:
-            header = path_media_src.read_bytes()[:16]
+            with open(path_media_src, "rb") as handle:
+                header = handle.read(16)
         except OSError:
             return str(AudioExtensions.FLAC) if is_flac_codec(codecs) else current_extension
 

@@ -23,8 +23,20 @@ def _make_tidal(tmp_path, *, user_id=42, quality="HI_RES"):
     return tidal, request
 
 
+def _seed_token(tidal, *, access="access", refresh="refresh", quality=None):
+    tidal.data = Token(
+        token_type="Bearer",
+        access_token=access,
+        refresh_token=refresh,
+        expiry_time=1_700_000_000,
+        account_quality=quality,
+    )
+    tidal.save()
+
+
 def test_refresh_account_quality_caches_highest_sound_quality(tmp_path):
     tidal, request = _make_tidal(tmp_path)
+    _seed_token(tidal)
 
     quality = tidal.refresh_account_quality()
 
@@ -33,6 +45,42 @@ def test_refresh_account_quality_caches_highest_sound_quality(tmp_path):
     request.assert_called_once_with("GET", "users/42/subscription")
     saved = Token.from_json((tmp_path / "token.json").read_text())
     assert saved.account_quality == "HI_RES"
+
+
+def test_refresh_account_quality_does_not_overwrite_newer_token(tmp_path):
+    tidal, _request = _make_tidal(tmp_path)
+    tidal.data = Token(
+        token_type="Bearer",
+        access_token="old-access",
+        refresh_token="old-refresh",
+        expiry_time=1_700_000_000,
+    )
+    newer = Token(
+        token_type="Bearer",
+        access_token="new-access",
+        refresh_token="new-refresh",
+        expiry_time=1_700_000_100,
+    )
+    (tmp_path / "token.json").write_text(newer.to_json(), encoding="utf-8")
+
+    quality = tidal.refresh_account_quality()
+
+    assert quality == "HI_RES"
+    saved = Token.from_json((tmp_path / "token.json").read_text(encoding="utf-8"))
+    assert saved.access_token == "new-access"
+    assert saved.refresh_token == "new-refresh"
+    assert saved.account_quality is None
+
+
+def test_refresh_account_quality_does_not_recreate_deleted_token(tmp_path):
+    tidal, _request = _make_tidal(tmp_path)
+    _seed_token(tidal)
+    (tmp_path / "token.json").unlink()
+
+    quality = tidal.refresh_account_quality()
+
+    assert quality == "HI_RES"
+    assert not (tmp_path / "token.json").exists()
 
 
 def test_refresh_account_quality_returns_cache_when_subscription_unavailable(tmp_path):

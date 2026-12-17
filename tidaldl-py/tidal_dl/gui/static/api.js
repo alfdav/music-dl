@@ -4,30 +4,43 @@
    static SVG icons and structural layout scaffolding — never with user data. */
 'use strict';
 
-// ---- CSRF ----
-let CSRF_TOKEN = document.querySelector('meta[name="csrf-token"]')?.content || '';
-let _csrfRefreshPromise = null;
+// ---- UI secret (per-launch; never taken from HTML) ----
+let CSRF_TOKEN = '';
+let _uiSecretPromise = null;
 
-async function refreshCsrfToken() {
-  if (_csrfRefreshPromise) return _csrfRefreshPromise;
+function _cookieUiSecret() {
+  const match = document.cookie.match(/(?:^|; )music_dl_ui=([^;]*)/);
+  return match ? decodeURIComponent(match[1]) : '';
+}
 
-  _csrfRefreshPromise = (async () => {
-    const resp = await fetch('/', { method: 'GET', cache: 'no-store' });
-    const html = await resp.text();
-    const match = html.match(/name="csrf-token" content="([^"]+)"/);
-    if (!match) throw new Error('Could not refresh CSRF token');
-
-    CSRF_TOKEN = match[1];
-    const meta = document.querySelector('meta[name="csrf-token"]');
-    if (meta) meta.content = CSRF_TOKEN;
+async function ensureUiSecret() {
+  if (CSRF_TOKEN) return CSRF_TOKEN;
+  const fromCookie = _cookieUiSecret();
+  if (fromCookie) {
+    CSRF_TOKEN = fromCookie;
+    return CSRF_TOKEN;
+  }
+  if (_uiSecretPromise) return _uiSecretPromise;
+  _uiSecretPromise = (async () => {
+    if (typeof _isTauri === 'function' && _isTauri() && window.__TAURI__?.core?.invoke) {
+      try {
+        const secret = await window.__TAURI__.core.invoke('get_ui_secret');
+        if (secret) CSRF_TOKEN = secret;
+      } catch (_) { /* browser / missing command */ }
+    }
+    if (!CSRF_TOKEN) CSRF_TOKEN = _cookieUiSecret();
     return CSRF_TOKEN;
   })();
-
   try {
-    return await _csrfRefreshPromise;
+    return await _uiSecretPromise;
   } finally {
-    _csrfRefreshPromise = null;
+    _uiSecretPromise = null;
   }
+}
+
+async function refreshCsrfToken() {
+  CSRF_TOKEN = '';
+  return ensureUiSecret();
 }
 
 // ---- HELPERS ----
@@ -147,6 +160,16 @@ const ICONS = {
   play: '<polygon points="5 3 19 12 5 21 5 3"/>',
   pause: '<rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/>',
   back: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><polyline points="15 18 9 12 15 6"/></svg>',
+  close: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>',
+  more: '<svg viewBox="0 0 24 24" fill="currentColor" stroke="none"><circle cx="5" cy="12" r="1.75"/><circle cx="12" cy="12" r="1.75"/><circle cx="19" cy="12" r="1.75"/></svg>',
+  arrowUp: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg>',
+  layers: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>',
+  refresh: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>',
+  externalLink: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>',
+  chevronUp: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><polyline points="18 15 12 9 6 15"/></svg>',
+  chevronDown: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><polyline points="6 9 12 15 18 9"/></svg>',
+  playNext: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><polyline points="17 11 12 6 7 11"/><line x1="12" y1="6" x2="12" y2="18"/><line x1="5" y1="4" x2="19" y2="4"/></svg>',
+  folder: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>',
 };
 
 // ---- STATE ----
@@ -224,6 +247,7 @@ async function toggleFavorite(track, btn) {
   const key = track.path || (track.id ? 'tidal:' + track.id : null);
   const wasFav = key ? !!_favCache[key] : btn.classList.contains('hearted');
   btn.classList.toggle('hearted', !wasFav);
+  btn.setAttribute('aria-pressed', !wasFav ? 'true' : 'false');
   if (key) _favCache[key] = !wasFav;
   updatePlayerHeart();
 
@@ -236,10 +260,12 @@ async function toggleFavorite(track, btn) {
     // Sync with server truth in case of race
     if (key) _favCache[key] = res.favorited;
     btn.classList.toggle('hearted', res.favorited);
+    btn.setAttribute('aria-pressed', res.favorited ? 'true' : 'false');
     updatePlayerHeart();
   } catch (err) {
     // Revert optimistic update
     btn.classList.toggle('hearted', wasFav);
+    btn.setAttribute('aria-pressed', wasFav ? 'true' : 'false');
     if (key) _favCache[key] = wasFav;
     updatePlayerHeart();
     toast('Failed to update favorite', 'error');
@@ -293,7 +319,8 @@ function _setPlaylistUpgradeBadge(trackList, track, maxQuality) {
   if (probeRank <= localRank || probeRank < targetRank) return false;
 
   const badge = h('span', { className: 'upgrade-badge' });
-  badge.textContent = '⬆ ' + qualityLabel(maxQuality);
+  badge.appendChild(svgIcon(ICONS.arrowUp));
+  badge.appendChild(document.createTextNode(qualityLabel(maxQuality)));
   const metaCell = row.querySelector('.track-artist');
   if (metaCell && metaCell.parentElement) metaCell.parentElement.appendChild(badge);
   return true;
@@ -436,9 +463,13 @@ async function api(path, options) {
   const opts = options || {};
   const method = opts.method || 'GET';
   const headers = {};
+  const secret = await ensureUiSecret();
+  if (secret) {
+    headers['X-Music-DL-UI'] = secret;
+    headers['X-CSRF-Token'] = secret;
+  }
 
   if (method !== 'GET') {
-    headers['X-CSRF-Token'] = CSRF_TOKEN;
     headers['Content-Type'] = 'application/json';
   }
 
@@ -458,19 +489,22 @@ async function api(path, options) {
 
   if (!resp.ok) {
     const detail = await resp.json().catch(() => ({}));
+    const payload = detail.detail;
     if (
       resp.status === 403 &&
-      detail.detail === 'Forbidden: invalid or missing CSRF token' &&
-      method !== 'GET' &&
+      (payload === 'Forbidden: invalid or missing CSRF token' ||
+        payload === 'Forbidden: invalid or missing UI secret') &&
       !opts._csrfRetried
     ) {
       await refreshCsrfToken();
       return api(path, { ...opts, _csrfRetried: true });
     }
-    const message = detail.detail || 'API error ' + resp.status;
+    const message = typeof payload === 'string'
+      ? payload
+      : (payload && payload.message) || 'API error ' + resp.status;
     const error = new Error(message);
     error.status = resp.status;
-    error.detail = message;
+    error.detail = payload || message;
     throw error;
   }
 
@@ -490,9 +524,19 @@ async function apiTidal(path, options) {
   try {
     return await api(path, options);
   } catch (error) {
-    if (_isTidalAuthError(error) && !_loginPoll) {
-      toast('Tidal login required — opening sign-in…', 'error');
-      triggerLogin();
+    const detail = error && error.detail;
+    const needsAttention = !!(
+      error &&
+      error.status === 401 &&
+      (
+        (detail && typeof detail === 'object' && detail.auth_state === 'needs_attention') ||
+        (typeof detail === 'string' && detail.toLowerCase().includes('needs attention')) ||
+        (error.message && String(error.message).toLowerCase().includes('needs attention'))
+      )
+    );
+    if (needsAttention) {
+      toast('Session needs attention. Use Connect to sign in.', 'error');
+      if (typeof _refreshTidalStatus === 'function') _refreshTidalStatus();
     }
     throw error;
   }
@@ -522,26 +566,33 @@ function toastSticky(contentEl) {
 
 // ---- INLINE CONFIRM ----
 function inlineConfirm(message, onYes) {
+  const prevFocus = document.activeElement;
+  const closeOverlay = () => {
+    overlay.remove();
+    if (prevFocus && typeof prevFocus.focus === 'function' && document.contains(prevFocus)) {
+      prevFocus.focus();
+    }
+  };
   const overlay = h('div', { className: 'confirm-overlay', role: 'dialog', 'aria-modal': 'true' });
   const card = h('div', { className: 'confirm-card' });
   card.appendChild(textEl('p', message, 'confirm-msg'));
   const actions = h('div', { className: 'confirm-actions' });
   const cancelBtn = textEl('button', 'Cancel', 'confirm-btn confirm-cancel');
   const okBtn = textEl('button', 'Continue', 'confirm-btn confirm-ok');
-  cancelBtn.addEventListener('click', () => overlay.remove());
-  okBtn.addEventListener('click', () => { overlay.remove(); onYes(); });
+  cancelBtn.addEventListener('click', closeOverlay);
+  okBtn.addEventListener('click', () => { closeOverlay(); onYes(); });
   actions.appendChild(cancelBtn);
   actions.appendChild(okBtn);
   card.appendChild(actions);
   overlay.appendChild(card);
   document.body.appendChild(overlay);
-  overlay.addEventListener('click', (e) => { if (e.target === overlay) overlay.remove(); });
+  overlay.addEventListener('click', (e) => { if (e.target === overlay) closeOverlay(); });
 
   // Focus trap
   const focusable = [cancelBtn, okBtn];
   cancelBtn.focus();
   overlay.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') { overlay.remove(); return; }
+    if (e.key === 'Escape') { e.preventDefault(); closeOverlay(); return; }
     if (e.key !== 'Tab') return;
     const first = focusable[0], last = focusable[focusable.length - 1];
     if (e.shiftKey) {
@@ -560,6 +611,9 @@ const _ctxIcons = {
   music: '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 12V3l7-1v8"/><circle cx="4" cy="12" r="2"/><circle cx="11" cy="10" r="2"/></svg>',
   trash: '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4.5h10M6.5 7v4M9.5 7v4M4 4.5l.5 8a1 1 0 001 1h5a1 1 0 001-1l.5-8M6 4.5V3a1 1 0 011-1h2a1 1 0 011 1v1.5"/></svg>',
   disc: '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="6"/><circle cx="8" cy="8" r="1.5"/></svg>',
+  heart: '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M13.6 3.5a3.5 3.5 0 00-5 0L8 4.1l-.6-.6a3.5 3.5 0 00-5 5l.6.6L8 14l5-4.9.6-.6a3.5 3.5 0 000-5z"/></svg>',
+  user: '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="5.5" r="2.5"/><path d="M3 13.5c0-2.5 2.2-4 5-4s5 1.5 5 4"/></svg>',
+  arrowUp: '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><line x1="8" y1="13" x2="8" y2="3"/><polyline points="4 7 8 3 12 7"/></svg>',
 };
 
 function _createSvgIcon(key) {
@@ -568,22 +622,40 @@ function _createSvgIcon(key) {
   return t.content.firstChild;
 }
 
-function showContextMenu(e, items) {
+function showContextMenu(e, items, triggerEl) {
   const old = document.querySelector('.ctx-menu');
   if (old) old.remove();
 
-  const menu = h('div', { className: 'ctx-menu' });
+  const returnTarget = triggerEl || document.activeElement;
+  const menu = h('div', { className: 'ctx-menu', role: 'menu' });
+  const menuButtons = [];
 
   items.forEach(item => {
     if (item === 'sep') {
-      menu.appendChild(h('div', { className: 'ctx-menu-sep' }));
+      menu.appendChild(h('div', { className: 'ctx-menu-sep', role: 'separator' }));
       return;
     }
-    const btn = h('button', { className: 'ctx-menu-item' + (item.className ? ' ' + item.className : '') });
+    if (item && item.type === 'header') {
+      const hdr = h('div', { className: 'ctx-menu-header' });
+      hdr.appendChild(textEl('div', item.title || '', 'ctx-menu-title'));
+      if (item.subtitle) hdr.appendChild(textEl('div', item.subtitle, 'ctx-menu-subtitle'));
+      menu.appendChild(hdr);
+      return;
+    }
+    if (item && item.type === 'section') {
+      menu.appendChild(textEl('div', item.label || '', 'ctx-menu-section'));
+      return;
+    }
+    const btn = h('button', {
+      type: 'button',
+      role: 'menuitem',
+      className: 'ctx-menu-item' + (item.className ? ' ' + item.className : ''),
+    });
     if (item.icon) btn.appendChild(_createSvgIcon(item.icon));
     btn.appendChild(document.createTextNode(item.label));
-    btn.addEventListener('click', () => { menu.remove(); item.action(); });
+    btn.addEventListener('click', () => { closeMenu(false); item.action(); });
     menu.appendChild(btn);
+    menuButtons.push(btn);
   });
 
   document.body.appendChild(menu);
@@ -597,11 +669,37 @@ function showContextMenu(e, items) {
   menu.style.left = x + 'px';
   menu.style.top = y + 'px';
 
+  function closeMenu(restoreFocus) {
+    menu.remove();
+    cleanup();
+    if (restoreFocus && returnTarget && typeof returnTarget.focus === 'function' && document.contains(returnTarget)) {
+      returnTarget.focus();
+    }
+  }
   function dismiss(ev) {
-    if (!menu.contains(ev.target)) { menu.remove(); cleanup(); }
+    if (!menu.contains(ev.target)) closeMenu(false);
   }
   function onKey(ev) {
-    if (ev.key === 'Escape') { menu.remove(); cleanup(); }
+    if (ev.key === 'Escape') {
+      ev.preventDefault();
+      closeMenu(true);
+      return;
+    }
+    if (!menuButtons.length) return;
+    const idx = menuButtons.indexOf(document.activeElement);
+    if (ev.key === 'ArrowDown') {
+      ev.preventDefault();
+      menuButtons[(idx + 1) % menuButtons.length].focus();
+    } else if (ev.key === 'ArrowUp') {
+      ev.preventDefault();
+      menuButtons[(idx - 1 + menuButtons.length) % menuButtons.length].focus();
+    } else if (ev.key === 'Home') {
+      ev.preventDefault();
+      menuButtons[0].focus();
+    } else if (ev.key === 'End') {
+      ev.preventDefault();
+      menuButtons[menuButtons.length - 1].focus();
+    }
   }
   function cleanup() {
     document.removeEventListener('mousedown', dismiss, true);
@@ -611,12 +709,31 @@ function showContextMenu(e, items) {
     document.addEventListener('mousedown', dismiss, true);
     document.addEventListener('keydown', onKey, true);
   }, 0);
+  if (triggerEl && menuButtons.length) menuButtons[0].focus();
 }
 
 let _shortcutPlatformCache = null;
 
 function _resetShortcutPlatformCache() {
   _shortcutPlatformCache = null;
+}
+
+function _currentUiPlatform() {
+  return _shortcutPlatformCache || _navigatorShortcutPlatform();
+}
+
+function _revealActionLabel(platform) {
+  const p = platform || _currentUiPlatform();
+  if (p === 'mac') return 'Reveal in Finder';
+  if (p === 'win') return 'Show in Explorer';
+  return 'Show in Files';
+}
+
+function _revealedToastText(platform) {
+  const p = platform || _currentUiPlatform();
+  if (p === 'mac') return 'Revealed in Finder';
+  if (p === 'win') return 'Shown in Explorer';
+  return 'Opened containing folder';
 }
 
 function _normalizeShortcutPlatform(value) {
@@ -729,8 +846,14 @@ function _renderShortcutStrip(platform) {
 // ---- SHORTCUTS HELP OVERLAY ----
 async function toggleShortcutsHelp() {
   const existing = document.querySelector('.shortcuts-overlay');
-  if (existing) { existing.remove(); return; }
+  if (existing) {
+    const returnEl = existing._prevFocus;
+    existing.remove();
+    if (returnEl && typeof returnEl.focus === 'function' && document.contains(returnEl)) returnEl.focus();
+    return;
+  }
 
+  const prevFocus = document.activeElement;
   const platform = await _resolveShortcutPlatform();
   if (document.querySelector('.shortcuts-overlay')) return;
 
@@ -765,25 +888,53 @@ async function toggleShortcutsHelp() {
     ]},
   ];
 
-  const overlay = h('div', { className: 'shortcuts-overlay', role: 'dialog', 'aria-modal': 'true' });
+  const overlay = h('div', {
+    className: 'shortcuts-overlay',
+    role: 'dialog',
+    'aria-modal': 'true',
+    'aria-labelledby': 'shortcuts-modal-title',
+  });
+  overlay._prevFocus = prevFocus;
+  const closeModal = () => {
+    overlay.remove();
+    if (prevFocus && typeof prevFocus.focus === 'function' && document.contains(prevFocus)) {
+      prevFocus.focus();
+    }
+  };
   const card = h('div', { className: 'shortcuts-card' });
-  card.appendChild(textEl('h2', 'Keyboard Shortcuts', 'shortcuts-title'));
+  const header = h('div', { className: 'shortcuts-header' });
+  header.appendChild(h('h2', { id: 'shortcuts-modal-title', className: 'shortcuts-title' }, 'Keyboard Shortcuts'));
+  const closeBtn = h('button', { type: 'button', className: 'shortcuts-close', 'aria-label': 'Close shortcuts help' }, svgIcon(ICONS.close));
+  closeBtn.addEventListener('click', closeModal);
+  header.appendChild(closeBtn);
+  card.appendChild(header);
 
-  for (const group of groups) {
-    card.appendChild(textEl('h3', group.label, 'shortcuts-group'));
+  const colsWrap = h('div', { className: 'shortcuts-columns' });
+  const leftCol = h('div', { className: 'shortcuts-col' });
+  const rightCol = h('div', { className: 'shortcuts-col' });
+  groups.forEach((group, idx) => {
+    const targetCol = (idx === 0 || idx === 3) ? leftCol : rightCol;
+    targetCol.appendChild(textEl('h3', group.label, 'shortcuts-group'));
     const grid = h('div', { className: 'shortcuts-grid' });
     for (const row of group.rows) {
       grid.appendChild(_renderShortcutKeycaps(row.keys, platform));
       grid.appendChild(textEl('span', row.action, 'shortcut-action'));
     }
-    card.appendChild(grid);
-  }
+    targetCol.appendChild(grid);
+  });
+  colsWrap.appendChild(leftCol);
+  colsWrap.appendChild(rightCol);
+  card.appendChild(colsWrap);
+
+  const footer = h('div', { className: 'shortcuts-footer' });
+  footer.appendChild(textEl('span', 'Platform-aware shortcuts'));
+  footer.appendChild(textEl('span', 'Esc to close'));
+  card.appendChild(footer);
 
   overlay.appendChild(card);
   document.body.appendChild(overlay);
 
-  overlay.addEventListener('click', (e) => { if (e.target === overlay) overlay.remove(); });
-  overlay.addEventListener('keydown', (e) => { if (e.key === 'Escape') overlay.remove(); });
-  overlay.setAttribute('tabindex', '-1');
-  overlay.focus();
+  overlay.addEventListener('click', (e) => { if (e.target === overlay) closeModal(); });
+  overlay.addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.preventDefault(); closeModal(); } });
+  closeBtn.focus();
 }

@@ -498,7 +498,7 @@ class TestAppJsFeatureMarkers:
         js = read_gui_js()
         assert "_libraryAlbumCache" in js
         assert "_getLibraryAlbums" in js
-        assert "_renderAlbumCardsBatch" in js
+        assert "_appendMissingAlbumCards" in js
         assert "requestAnimationFrame" in js
         assert "_failedAlbumArtUrls" in js
 
@@ -658,3 +658,136 @@ class TestLibraryScanStatusLabel:
         assert "phase === 'discovering'" in js
         assert "phase === 'error'" in js
         assert "previous library kept" in js
+
+
+class TestAssetCacheBustVersion:
+    def test_asset_version_is_stable_between_requests(self, tmp_path, monkeypatch):
+        from tidal_dl import gui
+
+        for name in gui._BUSTED_ASSETS:
+            (tmp_path / name).write_text("/* asset */", encoding="utf-8")
+        monkeypatch.setattr(gui, "_STATIC_DIR", tmp_path)
+
+        first = gui._asset_version()
+
+        assert first.startswith(gui._APP_VERSION)
+        assert gui._asset_version() == first
+
+    def test_asset_version_changes_when_an_asset_mtime_changes(self, tmp_path, monkeypatch):
+        import os
+
+        from tidal_dl import gui
+
+        for name in gui._BUSTED_ASSETS:
+            (tmp_path / name).write_text("/* asset */", encoding="utf-8")
+        monkeypatch.setattr(gui, "_STATIC_DIR", tmp_path)
+        before = gui._asset_version()
+
+        os.utime(tmp_path / "views.js", (2_000_000_000, 2_000_000_000))
+
+        assert gui._asset_version() != before
+
+    def test_index_does_not_bust_assets_by_clock(self):
+        source = (Path(__file__).resolve().parents[1] / "tidal_dl" / "gui" / "__init__.py").read_text()
+        assert "v = str(int(time.time()))" not in source
+        assert "v = _asset_version()" in source
+
+
+class TestUxImprovements:
+    def test_mobile_drawer_and_responsive_lyrics_present(self):
+        html = (STATIC_DIR / "index.html").read_text()
+        css = (STATIC_DIR / "style.css").read_text()
+        assert 'id="mobile-nav-toggle"' in html
+        assert 'id="sidebar-backdrop"' in html
+        assert ".sidebar.open" in css
+        mobile_block = css.split("@media (max-width: 768px)")[1]
+        assert ".lyrics-panel" in mobile_block
+        assert "left: 0;" in mobile_block
+
+    def test_accessibility_and_scrubber_contracts(self):
+        html = (STATIC_DIR / "index.html").read_text()
+        js = read_gui_js()
+        css = (STATIC_DIR / "style.css").read_text()
+        assert 'id="progress-hover-tip"' in html
+        assert ".progress-hover-tip" in css
+        assert 'id="progress-bar" role="slider" tabindex="0"' in html
+        assert 'id="vol-slider" role="slider" tabindex="0"' in html
+        assert "setAttribute('aria-current', 'page')" in js
+
+    def test_search_clear_track_more_djai_link_and_downloads_alignment(self):
+        js = read_gui_js()
+        css = (STATIC_DIR / "style.css").read_text()
+        assert ".search-clear" in css
+        assert "function _attachSearchClearButton(" in js
+        assert ".track-more-btn" in css
+        assert "className: 'track-more-btn'" in js
+        assert ".djai-modules-docs" in css
+        assert "⬆ " not in js
+        assert "ICONS.arrowUp" in js
+        for sel in (".dl-active-header", ".dl-history-header"):
+            bodies = _css_rule_bodies(css, sel)
+            assert any("max-width: 700px" in b for b in bodies)
+
+    def test_phase2_controls_density_contracts(self):
+        js = read_gui_js()
+        css = (STATIC_DIR / "style.css").read_text()
+        for cls in (".sort-segmented", ".track-art-fallback", ".pill-count", ".upgrade-summary-pills", ".upgrade-jump-badges"):
+            assert cls in css, f"Missing CSS rule {cls}"
+        assert "className: 'sort-segmented'" in js
+        assert "function _createTrackArtFallback(" in js
+        assert "'pill-count'" in js
+        assert "upgrade-jump-badges" in js
+        assert "ICONS.externalLink" in js
+        assert "ICONS.layers" in js
+        assert "ICONS.refresh" in js
+
+    def test_phase3_queue_panel_contracts(self):
+        html = (STATIC_DIR / "index.html").read_text()
+        js = read_gui_js()
+        css = (STATIC_DIR / "style.css").read_text()
+        assert 'id="queue-toolbar"' in html
+        assert 'id="queue-shuffle"' in html
+        for cls in (".queue-toolbar", ".queue-played-toggle", ".queue-item-actions", ".queue-item-art-wrap"):
+            assert cls in css, f"Missing CSS rule {cls}"
+        assert "function _shuffleUpNext(" in js
+        assert "queue-played-toggle" in js
+        assert "queue-item-actions" in js
+        assert "Confirm clear?" in js
+
+    def test_phase4_search_track_row_and_context_menu_contracts(self):
+        js = read_gui_js()
+        css = (STATIC_DIR / "style.css").read_text()
+        for cls in (".search-kbd-hint", ".ctx-menu-header", ".ctx-menu-section"):
+            assert cls in css, f"Missing CSS rule {cls}"
+        assert "search-kbd-hint" in js
+        assert "type: 'header'" in js
+        assert "'Go to Artist'" in js
+        assert "'Add to Favorites'" in js
+        assert "'Remove from Favorites'" in js
+
+    def test_phase5_downloads_contracts(self):
+        js = read_gui_js()
+        css = (STATIC_DIR / "style.css").read_text()
+        for cls in (
+            ".dl-summary-sub",
+            ".dl-empty-card",
+            ".dl-progress-determinate",
+            ".dl-filter-pills",
+            ".dl-reveal-btn",
+            ".dl-error-line",
+        ):
+            assert cls in css, f"Missing CSS rule {cls}"
+        assert "ICONS.folder" in js
+        assert "function _updateDlSummary(" in js
+        assert "dl-progress-determinate" in js
+
+    def test_phase6_player_scrubber_and_shortcuts_contracts(self):
+        html = (STATIC_DIR / "index.html").read_text()
+        js = read_gui_js()
+        css = (STATIC_DIR / "style.css").read_text()
+        assert 'id="progress-hover-line"' in html
+        for cls in (".progress-hover-line", ".shortcuts-columns", ".shortcuts-footer", 'queue-toggle[aria-expanded="true"]'):
+            assert cls in css, f"Missing CSS rule {cls}"
+        assert "progressHoverLine" in js
+        assert "shortcuts-columns" in js
+        assert "shortcuts-footer" in js

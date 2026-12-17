@@ -4,8 +4,8 @@ import sqlite3
 
 import pytest
 
-from tidal_dl.helper.library_db import LibraryDB
 from tidal_dl.gui.services.edition_advice_policy import fingerprint
+from tidal_dl.helper.library_db import LibraryDB
 
 
 @pytest.fixture
@@ -26,9 +26,8 @@ class TestEditionAdviceSchema:
         }
         assert "edition_advice" in names
 
-    def test_schema_version_is_11(self, db):
-        assert LibraryDB._SCHEMA_VERSION == 11
-        assert db._conn.execute("PRAGMA user_version").fetchone()[0] == 11
+    def test_schema_version_is_current(self, db):
+        assert db._conn.execute("PRAGMA user_version").fetchone()[0] == LibraryDB._SCHEMA_VERSION
 
 
 class TestEditionAdviceCrud:
@@ -128,4 +127,4 @@ class TestEditionAdviceCrud:
         finally:
             migrated.close()
         assert "edition_advice" in names
-        assert version == 11
+        assert version == LibraryDB._SCHEMA_VERSION

@@ -12,18 +12,23 @@ from tidal_dl.helper.path import path_config_base
 logger = logging.getLogger("music-dl.download.registry")
 
 
-def register_downloaded_track(file_path: pathlib.Path | str) -> None:
-    """Register a newly downloaded track in the library DB."""
+def register_downloaded_track(file_path: pathlib.Path | str) -> bool:
+    """Register a newly downloaded track in the library DB.
+
+    Returns True only when the row committed, so callers that need to know
+    (upgrade finalization) do not have to infer success from row contents.
+    Callers that only want best-effort indexing can ignore the result.
+    """
     try:
-        from tidal_dl.gui.api.library import _read_metadata
+        from tidal_dl.helper.library_scanner import read_metadata
 
         fp = pathlib.Path(file_path) if not isinstance(file_path, pathlib.Path) else file_path
         if not fp.is_file():
-            return
+            return False
 
-        meta = _read_metadata(fp)
+        meta = read_metadata(fp)
         if not meta:
-            return
+            return False
         try:
             st = fp.stat()
             identity = {
@@ -69,3 +74,5 @@ def register_downloaded_track(file_path: pathlib.Path | str) -> None:
             db.close()
     except Exception:
         logger.debug("Could not register downloaded track", exc_info=True)
+        return False
+    return True

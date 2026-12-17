@@ -163,7 +163,7 @@ app.add_middleware(TokenRefreshMiddleware)             # 4th registered → runs
 |-------|-----------|-------------|
 | 1 | `TokenRefreshMiddleware` | Calls `Tidal()._ensure_token_fresh()` on Tidal-facing paths (`/api/search`, `/api/download`, `/api/playlists`) via `asyncio.to_thread`. Skips `/api/playback` so a download worker holding `_token_fresh_lock` cannot freeze local file serving. Fails silently; the route retries once on a Tidal 401. |
 | 2 | `CORSMiddleware` | Allows `http://localhost:{port}` and `http://127.0.0.1:{port}` only |
-| 3 | `CSRFMiddleware` | Validates `X-CSRF-Token` header on POST/PATCH/DELETE. Uses `secrets.compare_digest()`. Exempts GET/HEAD/OPTIONS. |
+| 3 | `CSRFMiddleware` / `UISecretMiddleware` | Validates `X-Music-DL-UI` (or `X-CSRF-Token`) on POST/PATCH/DELETE and every `/api/auth` route. Host must be the exact `localhost:port` or `127.0.0.1:port`. |
 | 4 | `HostValidationMiddleware` | Rejects requests with Host header not in `{localhost, 127.0.0.1}:{port}`. DNS rebinding defense. |
 
 ---
@@ -175,8 +175,8 @@ All security logic in `gui/security.py`.
 ### CSRF
 
 - Token: 32-byte URL-safe random, generated at server startup
-- Injected into `index.html` via `<meta name="csrf-token" content="__CSRF_TOKEN__">` replacement
-- Frontend sends as `X-CSRF-Token` header on all mutations
+- Per-launch secret is **not** injected into `index.html`. On loopback, GET `/` sets a `music_dl_ui` cookie; the webview or Tauri `get_ui_secret` command supplies `X-Music-DL-UI`. Bind-all does not set that cookie.
+- Frontend sends `X-Music-DL-UI` (and `X-CSRF-Token` as an alias) on API calls. Tokens are never returned from any endpoint.
 - Timing-safe comparison via `secrets.compare_digest()`
 - `/api/bot/*` is exempt from browser CSRF and instead requires bearer auth.
 
@@ -489,6 +489,22 @@ The failed-history renderer shows the stored terminal reason beside `Failed` and
 - After 50 consecutive successes: halve delay back toward baseline
 - Per-session, not persisted
 
+### Trash fallback
+
+`upgrade_jobs.trash_file` checks for an Aqua login session with `launchctl managername`
+(cached, no AppleScript). With a session it asks Finder to trash the file and keeps a
+10 s timeout so an Automation prompt can be answered; a refused or unanswered delete
+leaves the file in place, never a permanent delete. Without a session it removes the file
+directly, so headless processes do not pay a timeout per duplicate.
+
+### Registration result
+
+`register_downloaded_track(path)` returns `bool`: `True` only when the library row
+committed, `False` when it swallowed an error. Upgrade finalization treats `False` as a
+failed job with a retryable reason; download paths that only index best-effort keep
+ignoring the return value. A caller that holds an open write transaction must commit it
+before registering, because registration opens its own connection.
+
 ### Checkpoint / Resume
 
 `DownloadCheckpoint` (in `helper/checkpoint.py`):
@@ -681,14 +697,27 @@ class BaseConfig(Generic[ConfigModelT]):
 | `format_track` | str | template | Download path template for tracks |
 | `playlist_sync_enabled` | bool | `false` | Playlist sync does not run unless this is set |
 | `playlist_sync_dry_run` | bool | `true` | Report only; queue and append stay idle |
+| `playlist_sync_poll_minutes` | int | `15` | Minutes between cycles once a scheduler runs them |
 | `playlist_sync_max_per_cycle` | int | `5` | Download cap for one cycle |
 | `playlist_sync_max_per_day` | int | `30` | Download cap per local day |
-| `playlist_sync_allowlist` | list | `[]` | Empty includes every created playlist |
+| `playlist_sync_gap_sec_min` | float | `30` | Shortest wait between sync downloads |
+| `playlist_sync_gap_sec_max` | float | `60` | Longest wait between sync downloads (the two are swapped if reversed) |
+| `playlist_sync_allowlist` | list | `[]` | Empty includes every created playlist. Case-insensitive name match |
 | `playlist_sync_plex_url` | str | `""` | Plex base URL. Empty leaves the Plex step off |
 | `playlist_sync_plex_section_id` | str | `""` | Music library section key. Empty leaves the Plex step off |
 | `playlist_sync_plex_local_prefix` | str | `""` | Local path prefix mapped onto the server prefix |
 | `playlist_sync_plex_server_prefix` | str | `""` | Path prefix Plex sees for those files |
 | `playlist_sync_plex_scan_timeout_sec` | int | `600` | Seconds to wait for one scanned file to appear |
+
+Nothing schedules a cycle yet, and there is no API route or UI for one. `music-dl playlist-sync --dry-run` runs one cycle by hand. It forces `dry_run` on whatever the settings say, so it never downloads from Tidal and never writes to Plex. The only file it writes is the sync ledger, `playlist_sync.db` in the config folder. It prints one line per planned change (`would download:`, `would add:`, `would remove:`) and exits `0`, or `2` if the cycle halted. Without `--dry-run` the command refuses to run and exits `2`. `music-dl sync` is a different, interactive command and ignores these settings.
+
+When the same recording shows up twice in one source playlist, the second copy is reported as `duplicate_in_source` and marked for review. It is not planned as a second Plex add or a second download.
+
+### Download share check
+
+Before a cycle downloads anything, it checks that `download_base_path` exists, is writable, and is a mount point (on macOS, any volume other than the startup disk counts). It never creates the folder. If the check fails, the cycle stops with `halted_reason="download_path_unavailable"` and does nothing else.
+
+`scripts/playlist_sync_share_recover.sh` is an optional helper for a scheduler to run before a cycle when the download folder is an SMB share. It lists the mountpoint once. If the listing hangs, it unmounts once, remounts once with the saved login, and lists again. It never loops. Configure it only through environment variables: `MUSIC_DL_SHARE_MOUNTPOINT` (required), `MUSIC_DL_SHARE_URL` (`smb://USER@SERVER/SHARE`, no password), the timeout variables, and `MUSIC_DL_SHARE_LOG`. Exit codes: `0` healthy, `10` not mounted and no URL, `11` permission denied, `20` recovery ran and the share still fails, `21` bad config, missing saved login, or a timeout. The script header lists every variable and default. Nothing in the app calls it yet, and its remount path uses macOS tools (`diskutil`, `osascript`, the login keychain).
 
 ### Plex writer
 
@@ -768,11 +797,123 @@ except (json.JSONDecodeError, KeyError):
 3. **Downloads never fail silently.** Every error broadcasts via SSE and logs. DB persistence failure must not prevent the broadcast.
 4. **Token refresh is opportunistic.** Middleware checks local expiry before explicit Tidal-facing requests. The browser does not run a background keepalive, and failure is not fatal — the request will surface the real error.
 5. **Localhost request boundary.** Browser mode binds `127.0.0.1`. Docker binds
-   the container listener to `0.0.0.0`, but Host and CORS validation still
-   accept localhost origins only; direct LAN use is unsupported.
+   the container listener to `0.0.0.0` only when `MUSIC_DL_BIND_ALL=1` and
+   `MUSIC_DL_UI_SECRET` is set. Host must match the exact `host:port`. CORS
+   stays localhost-only and is not permissive. Direct LAN use is unsupported.
 6. **Migrations are additive.** `ALTER TABLE ADD COLUMN`. Never drop, rename, or restructure. Schema grows forward.
 7. **Config corruption is recoverable.** `.bak` fallback, tolerant deserialization, defaults for missing fields.
 8. **NAS mounts are unreliable.** Reconnect on staleness, run I/O off the event loop, use WAL + short write transactions. Do not hold the SQLite writer lock across grouping, scans, or downloads; `busy_timeout` is only a last-resort wait.
 9. **Audio path is sacred.** No Web Audio API, no signal processing. Files stream bit-perfect from disk to browser `<audio>` element.
 10. **Rate limits are respected.** Exponential backoff on 429, recovery on sustained success. Never retry immediately.
 11. **Library cache rows survive until a scan traversal succeeds.** Do not clear, age, or prune `scanned` rows at scan start. Sweep skipped or stale paths only after a complete walk. Interrupted or failed scans leave the previous good cache intact. Do not hold a writer transaction across filesystem walks or tag reads. Scan status must expose a named phase and increment `scanned` during discovery. Do not re-read tags for already-tagged rows with real identity; walk before leftover placeholder repair.
+
+---
+
+## 14. Diagnosing a Stalled Queue
+
+`GET /api/server/health` is the one request to start with. It needs no UI secret
+and answers in milliseconds even while a writer holds the database, because it
+reads a `mode=ro` connection with a 100 ms busy timeout and never creates,
+migrates or repairs `library.db`.
+
+```sh
+curl -s http://127.0.0.1:8765/api/server/health | jq .diagnostics
+```
+
+### Fields
+
+| Field | Meaning |
+|---|---|
+| `workers.expected` | Worker threads captured when the pool started (settings are not reread per probe) |
+| `workers.live` | Threads whose `is_alive()` is true right now |
+| `workers.in_flight` | Jobs currently executing a transfer or indexing step |
+| `workers.paused` / `cancel_all` | Queue paused / cancel-all acknowledgment in progress |
+| `workers.last_claim_at` | Wall-clock time a worker last claimed a row |
+| `workers.last_completion_at` | Wall-clock time a terminal state last committed. A failed commit does not move it |
+| `workers.seconds_since_progress` | Monotonic seconds since resume, last claim, or last completion |
+| `queue.queued` / `active` / `running` / `indexing` / `retrying` / `paused` | Job counts by status |
+| `queue.oldest_queued_age_s` | Age of the oldest queued job, `null` when nothing is queued |
+| `queue.oldest_active_age_s` | How long the oldest active job has been running |
+| `queue.failed_last_24h` / `unavailable_last_24h` / `interrupted_last_24h` | Terminal failure counts by kind; `error` is a failed attempt, `unavailable` a provider or file gap, `interrupted` a restart artifact |
+| `queue.last_failure_at` | Most recent of those failures. No messages: error text can contain paths |
+| `scan.phase` / `scanned` / `total` / `error` | Current scan progress; `error` is a boolean only |
+| `scan.last_success_at` | Persisted in `library_meta`, so it survives restarts. Not updated by unreachable roots, cancellation or failure |
+| `reconcile.*` | Same shape for the path reconcile pass |
+| `locks.*` | Bounded `BEGIN IMMEDIATE` acquisition and process-writer-lock counters; connection-initialization lock errors are not counted |
+
+### Signals
+
+`signals` lists evidence, not a verdict. Empty means no evidence of a stall.
+
+| Signal | Condition | Next step |
+|---|---|---|
+| `paused` | Queue paused | `POST /api/downloads/resume` if unintended |
+| `cancelling` | Cancel-all acknowledgment in progress | Wait; workers ack cancels before claiming |
+| `workers_dead` | `live < expected` | Restart the server; a worker thread died. Check the log for the thread name `download-worker-N` |
+| `queue_not_advancing` | Backlog with no active job, no claim or completion for 120 s, workers alive, not paused or cancelling | Inspect `locks.retries`/`exhausted`; check the log for `download worker deferred claim` |
+| `db_contention` | A `BEGIN IMMEDIATE` is waiting, or exhausted its retries within the last 5 minutes | Find the long writer: scans, grouping or post-download indexing. Lifetime counters stay visible after the signal clears |
+
+A worker stuck inside a long transfer keeps `in_flight > 0`, so the queue is not
+called stalled. Use `queue.oldest_active_age_s` and `workers.last_completion_at`
+to spot it.
+
+### Worked example
+
+```text
+workers: live 3/3, in_flight 0, seconds_since_progress 540
+queue:   queued 12, active 0, oldest_queued_age_s 530
+locks:   retries 41, exhausted 4, last_exhausted_at 12s ago
+signals: ["queue_not_advancing", "db_contention"]
+```
+
+Read it as: workers are alive but have not claimed for nine minutes, and write
+acquisition is failing. Look for a long-running writer (a scan holding a
+transaction, or grouping over a large library) rather than restarting the queue.
+
+### Cancellation under lock contention
+
+`POST /api/downloads/cancel` scopes targeted cancellation to the eligible
+non-terminal `download_jobs.id` rows visible when the request arrives (excluding
+upgrades already past the irrevocable `indexing` boundary):
+
+- **Known targets under `BEGIN IMMEDIATE` contention**: Returns `HTTP 200` with
+  `{"status": "deferred", "count": 0, "active_count": ..., "deferred": true}`.
+  In-memory cancel intent stays keyed to those original `job_id`s (or a
+  `_cancel_generation`-guarded `_cancel_all_pending` flag for Cancel All), so
+  delayed retry resolution never poisons a later requeued job for the same
+  `track_id`.
+- **Target read itself blocked by SQLite contention**: Raises
+  `CancelTargetBusyError`, mapped to `HTTP 503` with `Retry-After: 1` instead
+  of recording an unbounded future track-level cancel.
+- **Empty `track_ids=[]`**: Returns `HTTP 200` with `count: 0` (never triggers
+  Cancel All).
+- **UI reconciliation**: Deferred responses surface `"Cancellation pending..."`
+  and reconcile via SSE/queue snapshots rather than prematurely reporting
+  completion.
+- **Ticketed ordering and superseded cancels**: Each enqueue or cancellation
+  captures monotonic sequence cutoffs so delayed cancel requests never cancel
+  newly requeued work, returning `superseded: true` when overtaken by a fresher
+  enqueue.
+
+### Verified cross-device transfers
+
+`safe_copy_file()` and `safe_move_file()` in `tidal_dl/download/files.py` guard
+against silent corruption on SMB/network mounts (`errno.EXDEV` / `winerror == 17`
+where `shutil.move` falls back to `fcopyfile`):
+
+- Copies stream to a sibling `.{name}.{hex}.part` file, flush and `os.fsync()`
+  to storage, and verify both byte size and full SHA-256 readback digest before
+  `os.replace()` (removing only the temporary `.part` file on mismatch and
+  leaving existing destinations untouched).
+- `safe_move_file()` attempts same-filesystem `os.replace()` first and falls back
+  to verified `safe_copy_file()` before unlinking the source, failing closed if
+  verification raises `OSError`.
+- `_segments_merge()` flushes and `os.fsync()`s assembled DASH/HLS targets before
+  moving them into the library.
+
+### Windows PID verification for managed processes
+
+Sidecar and Discord bot lifecycle management verifies recorded PIDs against their
+recorded start time / executable identity before reusing or terminating processes,
+preventing recycled Windows PIDs from matching unrelated host processes across
+restarts.
