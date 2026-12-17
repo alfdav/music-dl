@@ -90,7 +90,7 @@ jobs:
         run: >-
           uv run --project tidaldl-py --extra test python -m pytest
           tidaldl-py/tests
-          tests/test_qa_workflow.py
+          tests
           -q
 
       - name: Build Python package
