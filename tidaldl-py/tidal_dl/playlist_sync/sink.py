@@ -1,4 +1,4 @@
-"""Plex sink protocol. A missing return is success so older fakes keep working."""
+"""Plex sink protocol. Every adapter returns an AppendResult."""
 
 from __future__ import annotations
 
@@ -17,11 +17,10 @@ class PlexSink(Protocol):
         name: str,
         tracks: list[Track],
         paths: Sequence[str | None] | None = None,
-    ) -> AppendResult | None:
+    ) -> AppendResult:
         """Append tracks. Never remove or reorder existing rows.
 
-        ``paths`` is the local file for each track, in the same order. A None
-        return means the append succeeded.
+        ``paths`` is the local file for each track, in the same order.
         """
 
     def find(self, track: Track) -> list[Track]:
@@ -37,8 +36,8 @@ class NullPlexSink:
         name: str,
         tracks: list[Track],
         paths: Sequence[str | None] | None = None,
-    ) -> None:
-        return None
+    ) -> AppendResult:
+        return AppendResult(status="added")
 
     def find(self, track: Track) -> list[Track]:
         return []

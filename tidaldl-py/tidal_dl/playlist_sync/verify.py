@@ -5,15 +5,9 @@ from __future__ import annotations
 import re
 from typing import Protocol
 
-from tidal_dl.playlist_sync.matcher import (
-    isrc_key,
-    lead_artist,
-    normalize_artist,
-    normalize_title,
-    strip_accents,
-    strip_safe_suffixes,
-)
+from tidal_dl.playlist_sync.matcher import strip_accents, strip_safe_suffixes
 from tidal_dl.playlist_sync.models import VerifyResult
+from tidal_dl.playlist_sync.recording import DOUBT_LENGTH_SEC, SAME_LENGTH_SEC, compare
 
 # Markers that make a candidate a different recording unless the source has them too.
 VERSION_MARKERS: tuple[str, ...] = (
@@ -81,13 +75,12 @@ def markers_in(title: str, version: str = "", album: str = "") -> set[str]:
     return {name for name, pattern in _MARKER_PATTERNS if pattern.search(text)}
 
 
-def _duration_state(source: _Side, candidate: _Side) -> str:
-    if source.duration is None or candidate.duration is None:
+def _duration_state(delta: float | None) -> str:
+    if delta is None:
         return "missing"
-    delta = abs(float(source.duration) - float(candidate.duration))
-    if delta <= 3:
+    if delta <= SAME_LENGTH_SEC:
         return "ok"
-    if delta <= 5:
+    if delta <= DOUBT_LENGTH_SEC:
         return "borderline"
     return "reject"
 
@@ -99,22 +92,13 @@ def verify(source_track: _Side, candidate: _Side) -> VerifyResult:
     "Lead"). Without an ISRC match the full artist rule applies. Equal ISRCs
     with a different lead artist or a different title go to review.
     """
-    full_artist_ok = bool(normalize_artist(source_track.artist)) and (
-        normalize_artist(source_track.artist) == normalize_artist(candidate.artist)
+    evidence = compare(source_track, candidate)
+    artist_ok = (bool(evidence.source_artist) and evidence.artist_equal) or (
+        evidence.isrc_equal and bool(evidence.source_lead) and evidence.lead_equal
     )
-    lead_ok = bool(lead_artist(source_track.artist)) and (
-        lead_artist(source_track.artist) == lead_artist(candidate.artist)
-    )
-    title_ok = bool(normalize_title(source_track.title)) and (
-        normalize_title(source_track.title) == normalize_title(candidate.title)
-    )
-    source_isrc = isrc_key(source_track.isrc)
-    candidate_isrc = isrc_key(candidate.isrc)
-    isrc_equal = bool(source_isrc) and source_isrc == candidate_isrc
-    isrc_conflict = bool(source_isrc) and bool(candidate_isrc) and source_isrc != candidate_isrc
-    isrc_ok = isrc_equal
-    artist_ok = full_artist_ok or (isrc_equal and lead_ok)
-    duration_state = _duration_state(source_track, candidate)
+    title_ok = evidence.title_equal
+    isrc_ok = evidence.isrc_equal
+    duration_state = _duration_state(evidence.duration_delta)
     duration_ok = duration_state == "ok"
     source_markers = markers_in(source_track.title, source_track.version, source_track.album)
     candidate_markers = markers_in(candidate.title, candidate.version, candidate.album)
@@ -124,16 +108,16 @@ def verify(source_track: _Side, candidate: _Side) -> VerifyResult:
     if not version_ok:
         confidence = "reject"
         reasons.append("version_marker")
-    elif isrc_conflict:
+    elif evidence.isrc_conflict:
         confidence = "reject"
         reasons.append("isrc_mismatch")
-    elif isrc_equal and not artist_ok:
+    elif evidence.isrc_equal and not artist_ok:
         confidence = "review"
         reasons.append("isrc_artist_mismatch")
     elif not artist_ok:
         confidence = "reject"
         reasons.append("artist_mismatch")
-    elif isrc_equal and not title_ok:
+    elif evidence.isrc_equal and not title_ok:
         # Same recording code, different title, e.g. "(Live)" on one side only.
         confidence = "review"
         reasons.append("isrc_title_mismatch")

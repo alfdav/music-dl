@@ -31,7 +31,7 @@ from tidal_dl.playlist_sync.config import PlaylistSyncConfig, load_config
 from tidal_dl.playlist_sync.cycle import run_cycle
 from tidal_dl.playlist_sync.ledger import Ledger
 from tidal_dl.playlist_sync.matcher import normalize_playlist_name
-from tidal_dl.playlist_sync.models import DownloadResult, Track
+from tidal_dl.playlist_sync.models import AppendResult, DownloadResult, Track
 from tidal_dl.playlist_sync.plex_client import PlexClient, PlexError, PlexWriteBlocked
 from tidal_dl.playlist_sync.plex_sink import PlexWriterSink, _folder, _under, build_plex_sink
 from tidal_dl.playlist_sync.plex_token import PlexToken, resolve_plex_token, save_plex_token_file
@@ -1429,8 +1429,9 @@ def test_missing_downloaded_file_is_reviewed_once_per_cycle(tmp_path: Path):
         def list_tracks(self, _name: str) -> list[Track]:
             return []
 
-        def append(self, _name: str, _tracks: list[Track], paths=None) -> None:
+        def append(self, _name: str, _tracks: list[Track], paths=None) -> AppendResult:
             self.appends += 1
+            return AppendResult(status="added")
 
         def find(self, _track: Track) -> list[Track]:
             return []
@@ -1639,25 +1640,31 @@ def test_plex_unavailable_halt_does_not_leave_an_added_entry():
     from types import SimpleNamespace
 
     from tidal_dl.playlist_sync import cycle
-    from tidal_dl.playlist_sync.models import AppendResult
+    from tidal_dl.playlist_sync.models import AppendResult, PlaylistReport
+    from tidal_dl.playlist_sync.verdict import Action, LedgerStatus, Outcome, Provenance, Verdict
 
-    entry = {"action": "append", "status": "added"}
+    track = _track("tidal", "1001", "Example Song", duration=180)
+    verdict = Verdict(
+        track=track,
+        action=Action.APPEND,
+        outcome=Outcome.MATCHED_LOCAL,
+        confidence="confirmed",
+        provenance=Provenance.LOCAL_LIBRARY,
+        ledger=LedgerStatus.MATCHED_LOCAL,
+    )
+    settled = cycle._settle_append(
+        verdict, AppendResult(status="plex_unavailable", detail="PlexError: 500 GET")
+    )
+    assert settled.action is Action.HALTED
+    assert settled.outcome is Outcome.PLEX_UNAVAILABLE
+
     halted: list[str] = []
     work = SimpleNamespace(
-        report=SimpleNamespace(added=[entry]),
-        governor=SimpleNamespace(halt=halted.append),
+        report=SimpleNamespace(added=[]),
+        deps=SimpleNamespace(governor=SimpleNamespace(halt=halted.append)),
     )
-    track = _track("tidal", "1001", "Example Song", duration=180)
-    cycle._finish_append(
-        work,
-        entry,
-        track,
-        "playlist a",
-        AppendResult(status="plex_unavailable", detail="PlexError: 500 GET"),
-        report=SimpleNamespace(),
-        local_path=None,
-        pending_status="pending_plex",
-    )
+    entry = cycle._record(work, PlaylistReport(name="playlist a"), cycle._Progress(), settled)
+
     assert halted == ["plex_unavailable"]
     assert work.report.added == []
     assert entry["status"] == "plex_unavailable"

@@ -30,6 +30,11 @@ def status_code_of(exc: BaseException) -> int | None:
     return None
 
 
+def is_halt_status(status: int | None) -> bool:
+    """True for the HTTP statuses that stop the cycle instead of retrying."""
+    return status in _HALT_STATUSES
+
+
 class Governor:
     def __init__(
         self,
