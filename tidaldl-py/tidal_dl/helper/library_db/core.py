@@ -104,6 +104,11 @@ class LibraryDBCore:
         self._path = db_path
         self._conn: sqlite3.Connection | None = None
 
+    @property
+    def path(self) -> pathlib.Path:
+        """File this connection belongs to; used to identify a cached db."""
+        return self._path
+
     def open(self) -> None:
         try:
             self._open_existing_or_new()
@@ -564,6 +569,41 @@ class LibraryDBCore:
                 member_titles_json TEXT NOT NULL DEFAULT '{}'
             )"""
         )
+
+    def check_alive(self) -> bool:
+        """Probe the connection without raising; False means reopen."""
+        if self._conn is None:
+            return False
+        try:
+            self._conn.execute("SELECT 1")
+        except Exception:  # noqa: BLE001
+            return False
+        return True
+
+    def wal_checkpoint(self) -> None:
+        """Fold WAL pages back into the database file at shutdown."""
+        assert self._conn
+        self._conn.execute("PRAGMA wal_checkpoint(PASSIVE)")
+
+    def count_paths_under_prefix(self, prefix: str) -> int:
+        """Stored scanned rows whose path sits under a directory prefix."""
+        assert self._conn
+        row = self._conn.execute(
+            "SELECT COUNT(*) FROM scanned WHERE path LIKE ? || '/%'",
+            (prefix,),
+        ).fetchone()
+        return int(row[0]) if row else 0
+
+    def rewrite_volume_prefix(self, old_prefix: str, new_prefix: str) -> None:
+        """Rewrite a remounted volume's stored prefix across every path column."""
+        assert self._conn
+        for statement in (
+            "UPDATE scanned SET path = replace(path, ?, ?) WHERE path LIKE ? || '/%'",
+            "UPDATE play_events SET path = replace(path, ?, ?) WHERE path LIKE ? || '/%'",
+            "UPDATE favorites SET path = replace(path, ?, ?) WHERE path IS NOT NULL AND path LIKE ? || '/%'",
+        ):
+            self._conn.execute(statement, (old_prefix, new_prefix, old_prefix))
+        self.commit()
 
     def release_transaction(self) -> None:
         """End a leftover read or implicit transaction before slow work."""

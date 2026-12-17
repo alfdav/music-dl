@@ -255,13 +255,7 @@ def resolve_play_request(
                 db = LibraryDB(Path(path_config_base()) / "library.db")
                 try:
                     db.open()
-                    placeholders = ",".join("?" * len(validated_paths))
-                    rows = db._conn.execute(
-                        f"SELECT path, title, artist, duration FROM scanned "
-                        f"WHERE path IN ({placeholders})",
-                        validated_paths,
-                    ).fetchall()
-                    for row in rows:
+                    for row in db.tracks_meta_by_paths(validated_paths):
                         meta_by_path[row["path"]] = {
                             "title": row["title"] or Path(row["path"]).stem,
                             "artist": row["artist"] or "",

@@ -987,19 +987,17 @@ class PathReconciler:
 
     def _backfill_null_identity(self, current: dict[str, _DirInfo]) -> int:
         """Stat live NULL-identity rows this walk can see. One pass per row."""
-        conn = getattr(self.db, "_conn", None)
         backfill = getattr(self.db, "backfill_file_identity", None)
-        if conn is None or backfill is None:
+        pending_paths = getattr(self.db, "paths_missing_file_size", None)
+        if backfill is None or pending_paths is None:
             return 0
-        rows = conn.execute(
-            "SELECT path FROM scanned WHERE file_size IS NULL AND missing_since IS NULL"
-        ).fetchall()
+        stored_paths = pending_paths()
         if hasattr(self.db, "commit"):
             self.db.commit()
         on_disk = self._on_disk_by_canon(current)
         updates: list[tuple] = []
-        for row in rows:
-            actual = on_disk.get(canon_path(row["path"]))
+        for stored_path in stored_paths:
+            actual = on_disk.get(canon_path(stored_path))
             if actual is None:
                 continue
             try:
@@ -1015,7 +1013,7 @@ class PathReconciler:
                 identity.mtime,
                 identity.inode,
                 identity.device,
-                row["path"],
+                stored_path,
             ))
         if not updates:
             return 0
@@ -1257,10 +1255,6 @@ def _release_db_transaction(db) -> None:
     release = getattr(db, "release_transaction", None)
     if release is not None:
         release()
-        return
-    conn = getattr(db, "_conn", None)
-    if conn is not None and getattr(conn, "in_transaction", False):
-        conn.rollback()
 
 
 def heal_artist_album_layout_path(db, old_path: str, *, exists=None) -> str | None:

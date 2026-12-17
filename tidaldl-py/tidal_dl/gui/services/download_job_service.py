@@ -994,16 +994,9 @@ class DownloadJobService:
     def job_status_for_track(self, track_id: int) -> dict | None:
         db = self._open_db()
         try:
-            assert db._conn
-            job_row = db._conn.execute(
-                """SELECT * FROM download_jobs
-                   WHERE track_id = ?
-                   ORDER BY created_at DESC, id DESC
-                   LIMIT 1""",
-                (track_id,),
-            ).fetchone()
+            job_row = db.latest_job_row(track_id)
             if job_row is not None:
-                job = DownloadJob.from_row(dict(job_row))
+                job = DownloadJob.from_row(job_row)
                 payload = {
                     "job_id": str(track_id),
                     "status": job.status.value,
@@ -1017,14 +1010,7 @@ class DownloadJobService:
                     payload["error"] = job.error
                 return payload
 
-            hist_row = db._conn.execute(
-                """SELECT track_id, name, artist, status, error, started_at, finished_at
-                   FROM download_history
-                   WHERE track_id = ?
-                   ORDER BY finished_at DESC, id DESC
-                   LIMIT 1""",
-                (track_id,),
-            ).fetchone()
+            hist_row = db.latest_history_row(track_id)
             if hist_row is None:
                 return None
             return {

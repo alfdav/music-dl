@@ -15,6 +15,14 @@ class ProbesMixin:
         ).fetchall()
         return {r["isrc"]: float(r["scanned_at"] or 0) for r in rows if r["isrc"]}
 
+    def clear_probes(self) -> int:
+        """Delete every cached quality probe; returns the number removed."""
+        assert self._conn
+        cur = self._conn.execute("DELETE FROM quality_probes")
+        removed = cur.rowcount
+        self.commit()
+        return int(removed)
+
     def get_probe(self, isrc: str) -> dict | None:
         """Return cached Tidal quality probe for an ISRC, or None.
 

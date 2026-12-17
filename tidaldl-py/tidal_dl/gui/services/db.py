@@ -44,10 +44,10 @@ _invalidate_db_cache = invalidate_db_cache
 def shutdown_db_cache() -> None:
     """Best-effort WAL checkpoint and close on app shutdown."""
     db = getattr(_local, "db", None)
-    if db is not None and getattr(db, "_conn", None) is not None:
+    if db is not None and db.check_alive():
         try:
             db.release_transaction()
-            db._conn.execute("PRAGMA wal_checkpoint(PASSIVE)")
+            db.wal_checkpoint()
         except Exception as exc:  # noqa: BLE001
             _logger.debug("Ignoring shutdown WAL checkpoint error: %s", exc)
     invalidate_db_cache()
@@ -67,16 +67,13 @@ def get_library_db(
     generation = getattr(_local, "generation", -1)
 
     expired = max_age is not None and (now - opened_at) > max_age
-    if db is not None and (expired or generation != _generation or db._path != target_path):
+    if db is not None and (expired or generation != _generation or db.path != target_path):
         _close_thread_db()
         db = None
 
-    if db is not None and check_alive:
-        try:
-            db._conn.execute("SELECT 1")
-        except Exception:  # noqa: BLE001
-            _close_thread_db()
-            db = None
+    if db is not None and check_alive and not db.check_alive():
+        _close_thread_db()
+        db = None
 
     if db is None:
         db = LibraryDB(target_path)

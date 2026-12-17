@@ -130,21 +130,13 @@ def downloads_history(limit: int = Query(50, ge=1, le=500)) -> dict:
 
         # Enrich with exact local file path (prefer attempt-matched job.new_path, then exact album match)
         for entry in history:
-            assert db._conn
             file_path = None
             track_id = entry.get("track_id")
             finished_at = entry.get("finished_at")
             if track_id is not None and entry.get("status") in ("done", "skipped") and finished_at is not None:
-                job_row = db._conn.execute(
-                    """SELECT new_path FROM download_jobs
-                       WHERE track_id = ? AND new_path IS NOT NULL
-                         AND finished_at = ?
-                       ORDER BY id DESC
-                       LIMIT 1""",
-                    (track_id, float(finished_at)),
-                ).fetchone()
-                if job_row and job_row["new_path"]:
-                    live = db.get(job_row["new_path"])
+                new_path = db.new_path_for_finished_job(track_id, float(finished_at))
+                if new_path:
+                    live = db.get(new_path)
                     if live and live.get("missing_since") is None:
                         file_path = live["path"]
 
@@ -153,12 +145,7 @@ def downloads_history(limit: int = Query(50, ge=1, le=500)) -> dict:
                 artist = entry.get("artist")
                 album = entry.get("album")
                 if name and artist and album:
-                    row = db._conn.execute(
-                        "SELECT path FROM scanned WHERE title = ? AND artist = ? AND album = ? AND missing_since IS NULL LIMIT 1",
-                        (name, artist, album),
-                    ).fetchone()
-                    if row:
-                        file_path = row["path"]
+                    file_path = db.path_by_release_identity(name, artist, album)
 
             entry["file_path"] = file_path
     finally:

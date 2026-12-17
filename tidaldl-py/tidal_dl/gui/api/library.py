@@ -51,7 +51,6 @@ from tidal_dl.helper.library_scanner import (
     read_metadata,
     resolve_local_metadata,
     structured_path_metadata,
-    visible_scanned_path_sql,
 )
 from tidal_dl.helper.path import path_config_base
 
@@ -178,7 +177,7 @@ def _purge_stale_library_rows(db: LibraryDB) -> None:
     """Drop leftover out-of-root indexer rows once per DB path + roots."""
     global _stale_purge_key
     roots = _configured_music_roots()
-    key = (str(db._path), tuple(str(root) for root in roots))
+    key = (str(db.path), tuple(str(root) for root in roots))
     if _stale_purge_key == key:
         return
     try:
@@ -1143,16 +1142,12 @@ def _backfill_file_identity(
     regular file. When ``on_disk_by_key`` is set, stat that walk spelling.
     The stored NFC key is not a path to open. One pass per legacy row.
     """
-    assert db._conn
-    rows = db._conn.execute(
-        "SELECT path FROM scanned WHERE file_size IS NULL AND missing_since IS NULL"
-    ).fetchall()
+    paths = db.paths_missing_file_size()
     db.commit()
     allowed = [str(directory) for directory in scan_dirs]
     listing = on_disk_by_key or {}
     updates: list[tuple] = []
-    for row in rows:
-        path = row["path"]
+    for path in paths:
         key = canonical_library_path(path)
         if path_has_skipped_scan_dir(path):
             continue
@@ -1617,17 +1612,10 @@ def _migrate_volume_prefixes(db: LibraryDB, scan_dirs: list[Path]) -> None:
     their prefix against the current scan directories.  If they diverge, we
     batch-UPDATE every table that stores file paths.
     """
-    assert db._conn
-    conn = db._conn
-
     # Sample a few stored paths to discover what prefix the DB currently holds
-    sample_rows = conn.execute(
-        "SELECT path FROM scanned LIMIT 10"
-    ).fetchall()
-    if not sample_rows:
+    stored_paths = db.sample_paths(10)
+    if not stored_paths:
         return  # empty DB, nothing to migrate
-
-    stored_paths = [r["path"] for r in sample_rows]
 
     for scan_dir in scan_dirs:
         current_prefix = str(scan_dir)
@@ -1659,10 +1647,7 @@ def _migrate_volume_prefixes(db: LibraryDB, scan_dirs: list[Path]) -> None:
             continue
 
         # Verify this old prefix is actually prevalent (not just one rogue row)
-        count = conn.execute(
-            "SELECT COUNT(*) FROM scanned WHERE path LIKE ? || '/%'",
-            (old_prefix,),
-        ).fetchone()[0]
+        count = db.count_paths_under_prefix(old_prefix)
         if count == 0:
             continue
 
@@ -1671,20 +1656,7 @@ def _migrate_volume_prefixes(db: LibraryDB, scan_dirs: list[Path]) -> None:
         logger.info("  old prefix: %s", old_prefix)
         logger.info("  new prefix: %s", new_prefix)
 
-        # Batch rewrite all tables that store file paths
-        conn.execute(
-            "UPDATE scanned SET path = replace(path, ?, ?) WHERE path LIKE ? || '/%'",
-            (old_prefix, new_prefix, old_prefix),
-        )
-        conn.execute(
-            "UPDATE play_events SET path = replace(path, ?, ?) WHERE path LIKE ? || '/%'",
-            (old_prefix, new_prefix, old_prefix),
-        )
-        conn.execute(
-            "UPDATE favorites SET path = replace(path, ?, ?) WHERE path IS NOT NULL AND path LIKE ? || '/%'",
-            (old_prefix, new_prefix, old_prefix),
-        )
-        conn.commit()
+        db.rewrite_volume_prefix(old_prefix, new_prefix)
         logger.info("Volume prefix migration complete — %d paths updated", count)
 
 
@@ -2081,10 +2053,7 @@ def _background_scan(rescan: bool, force: bool = False) -> None:
                     pass
             if genre_updates:
                 with db.write_transaction():
-                    db._conn.executemany(
-                        "UPDATE scanned SET genre = ? WHERE path = ?",
-                        genre_updates,
-                    )
+                    db.set_genre_batch(genre_updates)
 
         _update_scan_progress(
             phase="done",
@@ -2386,8 +2355,7 @@ def library_art(path: str = Query(..., description="Absolute path to audio file"
         db = _get_db()
         row = db.get(path)
         if row and row.get("art_available") is None:
-            db._conn.execute("UPDATE scanned SET art_available = 1 WHERE path = ?", (row["path"],))
-            db.commit()
+            db.set_art_available(row["path"], True)
         return FileResponse(
             cache_file, media_type="image/jpeg",
             headers={"Cache-Control": "public, max-age=86400"},
@@ -2401,8 +2369,7 @@ def library_art(path: str = Query(..., description="Absolute path to audio file"
         db = _get_db()
         row = db.get(path)
         if row and row.get("art_available") is None:
-            db._conn.execute("UPDATE scanned SET art_available = 1 WHERE path = ?", (row["path"],))
-            db.commit()
+            db.set_art_available(row["path"], True)
         return Response(
             content=art_data, media_type=art_mime,
             headers={"Cache-Control": "public, max-age=86400"},
@@ -2411,8 +2378,7 @@ def library_art(path: str = Query(..., description="Absolute path to audio file"
     db = _get_db()
     row = db.get(path)
     if row and row.get("art_available") is None:
-        db._conn.execute("UPDATE scanned SET art_available = 0 WHERE path = ?", (row["path"],))
-        db.commit()
+        db.set_art_available(row["path"], False)
     return Response(content=_NO_ART_PNG, media_type="image/png")
 
 
@@ -2463,22 +2429,7 @@ def library_search(
         }
 
     if type == "artists":
-        assert db._conn
-        like = f"%{q.strip()}%"
-        rows = db._conn.execute(
-            f"""SELECT s.artist, COUNT(*) as track_count, COUNT(DISTINCT album) as album_count,
-                      MIN(s.path) as cover_path,
-                      (SELECT s2.art_available FROM scanned s2
-                       WHERE s2.artist = s.artist AND s2.status != 'unreadable'
-                         AND s2.missing_since IS NULL
-                         AND {visible_scanned_path_sql("s2.path")}
-                       ORDER BY s2.path ASC LIMIT 1) as cover_art_available
-               FROM scanned s
-               WHERE artist LIKE ? AND status != 'unreadable' AND missing_since IS NULL
-                 AND {visible_scanned_path_sql("s.path")}
-               GROUP BY artist ORDER BY track_count DESC LIMIT ?""",
-            (like, limit),
-        ).fetchall()
+        rows = db.artist_search_counts(q, limit)
         return {
             "artists": [
                 {

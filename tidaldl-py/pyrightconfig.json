@@ -1,0 +1,13 @@
+{
+  "include": ["tidal_dl"],
+  "exclude": [
+    "**/__pycache__",
+    ".venv.nosync",
+    "build",
+    "dist",
+    "src-tauri",
+    "test_venv",
+    "tests"
+  ],
+  "reportAttributeAccessIssue": "none"
+}
