@@ -1387,16 +1387,30 @@ def _commit(work: _Work, report: PlaylistReport, verdict: Verdict) -> None:
     )
 
 
+# Outcomes that still describe a copy already on disk or just downloaded.
+# A later Plex settle must not drop that copy out of its provenance bucket.
+_HELD_COPY = {
+    Outcome.ADDED,
+    Outcome.MATCHED_LOCAL,
+    Outcome.PENDING_PLEX,
+    Outcome.DRY_RUN,
+    Outcome.FAILED,
+    Outcome.REFUSED_SMART,
+    Outcome.UNMAPPED_PATH,
+}
+
+
 def _route(work: _Work, report: PlaylistReport, verdict: Verdict, entry: dict[str, Any]) -> None:
     """Bucket routing derived from the decision, never from the call site."""
     cycle = work.report
     outcome = verdict.outcome
-    if outcome in (Outcome.ADDED, Outcome.MATCHED_LOCAL):
-        cycle.added.append(entry)
+    if outcome in _HELD_COPY:
         if verdict.provenance is Provenance.DOWNLOADED:
             cycle.downloaded.append(entry)
         if verdict.provenance in (Provenance.LOCAL_LIBRARY, Provenance.PLEX_LIBRARY):
             report.already_local += 1
+    if outcome in (Outcome.ADDED, Outcome.MATCHED_LOCAL):
+        cycle.added.append(entry)
     elif outcome is Outcome.NEEDS_REVIEW:
         report.needs_review.append(entry)
         cycle.needs_review.append(entry)

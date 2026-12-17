@@ -2484,6 +2484,58 @@ def test_duplicate_recording_pending_plex_replay_does_not_redownload(tmp_path: P
     assert len([item for item in report2.pending_plex if item["source_track"]["title"] == "Example Song"]) <= 1
 
 
+@pytest.mark.parametrize("status", ["pending_plex", "refused_smart", "unmapped_path", "failed", "dry_run"])
+@pytest.mark.parametrize("held", ["downloaded", "local_library", "plex_library"])
+def test_held_copy_stays_in_its_bucket_after_a_later_settle(tmp_path: Path, status: str, held: str):
+    """A finished download or local match is still that copy when Plex settles later."""
+
+    class SettleSink(_Sink):
+        def append(self, name: str, tracks: list[Track], paths: list[str | None] | None = None):
+            return AppendResult(status=status)
+
+    row = _track("tidal", "1001", "Example Song", isrc="XX0000000001", duration=180)
+    source = _Source("tidal", [(_playlist("tidal", "pl-a", "Playlist A", "2026-01-01"), [row])])
+    plex_hit = _track("plex", "plex-1", "Example Song", isrc="XX0000000001", duration=180)
+    path = str(tmp_path / "1001.flac")
+    sink = SettleSink(found=[plex_hit] if held == "plex_library" else [])
+    downloads = _Downloads({1001: DownloadResult(status="completed", path=path)} if held == "downloaded" else {})
+
+    def library(track: Track) -> list[Candidate]:
+        if held != "local_library":
+            return []
+        return [_candidate(track.title, isrc=track.isrc, ident="row-1", path=path)]
+
+    report, _, _ = _run(
+        tmp_path,
+        source,
+        sink=sink,
+        downloads=downloads,
+        library=library,
+        tag_reader=_tags_for([row]),
+        file_exists=lambda candidate: candidate == path or held == "local_library",
+    )
+    playlist = report.playlists[0]
+    assert report.added == []
+    if held == "downloaded":
+        assert _titles(report.downloaded) == ["Example Song"]
+        assert playlist.already_local == 0
+        assert downloads.calls == [[1001]]
+    else:
+        assert report.downloaded == []
+        assert playlist.already_local == 1
+        assert downloads.calls == []
+    if status == "pending_plex":
+        assert _titles(report.pending_plex) == ["Example Song"]
+        assert report.plex_errors == []
+    elif status == "dry_run":
+        assert report.pending_plex == []
+        assert report.plex_errors == []
+        assert playlist.tracks[-1]["status"] == "dry_run"
+    else:
+        assert _titles(report.plex_errors) == ["Example Song"]
+        assert report.pending_plex == []
+
+
 class _PlaylistScopedSink:
     def __init__(self) -> None:
         self.appends: list[tuple[str, list[str]]] = []
