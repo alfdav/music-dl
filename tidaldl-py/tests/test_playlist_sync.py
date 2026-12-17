@@ -18,9 +18,10 @@ from tidal_dl.playlist_sync.config import PlaylistSyncConfig, load_config, name_
 from tidal_dl.playlist_sync.cycle import library_candidates, run_cycle
 from tidal_dl.playlist_sync.downloads import JobServiceDownloader
 from tidal_dl.playlist_sync.ledger import Ledger, default_ledger_path
-from tidal_dl.playlist_sync.matcher import normalize_playlist_name, normalize_title, same_recording
+from tidal_dl.playlist_sync.matcher import normalize_playlist_name, normalize_title
 from tidal_dl.playlist_sync.models import AppendResult, Candidate, DownloadResult, PlaylistRef, Track
 from tidal_dl.playlist_sync.mount import download_path_available
+from tidal_dl.playlist_sync.recording import same_recording
 from tidal_dl.playlist_sync.unicode_norm import apply_prefix_map, nfc_path
 from tidal_dl.playlist_sync.verify import markers_in, verify
 
@@ -137,9 +138,12 @@ class _Sink:
     def list_tracks(self, name: str) -> list[Track]:
         return list(self.rows)
 
-    def append(self, name: str, tracks: list[Track], paths: list[str | None] | None = None) -> None:
+    def append(
+        self, name: str, tracks: list[Track], paths: list[str | None] | None = None
+    ) -> AppendResult:
         self.appends.append((name, [track.source_track_id for track in tracks]))
         self.rows.extend(tracks)
+        return AppendResult(status="added")
 
     def find(self, track: Track) -> list[Track]:
         self.find_calls.append(track.source_track_id)
@@ -584,6 +588,10 @@ def test_dedupe_keys_and_playlist_names():
     studio = _track("tidal", "1003", "Example Song", duration=180, isrc=None)
     assert same_recording(meta, studio)
     assert not same_recording(studio, _track("apple", "a3", "Example Song", duration=184, isrc=None))
+    # Two titles that both normalise to empty are still the same for dedupe.
+    blank = _track("tidal", "1004", "!!!", duration=180, isrc=None)
+    punct = _track("apple", "a4", "???", duration=181, isrc=None)
+    assert same_recording(blank, punct)
     assert normalize_playlist_name(" Playlist A ") == normalize_playlist_name("playlist a")
 
 
@@ -596,7 +604,9 @@ def test_dry_run_reports_without_queue_or_append(tmp_path: Path):
             raise AssertionError("dry run queued a download")
 
     class ExplodingSink(_Sink):
-        def append(self, name: str, tracks: list[Track], paths: list[str | None] | None = None) -> None:
+        def append(
+            self, name: str, tracks: list[Track], paths: list[str | None] | None = None
+        ) -> AppendResult:
             raise AssertionError("dry run appended")
 
     report, _, _ = _run(
@@ -1812,40 +1822,7 @@ def test_completed_download_without_a_path_needs_an_existing_library_file(
     assert found.appends == [("Playlist A", ["1001"])]
 
 
-def test_old_style_sink_append_without_paths_still_succeeds(tmp_path: Path):
-    row = _track("tidal", "1001", "Example Song", isrc="XX0000000001", duration=180)
-    source = _Source("tidal", [(_playlist("tidal", "pl-a", "Playlist A", "2026-01-01"), [row])])
-    audio = tmp_path / "example.flac"
-    audio.write_bytes(b"audio")
-
-    class OldSink:
-        def __init__(self) -> None:
-            self.calls: list[tuple[str, list[str]]] = []
-
-        def list_tracks(self, name: str) -> list[Track]:
-            return []
-
-        def append(self, name: str, tracks: list[Track]):
-            self.calls.append((name, [item.source_track_id for item in tracks]))
-
-        def find(self, track: Track) -> list[Track]:
-            return []
-
-    sink = OldSink()
-
-    def library(_item: Track) -> list[Candidate]:
-        return [_candidate("Example Song", isrc="XX0000000001", ident="row-1", path=str(audio))]
-
-    report, store, _pacing = _run(tmp_path, source, sink=sink, library=library)
-    assert sink.calls == [("Playlist A", ["1001"])]
-    assert report.added
-    assert report.plex_errors == []
-    stored = store.get_track("tidal", "1001", normalize_playlist_name("Playlist A"))
-    assert stored is not None
-    assert stored["status"] == "added"
-
-
-def test_paths_typeerror_after_a_write_is_not_retried(tmp_path: Path):
+def test_append_error_after_a_partial_write_is_not_retried(tmp_path: Path):
     row = _track("tidal", "1001", "Example Song", isrc="XX0000000001", duration=180)
     source = _Source("tidal", [(_playlist("tidal", "pl-a", "Playlist A", "2026-01-01"), [row])])
     audio = tmp_path / "example.flac"
@@ -1861,9 +1838,11 @@ def test_paths_typeerror_after_a_write_is_not_retried(tmp_path: Path):
         def find(self, track: Track) -> list[Track]:
             return []
 
-        def append(self, name: str, tracks: list[Track], paths: list[str | None] | None = None) -> None:
+        def append(
+            self, name: str, tracks: list[Track], paths: list[str | None] | None = None
+        ) -> AppendResult:
             self.calls += 1
-            raise TypeError("paths already written")
+            raise TypeError("write failed after rows were added")
 
     sink = PartialSink()
 
@@ -1879,7 +1858,7 @@ def test_paths_typeerror_after_a_write_is_not_retried(tmp_path: Path):
     failed = report.needs_review[0]
     assert "track_error" in failed["reasons"]
     assert failed["error"] == "TypeError"
-    assert "paths already written" not in json.dumps(report.to_dict())
+    assert "write failed after rows were added" not in json.dumps(report.to_dict())
     stored = store.get_track("tidal", "1001", normalize_playlist_name("Playlist A"))
     assert stored is not None
     assert stored["status"] != "needs_review"
@@ -2015,10 +1994,12 @@ def test_sink_append_error_does_not_leave_a_stale_added_entry(tmp_path: Path):
         pass
 
     class FlakySink(_Sink):
-        def append(self, name: str, tracks: list[Track], paths: list[str | None] | None = None) -> None:
+        def append(
+            self, name: str, tracks: list[Track], paths: list[str | None] | None = None
+        ) -> AppendResult:
             if any(track.source_track_id == "1002" for track in tracks):
                 raise AppendError("append failed")
-            super().append(name, tracks, paths)
+            return super().append(name, tracks, paths)
 
     rows = [
         _track("tidal", "1001", "Track One", isrc="XX0000000001"),
@@ -2503,6 +2484,77 @@ def test_duplicate_recording_pending_plex_replay_does_not_redownload(tmp_path: P
     assert len([item for item in report2.pending_plex if item["source_track"]["title"] == "Example Song"]) <= 1
 
 
+@pytest.mark.parametrize(
+    "status",
+    [
+        "pending_plex",
+        "refused_smart",
+        "unmapped_path",
+        "failed",
+        "dry_run",
+        "removed_in_plex",
+        "plex_unavailable",
+    ],
+)
+@pytest.mark.parametrize("held", ["downloaded", "local_library", "plex_library"])
+def test_held_copy_stays_in_its_bucket_after_a_later_settle(tmp_path: Path, status: str, held: str):
+    """A finished download or local match is still that copy when Plex settles later."""
+
+    class SettleSink(_Sink):
+        def append(self, name: str, tracks: list[Track], paths: list[str | None] | None = None):
+            return AppendResult(status=status)
+
+    row = _track("tidal", "1001", "Example Song", isrc="XX0000000001", duration=180)
+    source = _Source("tidal", [(_playlist("tidal", "pl-a", "Playlist A", "2026-01-01"), [row])])
+    plex_hit = _track("plex", "plex-1", "Example Song", isrc="XX0000000001", duration=180)
+    path = str(tmp_path / "1001.flac")
+    sink = SettleSink(found=[plex_hit] if held == "plex_library" else [])
+    downloads = _Downloads({1001: DownloadResult(status="completed", path=path)} if held == "downloaded" else {})
+
+    def library(track: Track) -> list[Candidate]:
+        if held != "local_library":
+            return []
+        return [_candidate(track.title, isrc=track.isrc, ident="row-1", path=path)]
+
+    report, _, _ = _run(
+        tmp_path,
+        source,
+        sink=sink,
+        downloads=downloads,
+        library=library,
+        tag_reader=_tags_for([row]),
+        file_exists=lambda candidate: candidate == path or held == "local_library",
+    )
+    playlist = report.playlists[0]
+    assert report.added == []
+    if held == "downloaded":
+        assert _titles(report.downloaded) == ["Example Song"]
+        assert playlist.already_local == 0
+        assert downloads.calls == [[1001]]
+    else:
+        assert report.downloaded == []
+        assert playlist.already_local == 1
+        assert downloads.calls == []
+    if status == "pending_plex":
+        assert _titles(report.pending_plex) == ["Example Song"]
+        assert report.plex_errors == []
+    elif status == "dry_run":
+        assert report.pending_plex == []
+        assert report.plex_errors == []
+        assert playlist.tracks[-1]["status"] == "dry_run"
+    elif status == "removed_in_plex":
+        assert _titles(report.removed_in_plex) == ["Example Song"]
+        assert report.plex_errors == []
+        assert playlist.removed_in_plex == 1
+    elif status == "plex_unavailable":
+        assert report.halted_reason == "plex_unavailable"
+        assert report.plex_errors == []
+        assert report.removed_in_plex == []
+    else:
+        assert _titles(report.plex_errors) == ["Example Song"]
+        assert report.pending_plex == []
+
+
 class _PlaylistScopedSink:
     def __init__(self) -> None:
         self.appends: list[tuple[str, list[str]]] = []
@@ -2511,10 +2563,13 @@ class _PlaylistScopedSink:
     def list_tracks(self, name: str) -> list[Track]:
         return list(self._plex.get(normalize_playlist_name(name), []))
 
-    def append(self, name: str, tracks: list[Track], paths: list[str | None] | None = None) -> None:
+    def append(
+        self, name: str, tracks: list[Track], paths: list[str | None] | None = None
+    ) -> AppendResult:
         self.appends.append((name, [track.source_track_id for track in tracks]))
         key = normalize_playlist_name(name)
         self._plex.setdefault(key, []).extend(tracks)
+        return AppendResult(status="added")
 
     def find(self, track: Track) -> list[Track]:
         return []

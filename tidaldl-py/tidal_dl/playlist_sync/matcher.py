@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from typing import Protocol
 
 from tidal_dl.playlist_sync.unicode_norm import nfc
 
@@ -38,13 +37,6 @@ _SAFE_SUFFIX = re.compile(
     )\s*$""",
     re.IGNORECASE | re.VERBOSE,
 )
-
-
-class _Named(Protocol):
-    artist: str
-    title: str
-    duration: float | None
-    isrc: str | None
 
 
 def strip_accents(value: str) -> str:
@@ -140,22 +132,3 @@ def normalize_playlist_name(name: str) -> str:
 
 def isrc_key(isrc: str | None) -> str:
     return (isrc or "").strip().upper()
-
-
-def same_recording(left: _Named, right: _Named) -> bool:
-    """True when two rows are the same recording for union dedupe.
-
-    Both ISRCs present: equal codes only. A missing ISRC falls back to
-    normalised primary artist + title and duration within 3 seconds.
-    """
-    left_isrc = isrc_key(left.isrc)
-    right_isrc = isrc_key(right.isrc)
-    if left_isrc and right_isrc:
-        return left_isrc == right_isrc
-    if normalize_artist(left.artist) != normalize_artist(right.artist):
-        return False
-    if normalize_title(left.title) != normalize_title(right.title):
-        return False
-    if left.duration is None or right.duration is None:
-        return False
-    return abs(float(left.duration) - float(right.duration)) <= 3
