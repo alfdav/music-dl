@@ -336,11 +336,7 @@ def get_waveform(path: str = Query(..., description="Absolute path to audio file
         # Not cached — extract on demand (single ffmpeg decode) and store
         both = extract_both(validated_path)
         if both:
-            db._conn.execute(
-                "UPDATE scanned SET waveform = ?, waveform_hires = ? WHERE path = ?",
-                (peaks_to_json(both[0]), peaks_to_json(both[1]), stored_path),
-            )
-            db.commit()
+            db.set_waveform(stored_path, peaks_to_json(both[0]), peaks_to_json(both[1]))
     finally:
         db.close()
 

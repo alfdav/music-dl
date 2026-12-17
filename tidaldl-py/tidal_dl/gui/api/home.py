@@ -100,12 +100,8 @@ def record_play(event: PlayEvent):
         if row and row.get("path"):
             stored_path = row["path"]
         keys = library_path_lookup_keys(stored_path or event.path)
-        placeholders = ", ".join("?" * len(keys))
-        last = db._conn.execute(
-            f"SELECT MAX(played_at) FROM play_events WHERE path IN ({placeholders})",
-            keys,
-        ).fetchone()
-        if last and last[0] and (time.time() - last[0]) < 60:
+        last_played = db.latest_played_at(keys)
+        if last_played is not None and (time.time() - last_played) < 60:
             return Response(status_code=204)
 
     genre = event.genre
@@ -132,23 +128,15 @@ def record_play(event: PlayEvent):
                         genre = normalize_genre(str(raw))
                     # Update the scanned table so future plays have it
                     if genre and stored_path:
-                        db._conn.execute(
-                            "UPDATE scanned SET genre = ? WHERE path = ? AND (genre IS NULL OR genre = '')",
-                            (genre, stored_path),
-                        )
+                        db.set_genre_if_missing(stored_path, genre)
             except Exception:  # noqa: BLE001, S110 - best-effort, failure is non-fatal
                 pass
     # Fallback: infer genre from the artist's other tracks in the library
     if not genre and event.artist:
         try:
-            artist_genre = db._conn.execute(
-                """SELECT genre FROM scanned
-                   WHERE artist = ? AND genre IS NOT NULL AND genre != ''
-                   GROUP BY genre ORDER BY COUNT(*) DESC LIMIT 1""",
-                (event.artist,),
-            ).fetchone()
-            if artist_genre:
-                genre = artist_genre[0]
+            inferred_genre = db.artist_genre(event.artist)
+            if inferred_genre:
+                genre = inferred_genre
         except Exception:  # noqa: BLE001, S110 - best-effort, failure is non-fatal
             pass
     if event.path:

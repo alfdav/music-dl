@@ -336,13 +336,8 @@ def _prune_stale(db: LibraryDB, reachable_dirs: list[Path]) -> int:
     """Remove DB entries for files that no longer exist on disk."""
     if not reachable_dirs:
         return 0
-    assert db._conn
-    rows = db._conn.execute(
-        "SELECT path FROM scanned WHERE status != 'unreadable'"
-    ).fetchall()
     pruned = 0
-    for row in rows:
-        p = row["path"]
+    for p in db.non_unreadable_paths():
         under_reachable = any(
             p.startswith((str(d) + "/", str(d) + os.sep))
             for d in reachable_dirs
@@ -365,25 +360,12 @@ def _find_duplicate_groups(
     ``skip_recycle`` drops ``#recycle`` path-component rows before grouping so
     preview can return live extras without changing Clean Up's default groups.
     """
-    assert db._conn
     groups: list[dict] = []
     seen_paths: set[str] = set()
 
     # Phase 1: ISRC + album grouping
-    isrc_groups = db._conn.execute(
-        """SELECT isrc, COALESCE(album, '') as album_key, COUNT(*) as cnt
-           FROM scanned
-           WHERE isrc IS NOT NULL AND isrc != '' AND status != 'unreadable'
-           GROUP BY isrc, album_key HAVING cnt > 1"""
-    ).fetchall()
-
-    for g in isrc_groups:
-        rows = db._conn.execute(
-            """SELECT * FROM scanned
-               WHERE isrc = ? AND COALESCE(album, '') = ? AND status != 'unreadable'""",
-            (g["isrc"], g["album_key"]),
-        ).fetchall()
-        tracks = [dict(r) for r in rows]
+    for g in db.isrc_album_group_keys():
+        tracks = db.tracks_by_isrc_album(g["isrc"], g["album_key"])
         if skip_recycle:
             tracks = [t for t in tracks if not _is_recycle_path(t["path"])]
         if len(tracks) < 2:
@@ -394,15 +376,9 @@ def _find_duplicate_groups(
             seen_paths.add(t["path"])
 
     # Phase 2: title+artist fallback for ISRC-less tracks
-    no_isrc_rows = db._conn.execute(
-        """SELECT * FROM scanned
-           WHERE (isrc IS NULL OR isrc = '') AND status != 'unreadable'"""
-    ).fetchall()
-
     # Group by normalized (title, artist)
     meta_groups: dict[tuple[str, str], list[dict]] = {}
-    for r in no_isrc_rows:
-        d = dict(r)
+    for d in db.tracks_without_isrc():
         if skip_recycle and _is_recycle_path(d["path"]):
             continue
         if d["path"] in seen_paths:

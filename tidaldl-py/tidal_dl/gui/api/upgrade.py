@@ -366,12 +366,7 @@ def probe_isrcs(req: ProbeRequest) -> dict:
         # Look up title/artist for cache misses from scanned table
         isrc_meta: dict[str, tuple[str, str]] = {}
         if misses:
-            assert db._conn
-            ph = ",".join("?" for _ in misses)
-            rows = db._conn.execute(
-                f"SELECT isrc, title, artist FROM scanned WHERE isrc IN ({ph})", misses
-            ).fetchall()
-            for r in rows:
+            for r in db.tracks_by_isrcs(misses):
                 isrc_meta[r["isrc"]] = (r["title"] or "", r["artist"] or "")
 
         # Reads are done. Network probes must not run inside a SQLite transaction:
@@ -508,10 +503,7 @@ def purge_probes() -> dict:
     db = LibraryDB(Path(path_config_base()) / "library.db")
     db.open()
     try:
-        assert db._conn
-        cur = db._conn.execute("DELETE FROM quality_probes")
-        deleted = cur.rowcount
-        db.commit()
+        deleted = db.clear_probes()
     finally:
         db.close()
     return {"deleted": deleted}

@@ -99,6 +99,44 @@ class DownloadsMixin:
         ).fetchall()
         return [dict(r) for r in rows]
 
+    def latest_job_row(self, track_id: int) -> dict | None:
+        """Most recent download job row for a track, whatever its status."""
+        assert self._conn
+        row = self._conn.execute(
+            """SELECT * FROM download_jobs
+               WHERE track_id = ?
+               ORDER BY created_at DESC, id DESC
+               LIMIT 1""",
+            (track_id,),
+        ).fetchone()
+        return dict(row) if row else None
+
+    def latest_history_row(self, track_id: int) -> dict | None:
+        """Most recent completed-history row for a track."""
+        assert self._conn
+        row = self._conn.execute(
+            """SELECT track_id, name, artist, status, error, started_at, finished_at
+               FROM download_history
+               WHERE track_id = ?
+               ORDER BY finished_at DESC, id DESC
+               LIMIT 1""",
+            (track_id,),
+        ).fetchone()
+        return dict(row) if row else None
+
+    def new_path_for_finished_job(self, track_id: int, finished_at: float) -> str | None:
+        """Path a finished job wrote for a track, if the job recorded one."""
+        assert self._conn
+        row = self._conn.execute(
+            """SELECT new_path FROM download_jobs
+               WHERE track_id = ? AND new_path IS NOT NULL
+                 AND finished_at = ?
+               ORDER BY id DESC
+               LIMIT 1""",
+            (track_id, finished_at),
+        ).fetchone()
+        return row["new_path"] if row and row["new_path"] else None
+
     def clear_download_history(self, status: str | None = None) -> int:
         """Delete download history entries. If status is given, only delete that status."""
         assert self._conn

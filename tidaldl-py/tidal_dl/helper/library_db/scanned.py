@@ -941,6 +941,98 @@ class ScannedMixin:
                 [(directory, signature, checked_at) for directory, signature in signatures.items()],
             )
 
+    def paths_missing_file_size(self) -> list[str]:
+        """Stored paths still awaiting identity backfill."""
+        assert self._conn
+        rows = self._conn.execute(
+            "SELECT path FROM scanned WHERE file_size IS NULL AND missing_since IS NULL"
+        ).fetchall()
+        return [row["path"] for row in rows]
+
+    def sample_paths(self, limit: int = 10) -> list[str]:
+        """A few stored paths, used to detect a remounted volume prefix."""
+        assert self._conn
+        rows = self._conn.execute("SELECT path FROM scanned LIMIT ?", (limit,)).fetchall()
+        return [row["path"] for row in rows]
+
+    def non_unreadable_paths(self) -> list[str]:
+        """Every stored path the scanner could read."""
+        assert self._conn
+        rows = self._conn.execute(
+            "SELECT path FROM scanned WHERE status != 'unreadable'"
+        ).fetchall()
+        return [row["path"] for row in rows]
+
+    def set_genre_batch(self, updates: list[tuple[str, str]]) -> None:
+        """Write ``(genre, path)`` pairs; the caller owns the transaction."""
+        assert self._conn
+        if not updates:
+            return
+        self._conn.executemany("UPDATE scanned SET genre = ? WHERE path = ?", updates)
+
+    def set_genre_if_missing(self, path: str, genre: str) -> None:
+        """Fill a missing genre for one stored path, never overwriting one."""
+        assert self._conn
+        self._conn.execute(
+            "UPDATE scanned SET genre = ? WHERE path = ? AND (genre IS NULL OR genre = '')",
+            (genre, path),
+        )
+
+    def artist_genre(self, artist: str) -> str | None:
+        """Most common non-empty genre among an artist's stored tracks."""
+        assert self._conn
+        row = self._conn.execute(
+            """SELECT genre FROM scanned
+               WHERE artist = ? AND genre IS NOT NULL AND genre != ''
+               GROUP BY genre ORDER BY COUNT(*) DESC LIMIT 1""",
+            (artist,),
+        ).fetchone()
+        return row[0] if row else None
+
+    def set_art_available(self, path: str, available: bool) -> None:
+        """Record whether embedded cover art exists for a stored path."""
+        assert self._conn
+        self._conn.execute(
+            "UPDATE scanned SET art_available = ? WHERE path = ?",
+            (1 if available else 0, path),
+        )
+        self.commit()
+
+    def tracks_meta_by_paths(self, paths: list[str]) -> list[dict]:
+        """Stream metadata rows for a set of stored paths."""
+        assert self._conn
+        if not paths:
+            return []
+        placeholders = ",".join("?" * len(paths))
+        rows = self._conn.execute(
+            f"SELECT path, title, artist, duration FROM scanned WHERE path IN ({placeholders})",
+            paths,
+        ).fetchall()
+        return [dict(row) for row in rows]
+
+    def tracks_by_isrcs(self, isrcs: list[str]) -> list[dict]:
+        """Stored ISRC/title/artist rows for a set of ISRCs."""
+        assert self._conn
+        if not isrcs:
+            return []
+        placeholders = ",".join("?" for _ in isrcs)
+        rows = self._conn.execute(
+            f"SELECT isrc, title, artist FROM scanned WHERE isrc IN ({placeholders})",
+            isrcs,
+        ).fetchall()
+        return [dict(row) for row in rows]
+
+    def path_by_release_identity(self, title: str, artist: str, album: str) -> str | None:
+        """First present stored path matching an exact title/artist/album."""
+        assert self._conn
+        row = self._conn.execute(
+            """SELECT path FROM scanned
+               WHERE title = ? AND artist = ? AND album = ? AND missing_since IS NULL
+               LIMIT 1""",
+            (title, artist, album),
+        ).fetchone()
+        return row["path"] if row else None
+
     def commit(self) -> None:
         assert self._conn
         self._conn.commit()
