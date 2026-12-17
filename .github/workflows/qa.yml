@@ -81,14 +81,12 @@ jobs:
             uv run --project tidaldl-py ruff check --no-fix -- "${changed_python[@]}"
           fi
 
-      - name: Run security tests
+      - name: Run Python test suite
         id: security_tests
         continue-on-error: true
         run: >-
           uv run --project tidaldl-py --extra test python -m pytest
-          tidaldl-py/tests/test_gui_security.py
-          tidaldl-py/tests/test_bot_api.py
-          tidaldl-py/tests/test_bot_control_api.py
+          tidaldl-py/tests
           tests/test_qa_workflow.py
           -q
 

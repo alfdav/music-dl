@@ -25,7 +25,7 @@ CHECK_STEPS = {
     "python": (
         "Run GUI and API smoke tests",
         "Run Ruff checks",
-        "Run security tests",
+        "Run Python test suite",
         "Build Python package",
     ),
     "bot": ("Run bot tests", "Run GUI frontend tests", "Type-check bot"),
@@ -324,13 +324,10 @@ def test_deterministic_job_outputs_only_come_from_final_collectors():
 
 def test_python_job_uses_uv_and_keeps_security_contract_hard():
     block = job_block(workflow_text(), "python")
-    for path in (
-        "tests/test_gui_security.py",
-        "tests/test_bot_api.py",
-        "tests/test_bot_control_api.py",
-        "tests/test_qa_workflow.py",
-    ):
-        assert path in block
+    # The whole package suite, not a hand-picked subset: a guardrail test that no
+    # step runs is a guardrail that never fires.
+    assert "          tidaldl-py/tests\n" in block
+    assert "          tests/test_qa_workflow.py\n" in block
     assert "uv run --extra test python -m pytest" in block
     assert "ruff check --no-fix --select E9,F63,F7,F82" in block
     assert "origin/${{ github.base_ref }}...HEAD" in block
