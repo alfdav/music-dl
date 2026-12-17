@@ -16,6 +16,7 @@ from enum import StrEnum
 from typing import Any
 
 from tidal_dl.playlist_sync.models import Candidate, Track, VerifyResult
+from tidal_dl.playlist_sync.status import LedgerStatus
 
 
 class Action(StrEnum):
@@ -52,21 +53,6 @@ class Outcome(StrEnum):
     PLEX_UNAVAILABLE = "plex_unavailable"
     REFUSED_SMART = "refused_smart"
     UNMAPPED_PATH = "unmapped_path"
-
-
-class LedgerStatus(StrEnum):
-    """What the ledger remembers for the next cycle."""
-
-    SEEN = "seen"
-    MATCHED_LOCAL = "matched_local"
-    QUEUED = "queued"
-    DOWNLOADED = "downloaded"
-    ADDED = "added"
-    UNMATCHED = "unmatched"
-    UNOBTAINABLE = "unobtainable"
-    FAILED = "failed"
-    NEEDS_REVIEW = "needs_review"
-    DOWNLOAD_MISMATCH = "download_mismatch"
 
 
 class Provenance(StrEnum):

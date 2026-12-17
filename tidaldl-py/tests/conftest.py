@@ -37,8 +37,13 @@ def clear_singletons():
 @pytest.fixture
 def library_scan_env(monkeypatch, tmp_path):
     """Point the library scanner at a temp music root and stub tag reads."""
-    import tidal_dl.gui.api.library as lib
-    from tests.library_scan_support import DURATIONS, fake_metadata
+    from tests.library_scan_support import (
+        DURATIONS,
+        fake_metadata,
+        index_test_handle,
+    )
+
+    lib = index_test_handle()
 
     root = tmp_path / "music"
     root.mkdir()
@@ -48,8 +53,14 @@ def library_scan_env(monkeypatch, tmp_path):
 
     monkeypatch.setattr(lib, "Settings", FakeSettings)
     monkeypatch.setattr(lib, "path_config_base", lambda: str(tmp_path))
-    monkeypatch.setattr(lib, "_schedule_album_enrichment", lambda: None)
-    monkeypatch.setattr(lib, "_album_cards", lambda db, *args, **kwargs: [])
+    monkeypatch.setattr(
+        "tidal_dl.helper.release_enrichment.schedule_album_enrichment",
+        lambda: None,
+    )
+    monkeypatch.setattr(
+        "tidal_dl.helper.release_gallery.ReleaseGallery.regroup",
+        lambda self, *args, **kwargs: (),
+    )
     monkeypatch.setattr("tidal_dl.helper.waveform.extract_both", lambda path: None)
     monkeypatch.setattr(lib, "_has_local_art", lambda path: False)
     monkeypatch.setattr(lib, "_read_metadata", fake_metadata)
@@ -62,6 +73,7 @@ def library_scan_env(monkeypatch, tmp_path):
     yield lib, root, tmp_path
     lib._scan_running = False
     lib._reconcile_running = False
+    lib._reconcile_last_at = 0.0
 
 
 @pytest.fixture

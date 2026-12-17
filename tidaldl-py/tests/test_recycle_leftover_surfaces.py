@@ -9,7 +9,7 @@ from __future__ import annotations
 from pathlib import Path
 from types import SimpleNamespace
 
-from tidal_dl.gui.api.library import _resolve_local_metadata
+from tidal_dl.helper.library_scanner import resolve_local_metadata as _resolve_local_metadata
 from tidal_dl.gui.api.search import _live_library_row, _serialize_track, _serialize_track_hits
 from tidal_dl.helper.library_db import LibraryDB
 from tidal_dl.helper.library_scanner import path_has_skipped_scan_dir
@@ -134,15 +134,23 @@ def _seed_zeratool_library(db: LibraryDB, paths: dict[str, Path]) -> None:
 
 
 def _patch_library_api(monkeypatch, tmp_path: Path, library_dir: Path):
-    import tidal_dl.gui.api.library as library_api
+    from tests.library_scan_support import index_test_handle
+
+    library_api = index_test_handle()
 
     class FakeSettings:
         data = SimpleNamespace(download_base_path=str(library_dir), scan_paths="")
 
     monkeypatch.setattr(library_api, "Settings", FakeSettings)
     monkeypatch.setattr(library_api, "path_config_base", lambda: str(tmp_path))
-    monkeypatch.setattr(library_api, "_schedule_album_enrichment", lambda: None)
-    library_api._invalidate_db_cache()
+    monkeypatch.setattr(
+        "tidal_dl.helper.release_enrichment.schedule_album_enrichment",
+        lambda: None,
+    )
+    library_api.invalidate_library_db()
+    from tidal_dl.gui.services.db import run_library_maintenance
+
+    run_library_maintenance(settings_cls=FakeSettings)
     return library_api
 
 
@@ -212,8 +220,8 @@ class TestZeratoolRecycleSurfaces:
         db.close()
 
         library_api = _patch_library_api(monkeypatch, tmp_path, library_dir)
-        live_db = library_api._get_db()
-        monkeypatch.setattr(search_api, "_get_library_db", lambda: live_db)
+        live_db = library_api.library_db()
+        monkeypatch.setattr(search_api, "library_db", lambda: live_db)
 
         album = SimpleNamespace(id=1, name="Clasicos de la Provincia", image=lambda size: "")
         track = SimpleNamespace(
@@ -252,14 +260,16 @@ class TestZeratoolRecycleSurfaces:
         db.close()
 
         library_api = _patch_library_api(monkeypatch, tmp_path, library_dir)
-        albums = library_api._get_db().all_albums()
+        albums = library_api.library_db().all_albums()
         hybrid = [row for row in albums if (row.get("album") or "").casefold() == "hybrid theory"]
         assert hybrid
         assert hybrid[0]["artist"] == "Linkin Park"
         assert hybrid[0]["track_count"] == 2
         assert hybrid[0]["artist"] != "Various Artists"
 
-        cards = library_api._album_cards(library_api._get_db())
+        from tidal_dl.helper.release_gallery import ReleaseGallery
+
+        cards = [c.to_dict() for c in ReleaseGallery(library_api.library_db()).regroup()]
         hybrid_cards = [card for card in cards if "hybrid theory" in card["name"].casefold()]
         assert hybrid_cards
         for card in hybrid_cards:
@@ -353,7 +363,7 @@ class TestUnpurgedRecycleRowsStayHidden:
                     {"path": str(live), "quality": "FLAC", "format": "FLAC", "codec": "flac"},
                 ]
 
-        monkeypatch.setattr(search_api, "_get_library_db", lambda: RecycleFirstDB())
+        monkeypatch.setattr(search_api, "library_db", lambda: RecycleFirstDB())
         album = SimpleNamespace(id=1, name="Clasicos de la Provincia", image=lambda size: "")
         track = SimpleNamespace(
             id=99,

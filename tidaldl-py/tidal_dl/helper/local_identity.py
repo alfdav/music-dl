@@ -11,23 +11,15 @@ from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
-from tidal_dl.helper.album_grouping import compatible_title, normalize_text
 from tidal_dl.helper.library_scanner import path_has_skipped_scan_dir
 from tidal_dl.helper.path import _album_identity, _strip_codec_brackets, resolve_live_library_path
+from tidal_dl.helper.release_identity import compatible_title, fold, recording_title
 
-_FEAT_MARKER = re.compile(
-    r"\s*[\(\[]\s*(?:feat(?:uring)?\.?|ft\.?|with)\s+[^\)\]]+[\)\]]",
-    re.IGNORECASE,
-)
-_LEFTOVER_TITLE_MARKER = re.compile(
-    r"\s*[\(\[]\s*(?:explicit|clean|bonus(?:\s+track)?|deluxe(?:\s+edition)?)\s*[\)\]]\s*$",
-    re.IGNORECASE,
-)
 _CATALOG_QUALITY = "_catalog_quality"
 
 
 def fold_identity(value: object | None) -> str:
-    return normalize_text(value)
+    return fold(value)
 
 
 def album_identity_key(album: object | None, artist: object | None = "") -> str:
@@ -85,23 +77,6 @@ def artists_compatible(left: object | None, right: object | None) -> bool:
 
 def titles_compatible(left: object | None, right: object | None) -> bool:
     return compatible_title(str(left or ""), str(right or ""))
-
-
-def recording_title(value: object | None) -> str:
-    """Fold a title while keeping remix / live / radio-edit version tokens.
-
-    Feature credits and leftover codec brackets are the same recording.
-    Stripping every trailing parenthetical would collapse those versions
-    onto the original and let shortest-path pick the wrong file.
-    """
-    title = _strip_codec_brackets(str(value or "").strip())
-    while True:
-        stripped = _FEAT_MARKER.sub("", title)
-        stripped = _LEFTOVER_TITLE_MARKER.sub("", stripped)
-        stripped = re.sub(r"\s{2,}", " ", stripped).strip()
-        if stripped == title:
-            return fold_identity(title)
-        title = stripped
 
 
 def _title_variants(*values: object | None) -> set[str]:

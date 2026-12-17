@@ -13,7 +13,6 @@ from tidal_dl.gui.api.duplicates import (
     _find_duplicate_groups,
     _is_cleanup_running,
     _lock_path,
-    _normalize,
     _path_score,
     _preview_sync,
     _read_manifest,
@@ -23,6 +22,7 @@ from tidal_dl.gui.api.duplicates import (
 )
 from tidal_dl.gui.services.edition_advice_policy import fingerprint
 from tidal_dl.helper.library_db import LibraryDB
+from tidal_dl.helper.release_identity import fold
 
 
 @pytest.fixture
@@ -35,13 +35,13 @@ def db(tmp_path):
 
 class TestNormalize:
     def test_lowercases(self):
-        assert _normalize("Hello World") == "hello world"
+        assert fold("Hello World") == "hello world"
 
     def test_collapses_whitespace(self):
-        assert _normalize("  too   many   spaces  ") == "too many spaces"
+        assert fold("  too   many   spaces  ") == "too many spaces"
 
     def test_empty(self):
-        assert _normalize("") == ""
+        assert fold("") == ""
 
 
 class TestPathScore:
@@ -366,9 +366,9 @@ class TestPreviewAndCleanRespectUncertain:
                   quality="96000Hz/24bit", fmt="FLAC", codec="flac")
         db.commit()
         db.close = lambda: None
-        with patch("tidal_dl.gui.api.duplicates._get_db", return_value=db), \
+        with patch("tidal_dl.gui.api.duplicates.library_db", return_value=db), \
              patch("tidal_dl.gui.api.duplicates._reachable_scan_dirs", return_value=[]), \
-             patch("tidal_dl.gui.api.library._scan_running", False), \
+             patch("tidal_dl.helper.library_index.default_index._scan_running", False), \
              patch("tidal_dl.gui.api.duplicates._find_active_manifest", return_value=None):
             result = _preview_sync()
         assert result["total_duplicates"] == 0
@@ -395,9 +395,9 @@ class TestPreviewAndCleanRespectUncertain:
                   quality="44100Hz/16bit", fmt="FLAC", codec="flac")
         db.commit()
         db.close = lambda: None
-        with patch("tidal_dl.gui.api.duplicates._get_db", return_value=db), \
+        with patch("tidal_dl.gui.api.duplicates.library_db", return_value=db), \
              patch("tidal_dl.gui.api.duplicates._reachable_scan_dirs", return_value=[]), \
-             patch("tidal_dl.gui.api.library._scan_running", False), \
+             patch("tidal_dl.helper.library_index.default_index._scan_running", False), \
              patch("tidal_dl.gui.api.duplicates.path_config_base", return_value=str(tmp_path / "cfg")):
             (tmp_path / "cfg").mkdir()
             result = _clean_sync()
@@ -423,9 +423,9 @@ class TestPreviewAndCleanRespectUncertain:
                   quality="44100Hz/16bit", fmt="FLAC", codec="flac")
         db.commit()
         db.close = lambda: None
-        with patch("tidal_dl.gui.api.duplicates._get_db", return_value=db), \
+        with patch("tidal_dl.gui.api.duplicates.library_db", return_value=db), \
              patch("tidal_dl.gui.api.duplicates._reachable_scan_dirs", return_value=[]), \
-             patch("tidal_dl.gui.api.library._scan_running", False), \
+             patch("tidal_dl.helper.library_index.default_index._scan_running", False), \
              patch("tidal_dl.gui.api.duplicates.path_config_base", return_value=str(tmp_path / "cfg")):
             (tmp_path / "cfg").mkdir()
             result = _clean_sync()
@@ -436,9 +436,9 @@ class TestPreviewAndCleanRespectUncertain:
 
 def _preview(db, reachable=None):
     db.close = lambda: None
-    with patch("tidal_dl.gui.api.duplicates._get_db", return_value=db), \
+    with patch("tidal_dl.gui.api.duplicates.library_db", return_value=db), \
          patch("tidal_dl.gui.api.duplicates._reachable_scan_dirs", return_value=reachable or []), \
-         patch("tidal_dl.gui.api.library._scan_running", False), \
+         patch("tidal_dl.helper.library_index.default_index._scan_running", False), \
          patch("tidal_dl.gui.api.duplicates._find_active_manifest", return_value=None):
         return _preview_sync()
 
@@ -656,9 +656,9 @@ def _layout_twin_files(tmp_path, db, *, name="Album"):
 
 def _run_clean(db, tmp_path, *, enabled, paths=None):
     db.close = lambda: None
-    with patch("tidal_dl.gui.api.duplicates._get_db", return_value=db), \
+    with patch("tidal_dl.gui.api.duplicates.library_db", return_value=db), \
          patch("tidal_dl.gui.api.duplicates._reachable_scan_dirs", return_value=[]), \
-         patch("tidal_dl.gui.api.library._scan_running", False), \
+         patch("tidal_dl.helper.library_index.default_index._scan_running", False), \
          patch("tidal_dl.gui.api.duplicates._edition_advice_enabled", return_value=enabled), \
          patch("tidal_dl.gui.api.duplicates.path_config_base", return_value=str(tmp_path / "cfg")):
         (tmp_path / "cfg").mkdir(exist_ok=True)
@@ -809,8 +809,8 @@ class TestEditionAdvicePreviewAndClean:
         db.upsert_edition_advice(
             path_a=str(keeper),
             path_b=str(extra),
-            fingerprint_a=fingerprint(str(keeper), 10, 1),
-            fingerprint_b=fingerprint(str(extra), 11, 2),
+            fingerprint_a=fingerprint(str(keeper), 11, 2),
+            fingerprint_b=fingerprint(str(extra), 10, 1),
             relation="keep_both_editions",
             confidence=0.99,
             group_id="isrc:USLUM1|Album",
@@ -822,9 +822,9 @@ class TestEditionAdvicePreviewAndClean:
 
     def test_score_missing_group_raises_404(self, db):
         db.close = lambda: None
-        with patch("tidal_dl.gui.api.duplicates._get_db", return_value=db), \
+        with patch("tidal_dl.gui.api.duplicates.library_db", return_value=db), \
              patch("tidal_dl.gui.api.duplicates._edition_advice_enabled", return_value=True), \
-             patch("tidal_dl.gui.api.library._scan_running", False), pytest.raises(Exception) as exc:
+             patch("tidal_dl.helper.library_index.default_index._scan_running", False), pytest.raises(Exception) as exc:
             _score_sync("missing-key", force=False)
         assert getattr(exc.value, "status_code", None) == 404
 
@@ -852,9 +852,9 @@ class TestEditionAdvicePreviewAndClean:
             },
         )
         db.close = lambda: None
-        with patch("tidal_dl.gui.api.duplicates._get_db", return_value=db), \
+        with patch("tidal_dl.gui.api.duplicates.library_db", return_value=db), \
              patch("tidal_dl.gui.api.duplicates._edition_advice_enabled", return_value=True), \
-             patch("tidal_dl.gui.api.library._scan_running", False):
+             patch("tidal_dl.helper.library_index.default_index._scan_running", False):
             payload = _score_sync(groups[0]["key"], force=False)
         assert payload["aggregate"]["relation"] == "layout_twin_extra"
         assert db._conn.execute(

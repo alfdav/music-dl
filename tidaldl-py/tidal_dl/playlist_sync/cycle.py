@@ -53,27 +53,20 @@ class _Group:
     apple_source: Source | None = None
 
 
-@dataclass
-class _Placed:
-    track: Track
-    action: Action
-    entry: dict[str, Any]
-
-
 class _Progress:
     """Decisions made so far in one playlist, and the duplicate query over them."""
 
     def __init__(self) -> None:
-        self._placed: list[_Placed] = []
+        self._placed: list[Verdict] = []
 
-    def place(self, track: Track, action: Action, entry: dict[str, Any]) -> None:
-        self._placed.append(_Placed(track, action, entry))
+    def place(self, verdict: Verdict) -> None:
+        self._placed.append(verdict)
 
-    def prior(self, track: Track) -> _Placed | None:
+    def prior(self, track: Track) -> Verdict | None:
         """The earlier decision for the same recording, if this playlist has one."""
-        for item in self._placed:
-            if same_recording(track, item.track):
-                return item
+        for verdict in self._placed:
+            if same_recording(track, verdict.track):
+                return verdict
         return None
 
     def mark(self) -> int:
@@ -407,7 +400,7 @@ def _note_track_error(
     name_norm = normalize_playlist_name(group.name)
     row = work.deps.ledger.get_track(track.source, track.source_track_id, name_norm)
     if row is not None and row["status"] == "queued":
-        work.deps.ledger.set_status(track, name_norm, "seen", seen_at=work.deps.seen_at)
+        work.deps.ledger.set_status(track, name_norm, LedgerStatus.SEEN, seen_at=work.deps.seen_at)
     _record(work, report, progress, Verdict(
         track=track, action=Action.REVIEW, outcome=Outcome.NEEDS_REVIEW, confidence="review",
         notes=("track_error",), error=type(exc).__name__,
@@ -665,7 +658,7 @@ def _stage_duplicate_in_source(ctx: _TrackContext) -> bool:
     # A review match already copies "review". An ISRC confirm copied "append",
     # and the dry-run then planned a second Plex add for the same recording.
     action = prior.action
-    confidence = prior.entry["confidence"]
+    confidence = prior.confidence
     if action in (Action.APPEND, Action.DOWNLOAD):
         action = Action.REVIEW
         confidence = "review"
@@ -955,7 +948,7 @@ def _run_download(
         work, report, progress, track, candidate, result, notes, candidate_source=candidate_source
     ):
         return
-    work.deps.ledger.set_status(track, normalize_playlist_name(report.name), "queued", seen_at=work.deps.seen_at)
+    work.deps.ledger.set_status(track, normalize_playlist_name(report.name), LedgerStatus.QUEUED, seen_at=work.deps.seen_at)
 
     def once() -> DownloadResult:
         client = work.client()
@@ -1356,14 +1349,14 @@ def _record(
     """The single writer. Turns a decision into every side effect it causes."""
     entry = verdict.to_entry()
     report.tracks.append(entry)
-    progress.place(verdict.track, verdict.action, entry)
+    progress.place(verdict)
     _route(work, report, verdict, entry)
     name_norm = normalize_playlist_name(report.name)
     if verdict.ledger is not None:
         work.deps.ledger.set_status(
             verdict.track,
             name_norm,
-            str(verdict.ledger),
+            verdict.ledger,
             seen_at=work.deps.seen_at,
             last_failure_day=verdict.failure_day,
             plex_rating_key=verdict.rating_key,
@@ -1381,7 +1374,7 @@ def _commit(work: _Work, report: PlaylistReport, verdict: Verdict) -> None:
     work.deps.ledger.set_status(
         verdict.track,
         normalize_playlist_name(report.name),
-        str(verdict.ledger),
+        verdict.ledger,
         seen_at=work.deps.seen_at,
         local_path=verdict.local_path,
     )

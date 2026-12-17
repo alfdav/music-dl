@@ -83,20 +83,23 @@ class TestScanDirectorySkips:
 
 class TestBackgroundScanSkips:
     def _patch_scan(self, monkeypatch, tmp_path: Path, library_dir: Path) -> None:
-        import tidal_dl.gui.api.library as library_api
+        from tidal_dl.helper import library_index
 
         class FakeSettings:
             data = SimpleNamespace(download_base_path=str(library_dir), scan_paths="")
 
-        monkeypatch.setattr(library_api, "Settings", FakeSettings)
-        monkeypatch.setattr(library_api, "path_config_base", lambda: str(tmp_path))
-        monkeypatch.setattr(library_api, "_schedule_album_enrichment", lambda: None)
+        monkeypatch.setattr(library_index, "Settings", FakeSettings)
+        monkeypatch.setattr(library_index, "path_config_base", lambda: str(tmp_path))
+        monkeypatch.setattr(
+            "tidal_dl.helper.release_enrichment.schedule_album_enrichment",
+            lambda: None,
+        )
         monkeypatch.setattr("tidal_dl.helper.waveform.extract_both", lambda path: None)
 
     def test_background_scan_does_not_index_recycle_as_artist(
         self, tmp_path: Path, monkeypatch,
     ) -> None:
-        import tidal_dl.gui.api.library as library_api
+        from tidal_dl.helper.library_index import default_index as library_api
 
         library_dir = tmp_path / "music"
         keep = library_dir / "Horizon Chase" / "Soundtrack" / "01 Top Gear - Horizon Chase.wav"
@@ -129,7 +132,7 @@ class TestBackgroundScanSkips:
     def test_background_scan_drops_already_indexed_recycle_rows(
         self, tmp_path: Path, monkeypatch,
     ) -> None:
-        import tidal_dl.gui.api.library as library_api
+        from tidal_dl.helper.library_index import default_index as library_api
 
         library_dir = tmp_path / "music"
         keep = library_dir / "Horizon Chase" / "Soundtrack" / "keep.wav"

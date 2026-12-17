@@ -13,18 +13,17 @@ import time
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, Body, HTTPException
+from fastapi import APIRouter, Body, HTTPException, Request
 from pydantic import BaseModel
 
 from tidal_dl.gui.api.upgrade import _tier_rank_for_quality
-from tidal_dl.gui.services.edition_advice_adapter import (
-    preview_chip_from_cache,
-    score_group,
-)
+from tidal_dl.gui.services.db import library_db
+from tidal_dl.gui.services.edition_advice import advice_for_posted, preview_group, score_group
 from tidal_dl.gui.services.edition_advice_policy import resolve_delete_paths
 from tidal_dl.helper.library_db import LibraryDB
 from tidal_dl.helper.library_scanner import is_skipped_scan_dir
 from tidal_dl.helper.path import path_config_base
+from tidal_dl.helper.release_identity import edition_tokens, fold
 
 router = APIRouter()
 logger = logging.getLogger("music-dl.duplicates")
@@ -36,36 +35,9 @@ _PREVIEW_GROUP_LIMIT = 80
 _LOSSLESS_CODECS = frozenset({"flac", "alac", "pcm", "wav", "aiff"})
 _LOSSY_CODECS = frozenset({"aac", "mp3", "ogg", "opus", "vorbis"})
 _LOSSLESS_EXTS = frozenset({".flac", ".wav", ".aiff", ".alac"})
-_EDITION_CANON = {
-    "remastered": "remaster",
-    "remasters": "remaster",
-    "remaster": "remaster",
-    "re-mastered": "remaster",
-    "re-master": "remaster",
-    "remasterizado": "remaster",
-    "remasterizada": "remaster",
-    "deluxe": "deluxe",
-    "special": "special",
-    "expanded": "expanded",
-    "expandida": "expanded",
-    "extended": "expanded",
-    "anniversary": "anniversary",
-    "aniversario": "anniversary",
-    "bonus": "bonus",
-    "digitized": "digitized",
-    "digitised": "digitized",
-}
-
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
-
-
-def _get_db() -> LibraryDB:
-    """Open and return a LibraryDB connection."""
-    db = LibraryDB(Path(path_config_base()) / "library.db")
-    db.open()
-    return db
 
 
 def _edition_advice_enabled() -> bool:
@@ -170,27 +142,13 @@ def _path_score(path: str) -> int:
     return score
 
 
-def _normalize(s: str) -> str:
-    """Normalize a string for fuzzy matching."""
-    return " ".join(s.lower().strip().split())
-
-
 def _is_playlist_path(path: str) -> bool:
     lowered = path.lower()
     return "- playlists" in lowered or "/playlists/" in lowered
 
 
-def _edition_tokens(*texts: str) -> frozenset[str]:
-    blob = " ".join(texts).lower()
-    found: set[str] = set()
-    for raw, canon in _EDITION_CANON.items():
-        if re.search(rf"(?<![a-z0-9]){re.escape(raw)}(?![a-z0-9])", blob):
-            found.add(canon)
-    return frozenset(found)
-
-
 def _track_edition_tokens(track: dict) -> frozenset[str]:
-    return _edition_tokens(
+    return edition_tokens(
         track.get("path") or "",
         track.get("title") or "",
         track.get("album") or "",
@@ -225,9 +183,9 @@ def _folder_album_identity(path: str) -> tuple[str, str] | None:
     parent = parts[-2]
     if " - " in parent:
         artist, album = parent.split(" - ", 1)
-        return (_normalize(artist), _normalize(album))
+        return (fold(artist), fold(album))
     if len(parts) >= 3:
-        return (_normalize(parts[-3]), _normalize(parent))
+        return (fold(parts[-3]), fold(parent))
     return None
 
 
@@ -256,7 +214,7 @@ def _is_auto_extra(keeper: dict, extra: dict) -> bool:
     """
     if _is_playlist_path(keeper["path"]) or _is_playlist_path(extra["path"]):
         return False
-    if _normalize(keeper.get("album") or "") != _normalize(extra.get("album") or ""):
+    if fold(keeper.get("album") or "") != fold(extra.get("album") or ""):
         return False
     if _track_edition_tokens(keeper) != _track_edition_tokens(extra):
         return False
@@ -327,7 +285,7 @@ def _count_cleanable_duplicates(groups: list[dict]) -> int:
 
 
 def _reachable_scan_dirs() -> list[Path]:
-    from tidal_dl.gui.api.library import _scan_directories
+    from tidal_dl.helper.library_index import _scan_directories
 
     return [d for d in _scan_directories() if d.exists()]
 
@@ -383,8 +341,8 @@ def _find_duplicate_groups(
             continue
         if d["path"] in seen_paths:
             continue
-        title = _normalize(d.get("title") or "")
-        artist = _normalize(d.get("artist") or "")
+        title = fold(d.get("title") or "")
+        artist = fold(d.get("artist") or "")
         if not title:
             continue
         key = (title, artist)
@@ -449,46 +407,54 @@ def _cleanup_old_staging() -> None:
 # ---------------------------------------------------------------------------
 
 
-def _preview_sync() -> dict:
-    """Scan library for duplicate tracks and return grouped results."""
-    from tidal_dl.gui.api.library import _scan_running
+def _index_for(request: Request | None = None):
+    from tidal_dl.helper.library_index import default_index
 
-    if _scan_running:
+    if request is None:
+        return default_index
+    app = getattr(request, "app", None)
+    index = getattr(getattr(app, "state", None), "library_index", None) if app else None
+    return index or default_index
+
+
+def _preview_sync(request: Request | None = None) -> dict:
+    """Scan library for duplicate tracks and return grouped results."""
+    if _index_for(request).writer_busy():
         raise HTTPException(status_code=409, detail="Library scan in progress")
     if _is_cleanup_running():
         raise HTTPException(status_code=409, detail="Cleanup already in progress")
 
-    db = _get_db()
-    try:
-        # Preview is a UI read. Do not exists() the library (NAS timeout)
-        # and do not feed #recycle path-component rows into grouping.
-        # Cleanable count still follows PR 161 edition-safe law.
-        groups = _find_duplicate_groups(db, skip_recycle=True)
-        total_duplicates = _count_cleanable_duplicates(groups)
-        truncated = len(groups) > _PREVIEW_GROUP_LIMIT
-        shown = groups[:_PREVIEW_GROUP_LIMIT]
-        if _edition_advice_enabled():
-            for group in shown:
-                group["edition_chip"] = preview_chip_from_cache(db, group)
+    db = library_db()
+    # Preview is a UI read. Do not exists() the library (NAS timeout)
+    # and do not feed #recycle path-component rows into grouping.
+    # Cleanable count still follows PR 161 edition-safe law.
+    groups = _find_duplicate_groups(db, skip_recycle=True)
+    total_duplicates = _count_cleanable_duplicates(groups)
+    truncated = len(groups) > _PREVIEW_GROUP_LIMIT
+    shown = groups[:_PREVIEW_GROUP_LIMIT]
+    if _edition_advice_enabled():
+        for group in shown:
+            preview = preview_group(db, group)
+            group["edition_chip"] = preview["chip"]
+            for extra in group.get("duplicates") or []:
+                extra["edition_advice"] = preview["advice"][extra["path"]]
 
-        # Check if there's an active undo manifest (from this or a previous run)
-        active_manifest = _find_active_manifest()
+    # Check if there's an active undo manifest (from this or a previous run)
+    active_manifest = _find_active_manifest()
 
-        return {
-            "stale_count": 0,
-            "groups": shown,
-            "total_groups": len(groups),
-            "total_duplicates": total_duplicates,
-            "truncated": truncated,
-            "undo_available": active_manifest is not None,
-        }
-    finally:
-        db.close()
+    return {
+        "stale_count": 0,
+        "groups": shown,
+        "total_groups": len(groups),
+        "total_duplicates": total_duplicates,
+        "truncated": truncated,
+        "undo_available": active_manifest is not None,
+    }
 
 
 @router.get("/duplicates/preview")
-async def preview_duplicates() -> dict:
-    return await asyncio.to_thread(_preview_sync)
+async def preview_duplicates(request: Request) -> dict:
+    return await asyncio.to_thread(_preview_sync, request)
 
 
 def _extra_paths_by_group(groups: list[dict]) -> tuple[set[str], dict[str, dict]]:
@@ -517,28 +483,21 @@ def _delete_targets(
         }
     posted = set(selected_paths) - keepers
     posted &= set(extras)
-    advice_by_path: dict[str, dict] = {}
-    for path in posted:
-        group = extras[path]
-        row = db.get_edition_advice(group["keeper"]["path"], path)
-        if row:
-            advice_by_path[path] = row
+    advice_by_path = advice_for_posted(db, extras, posted)
     return resolve_delete_paths(
         selected_paths=posted, advice_by_path=advice_by_path, honor_uncheck=True
     )
 
 
-def _clean_sync(selected_paths: list[str] | None = None) -> dict:
+def _clean_sync(selected_paths: list[str] | None = None, request: Request | None = None) -> dict:
     """Move duplicate files to staging and remove from DB."""
-    from tidal_dl.gui.api.library import _scan_running
-
-    if _scan_running:
+    if _index_for(request).writer_busy():
         raise HTTPException(status_code=409, detail="Library scan in progress")
     if _is_cleanup_running():
         raise HTTPException(status_code=409, detail="Cleanup already in progress")
 
     _acquire_lock()
-    db = _get_db()
+    db = library_db()
     try:
         _cleanup_old_staging()
 
@@ -603,7 +562,6 @@ def _clean_sync(selected_paths: list[str] | None = None) -> dict:
         }
     finally:
         _release_lock()
-        db.close()
 
 
 class CleanRequest(BaseModel):
@@ -615,41 +573,38 @@ class ScoreRequest(BaseModel):
     force: bool = False
 
 
-def _score_sync(group_key: str, force: bool = False) -> dict:
-    from tidal_dl.gui.api.library import _scan_running
-
-    if _scan_running:
+def _score_sync(group_key: str, force: bool = False, request: Request | None = None) -> dict:
+    if _index_for(request).writer_busy():
         raise HTTPException(status_code=409, detail="Library scan in progress")
-    db = _get_db()
-    try:
-        groups = _find_duplicate_groups(db, skip_recycle=True)
-        matched = [group for group in groups if group.get("key") == group_key]
-        if not matched:
-            raise HTTPException(status_code=404, detail="Duplicate group not found")
-        merged = {
-            "key": group_key,
-            "status": matched[0].get("status"),
-            "keeper": matched[0]["keeper"],
-            "duplicates": [
-                dup for group in matched for dup in group.get("duplicates") or []
-            ],
-        }
-        return score_group(db, merged, force=force)
-    finally:
-        db.close()
+    db = library_db()
+    groups = _find_duplicate_groups(db, skip_recycle=True)
+    matched = [group for group in groups if group.get("key") == group_key]
+    if not matched:
+        raise HTTPException(status_code=404, detail="Duplicate group not found")
+    merged = {
+        "key": group_key,
+        "status": matched[0].get("status"),
+        "keeper": matched[0]["keeper"],
+        "duplicates": [
+            dup for group in matched for dup in group.get("duplicates") or []
+        ],
+    }
+    return score_group(db, merged, force=force)
 
 
 @router.post("/duplicates/score")
-async def score_duplicates(req: ScoreRequest) -> dict:
+async def score_duplicates(req: ScoreRequest, request: Request) -> dict:
     if not _edition_advice_enabled():
         raise HTTPException(status_code=404, detail="Edition advice disabled")
-    return await asyncio.to_thread(_score_sync, req.group_key, req.force)
+    return await asyncio.to_thread(_score_sync, req.group_key, req.force, request)
 
 
 @router.post("/duplicates/clean")
-async def clean_duplicates(req: CleanRequest | None = Body(default=None)) -> dict:  # noqa: B008
+async def clean_duplicates(
+    request: Request, req: CleanRequest | None = Body(default=None)  # noqa: B008
+) -> dict:
     paths = None if req is None else req.paths
-    return await asyncio.to_thread(_clean_sync, paths)
+    return await asyncio.to_thread(_clean_sync, paths, request)
 
 
 @router.post("/duplicates/undo")
@@ -661,46 +616,43 @@ def undo_cleanup() -> dict:
     if not manifest.get("moved_files"):
         raise HTTPException(status_code=404, detail="Nothing to undo")
 
-    db = _get_db()
-    try:
-        restored = 0
-        failed = 0
-        errors: list[str] = []
+    db = library_db()
+    restored = 0
+    failed = 0
+    errors: list[str] = []
 
-        for entry in manifest["moved_files"]:
-            original_path = entry["original"]
-            staged_path = entry["staged"]
-            row = entry["db_row"]
+    for entry in manifest["moved_files"]:
+        original_path = entry["original"]
+        staged_path = entry["staged"]
+        row = entry["db_row"]
 
-            try:
-                os.makedirs(os.path.dirname(original_path), exist_ok=True)
-                shutil.move(staged_path, original_path)
-                db.record(
-                    path=row["path"],
-                    status=row["status"],
-                    isrc=row.get("isrc"),
-                    artist=row.get("artist"),
-                    title=row.get("title"),
-                    album=row.get("album"),
-                    duration=row.get("duration"),
-                    quality=row.get("quality"),
-                    fmt=row.get("format"),
-                    codec=row.get("codec"),
-                    metadata_complete=row.get("metadata_complete"),
-                    genre=row.get("genre"),
-                )
-                restored += 1
-            except Exception as exc:  # noqa: BLE001
-                failed += 1
-                errors.append(f"{original_path}: {exc}")
+        try:
+            os.makedirs(os.path.dirname(original_path), exist_ok=True)
+            shutil.move(staged_path, original_path)
+            db.record(
+                path=row["path"],
+                status=row["status"],
+                isrc=row.get("isrc"),
+                artist=row.get("artist"),
+                title=row.get("title"),
+                album=row.get("album"),
+                duration=row.get("duration"),
+                quality=row.get("quality"),
+                fmt=row.get("format"),
+                codec=row.get("codec"),
+                metadata_complete=row.get("metadata_complete"),
+                genre=row.get("genre"),
+            )
+            restored += 1
+        except Exception as exc:  # noqa: BLE001
+            failed += 1
+            errors.append(f"{original_path}: {exc}")
 
-        db.commit()
+    db.commit()
 
-        # Remove the staging dir now that files are restored
-        staging_path = manifest.get("staging_path")
-        if staging_path:
-            shutil.rmtree(staging_path, ignore_errors=True)
+    # Remove the staging dir now that files are restored
+    staging_path = manifest.get("staging_path")
+    if staging_path:
+        shutil.rmtree(staging_path, ignore_errors=True)
 
-        return {"restored": restored, "failed": failed, "errors": errors}
-    finally:
-        db.close()
+    return {"restored": restored, "failed": failed, "errors": errors}

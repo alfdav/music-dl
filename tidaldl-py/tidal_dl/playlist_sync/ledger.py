@@ -8,20 +8,8 @@ from pathlib import Path
 from typing import Any
 
 from tidal_dl.playlist_sync.models import Track
+from tidal_dl.playlist_sync.status import LEDGER_STATUS_VALUES, LedgerStatus
 from tidal_dl.playlist_sync.unicode_norm import nfc_path
-
-_TRACK_STATUSES = (
-    "seen",
-    "matched_local",
-    "queued",
-    "downloaded",
-    "added",
-    "unmatched",
-    "unobtainable",
-    "failed",
-    "needs_review",
-    "download_mismatch",
-)
 
 
 def default_ledger_path() -> Path:
@@ -45,7 +33,7 @@ class Ledger:
         self._conn.close()
 
     def _create(self) -> None:
-        status_list = ", ".join(f"'{status}'" for status in _TRACK_STATUSES)
+        status_list = ", ".join(f"'{status.value}'" for status in LedgerStatus)
 
         def statements() -> None:
             self._conn.execute(
@@ -217,14 +205,14 @@ class Ledger:
         self,
         track: Track,
         name_norm: str,
-        status: str,
+        status: LedgerStatus,
         *,
         seen_at: str,
         last_failure_day: str | None = None,
         plex_rating_key: str | None = None,
         local_path: str | None = None,
     ) -> None:
-        if status not in _TRACK_STATUSES:
+        if not isinstance(status, LedgerStatus) or status.value not in LEDGER_STATUS_VALUES:
             raise ValueError(f"unknown playlist sync status: {status}")
 
         def run() -> None:
@@ -272,7 +260,7 @@ class Ledger:
                     track.album,
                     track.duration,
                     first_seen,
-                    status,
+                    status.value,
                     failure_day,
                     rating_key,
                     1 if track.available else 0,

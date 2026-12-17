@@ -95,7 +95,7 @@ def test_album_lookup_prefers_candidate_with_local_track_overlap(monkeypatch, cl
     )
 
     monkeypatch.setattr(albums_api, "Tidal", lambda: SimpleNamespace(session=fake_session))
-    monkeypatch.setattr(albums_api, "_get_library_db", lambda: _FakeAlbumDB(local_tracks))
+    monkeypatch.setattr(albums_api, "library_db", lambda: _FakeAlbumDB(local_tracks))
     monkeypatch.setattr(albums_api, "_serialize_track", _serialize_stub)
 
     result = albums_api.album_lookup("Don Moen, Paul Wilbur, Aline Barros", "Más De Ti (En Vivo)")
@@ -128,7 +128,7 @@ def test_album_lookup_rejects_weak_match_with_no_track_overlap(monkeypatch, clea
     )
 
     monkeypatch.setattr(albums_api, "Tidal", lambda: SimpleNamespace(session=fake_session))
-    monkeypatch.setattr(albums_api, "_get_library_db", lambda: _FakeAlbumDB(local_tracks))
+    monkeypatch.setattr(albums_api, "library_db", lambda: _FakeAlbumDB(local_tracks))
     monkeypatch.setattr(albums_api, "_serialize_track", _serialize_stub)
 
     with pytest.raises(HTTPException) as exc:
@@ -168,7 +168,7 @@ def test_album_lookup_ignores_empty_normalized_local_titles(monkeypatch, clear_s
     )
 
     monkeypatch.setattr(albums_api, "Tidal", lambda: SimpleNamespace(session=fake_session))
-    monkeypatch.setattr(albums_api, "_get_library_db", lambda: _FakeAlbumDB(local_tracks))
+    monkeypatch.setattr(albums_api, "library_db", lambda: _FakeAlbumDB(local_tracks))
     monkeypatch.setattr(albums_api, "_serialize_track", _serialize_stub)
 
     result = albums_api.album_lookup("Don Moen", "Más De Ti (En Vivo)")
@@ -203,7 +203,7 @@ def test_album_lookup_marks_local_when_tidal_album_string_differs(monkeypatch, c
     )
 
     monkeypatch.setattr(albums_api, "Tidal", lambda: SimpleNamespace(session=fake_session))
-    monkeypatch.setattr(albums_api, "_get_library_db", lambda: _FakeAlbumDB(local_tracks))
+    monkeypatch.setattr(albums_api, "library_db", lambda: _FakeAlbumDB(local_tracks))
     monkeypatch.setattr(albums_api, "_serialize_track", _serialize_stub)
 
     result = albums_api.album_lookup("Sandy, PAPO", "Otra Vez")
@@ -257,7 +257,7 @@ def test_album_lookup_does_not_mark_same_title_from_a_different_album(monkeypatc
         return data
 
     monkeypatch.setattr(albums_api, "Tidal", lambda: SimpleNamespace(session=fake_session))
-    monkeypatch.setattr(albums_api, "_get_library_db", lambda: _FakeAlbumDB(local_tracks))
+    monkeypatch.setattr(albums_api, "library_db", lambda: _FakeAlbumDB(local_tracks))
     monkeypatch.setattr(albums_api, "_serialize_track", _serialize_isrc_hit)
 
     result = albums_api.album_lookup("Other Artist", "Hits")
@@ -293,7 +293,7 @@ def test_album_lookup_does_not_stamp_local_when_indexed_file_is_missing(monkeypa
     )
 
     monkeypatch.setattr(albums_api, "Tidal", lambda: SimpleNamespace(session=fake_session))
-    monkeypatch.setattr(albums_api, "_get_library_db", lambda: _FakeAlbumDB(local_tracks))
+    monkeypatch.setattr(albums_api, "library_db", lambda: _FakeAlbumDB(local_tracks))
     monkeypatch.setattr(albums_api, "_serialize_track", _serialize_stub)
 
     result = albums_api.album_lookup("Sandy, PAPO", "Otra Vez")
@@ -332,7 +332,7 @@ def test_album_lookup_stamps_local_only_when_file_exists(monkeypatch, clear_sing
     )
 
     monkeypatch.setattr(albums_api, "Tidal", lambda: SimpleNamespace(session=fake_session))
-    monkeypatch.setattr(albums_api, "_get_library_db", lambda: _FakeAlbumDB(local_tracks))
+    monkeypatch.setattr(albums_api, "library_db", lambda: _FakeAlbumDB(local_tracks))
     monkeypatch.setattr(albums_api, "_serialize_track", _serialize_stub)
 
     result = albums_api.album_lookup("Sandy, PAPO", "Otra Vez")
@@ -387,7 +387,7 @@ def test_album_lookup_persists_artist_album_layout_heal(monkeypatch, clear_singl
         return handle
 
     monkeypatch.setattr(albums_api, "Tidal", lambda: SimpleNamespace(session=fake_session))
-    monkeypatch.setattr(albums_api, "_get_library_db", _open_library_db)
+    monkeypatch.setattr(albums_api, "library_db", _open_library_db)
     monkeypatch.setattr(albums_api, "_serialize_track", _serialize_stub)
 
     result = albums_api.album_lookup("Artist One", "First Album")

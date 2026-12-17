@@ -120,7 +120,10 @@ def _prepare_downloaded_file(
     if path_key in known:
         return None
     reader = metadata_reader or read_metadata
-    meta = reader(file_path, roots)
+    try:
+        meta = reader(file_path, roots)
+    except OSError:
+        return None
     if meta:
         record = {
             "path": listed,
@@ -204,9 +207,9 @@ def scan_new_downloads(
 
     flush_record_batch(db, pending)
 
-    from tidal_dl.gui.services.db import invalidate_db_cache
+    from tidal_dl.gui.services.db import invalidate_library_db
 
-    invalidate_db_cache()
+    invalidate_library_db()
 
 
 class DownloadJobService:

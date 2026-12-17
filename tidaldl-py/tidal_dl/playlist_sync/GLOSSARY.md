@@ -21,6 +21,10 @@ _Avoid_: Status (unqualified)
 **Verdict**:
 The decision about one track: an **Action**, an **Outcome**, the evidence behind it, and the **Provenance** of any matching copy.
 
+**Prior Decision**:
+An earlier **Verdict** for the same recording within one playlist, used to recognize a repeat as a duplicate in the source.
+_Avoid_: Previous entry, duplicate flag
+
 **Action**:
 What the **Cycle** decided to do with a track: append, skip, review, download, unobtainable, or halt.
 

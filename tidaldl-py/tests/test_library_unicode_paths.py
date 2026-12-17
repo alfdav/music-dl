@@ -206,7 +206,9 @@ class TestCollapseExistingTwins:
 
         monkeypatch.setattr(library_api, "Settings", FakeSettings)
         monkeypatch.setattr(library_api, "path_config_base", lambda: str(tmp_path))
-        library_api._invalidate_db_cache()
+        from tidal_dl.gui.services.db import invalidate_library_db
+
+        invalidate_library_db()
 
         assert library_api._exact_scanned_path(nfd) == nfc
         assert library_api._path_in_library(nfd) is True
@@ -283,7 +285,9 @@ class TestReconcilerLookupsAcceptTwins:
         nfc, nfd = _alizee_strings()
         dest = "/Volumes/Music/Moved/song.flac"
         monkeypatch.setattr(library_api, "path_config_base", lambda: str(tmp_path))
-        library_api._playback_migration_cache.clear()
+        from tidal_dl.helper import library_index
+
+        library_index._playback_migration_cache.clear()
         library_api._remember_playback_migrations([(nfc, dest)])
         assert library_api.playback_resolved_path(nfd) == dest
         assert library_api.playback_resolved_path(nfc) == dest
@@ -291,14 +295,19 @@ class TestReconcilerLookupsAcceptTwins:
 
 class TestScanDoesNotCreateTwins:
     def _patch_scan(self, monkeypatch, tmp_path: Path, library_dir: Path):
-        import tidal_dl.gui.api.library as library_api
+        from tests.library_scan_support import index_test_handle
+
+        library_api = index_test_handle()
 
         class FakeSettings:
             data = SimpleNamespace(download_base_path=str(library_dir), scan_paths="")
 
         monkeypatch.setattr(library_api, "Settings", FakeSettings)
         monkeypatch.setattr(library_api, "path_config_base", lambda: str(tmp_path))
-        monkeypatch.setattr(library_api, "_schedule_album_enrichment", lambda: None)
+        monkeypatch.setattr(
+            "tidal_dl.helper.release_enrichment.schedule_album_enrichment",
+            lambda: None,
+        )
         monkeypatch.setattr("tidal_dl.helper.waveform.extract_both", lambda path: None)
         return library_api
 
@@ -378,14 +387,15 @@ class TestLibrarySearchEndpoint:
             data = SimpleNamespace(download_base_path="/Volumes/Music", scan_paths="/Volumes/Music")
 
         monkeypatch.setattr(library_api, "Settings", FakeSettings)
-        library_api._stale_purge_key = None
         db = LibraryDB(Path(path_config_base()) / "library.db")
         db.open()
         _insert_raw(db, nfc, artist=ARTIST_NFC, title=TITLE, album=ALBUM_NFC)
         _insert_raw(db, nfd, artist=ARTIST_NFC, title=TITLE, album=ALBUM_NFC)
         db.commit()
         db.close()
-        library_api._invalidate_db_cache()
+        from tidal_dl.gui.services.db import invalidate_library_db
+
+        invalidate_library_db()
 
         response = client.get(
             "/api/library/search",

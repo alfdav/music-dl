@@ -8,7 +8,7 @@ from typing import Any
 from fastapi import APIRouter, Query
 
 from tidal_dl.config import Tidal
-from tidal_dl.gui.services.db import get_library_db
+from tidal_dl.gui.services.db import library_db
 from tidal_dl.gui.tidal_ref import TidalRef, looks_like_web_url, parse_tidal_ref
 from tidal_dl.helper.library_scanner import path_has_skipped_scan_dir
 from tidal_dl.helper.local_identity import (
@@ -21,10 +21,6 @@ from tidal_dl.helper.local_identity import (
 from tidal_dl.helper.path import resolve_live_library_path
 
 router = APIRouter()
-
-
-def _get_library_db():
-    return get_library_db()
 
 
 def _live_library_row(db: Any, isrc: str) -> dict | None:
@@ -108,7 +104,7 @@ def _serialize_track(track: Any, isrc_index: Any = None) -> dict:
 
     isrc = getattr(track, "isrc", "") or ""
     local_row = None
-    db = _get_library_db()
+    db = library_db()
     if isrc:
         local_row = _live_library_row(db, isrc)
     draft = {

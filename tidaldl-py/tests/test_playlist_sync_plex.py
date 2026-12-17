@@ -28,6 +28,7 @@ from tidal_dl.download.api_pacing import TidalApiPacer
 from tidal_dl.model.cfg import SETTINGS_HELP
 from tidal_dl.model.cfg import Settings as ModelSettings
 from tidal_dl.playlist_sync.config import PlaylistSyncConfig, load_config
+from tidal_dl.playlist_sync.status import LedgerStatus
 from tidal_dl.playlist_sync.cycle import run_cycle
 from tidal_dl.playlist_sync.ledger import Ledger
 from tidal_dl.playlist_sync.matcher import normalize_playlist_name
@@ -1268,12 +1269,12 @@ def test_ledger_migrates_local_path_and_stores_nfc_plex_paths(tmp_path: Path):
     ledger.set_status(
         track,
         name,
-        "downloaded",
+        LedgerStatus.DOWNLOADED,
         seen_at="2026-10-06T00:00:00+00:00",
         local_path=_local("Example Song"),
     )
     ledger.set_plex_rating_key(track, name, "5001")
-    ledger.set_status(track, name, "downloaded", seen_at="2026-10-06T01:00:00+00:00")
+    ledger.set_status(track, name, LedgerStatus.DOWNLOADED, seen_at="2026-10-06T01:00:00+00:00")
     stored = ledger.get_track("tidal", "1001", name)
     assert stored is not None
     assert stored["status"] == "downloaded"
@@ -1483,7 +1484,7 @@ def test_missing_downloaded_file_is_reviewed_once_per_cycle(tmp_path: Path):
     ledger.set_status(
         row,
         name,
-        "downloaded",
+        LedgerStatus.DOWNLOADED,
         seen_at="2026-10-06T00:00:00+00:00",
         local_path=_local("Example Song"),
     )

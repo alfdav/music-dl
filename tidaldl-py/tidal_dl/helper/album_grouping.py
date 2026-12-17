@@ -6,44 +6,16 @@ import hashlib
 import json
 import math
 import re
-import unicodedata
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from itertools import combinations
 from pathlib import Path
 
+from tidal_dl.helper.release_identity import base_title, compatible_title
+from tidal_dl.helper.release_identity import fold as normalize_text
+
 _ISRC = re.compile(r"^[A-Z]{2}[A-Z0-9]{3}[0-9]{7}$")
-_TRAILING_MARKER = re.compile(r"\s*(?:\([^()] *\)|\[[^\[\]]*\])\s*$".replace(" ", ""))
-
-
-def normalize_text(value: object | None) -> str:
-    decomposed = unicodedata.normalize("NFKD", str(value or ""))
-    plain = "".join(character for character in decomposed if not unicodedata.combining(character))
-    words: list[str] = []
-    current: list[str] = []
-    for character in plain.casefold():
-        if character.isalnum():
-            current.append(character)
-        elif current:
-            words.append("".join(current))
-            current = []
-    if current:
-        words.append("".join(current))
-    return " ".join(words)
-
-
-def base_title(value: object | None) -> str:
-    title = str(value or "").strip()
-    while True:
-        stripped = _TRAILING_MARKER.sub("", title).strip()
-        if stripped == title:
-            return normalize_text(title)
-        title = stripped
-
-
-def compatible_title(left: str, right: str) -> bool:
-    return normalize_text(left) == normalize_text(right) or base_title(left) == base_title(right)
 
 
 def valid_isrc(value: object | None) -> str | None:
@@ -268,8 +240,15 @@ def _provider_values(group: LocalAlbumGroup, *, confirmed: bool = False) -> set[
     }
 
 
+def _is_placeholder_album(title: str | None) -> bool:
+    cleaned = (title or "").strip().casefold()
+    return not cleaned or cleaned == "unknown album"
+
+
 def _candidate_bucket_keys(group: LocalAlbumGroup) -> Iterator[tuple[object, ...]]:
     """Yield the keys whose sharing is a necessary condition of a candidate pair."""
+    if _is_placeholder_album(group.title):
+        return
     for value in group.values("musicbrainz_release_id"):
         yield ("musicbrainz", value)
     for namespace, album_id in _provider_values(group):
@@ -286,6 +265,8 @@ def _candidate_bucket_keys(group: LocalAlbumGroup) -> Iterator[tuple[object, ...
 
 def _is_candidate(left: LocalAlbumGroup, right: LocalAlbumGroup) -> bool:
     """The grouping rules. Frozen: candidate semantics must not change here."""
+    if _is_placeholder_album(left.title) or _is_placeholder_album(right.title):
+        return False
     same_mb = bool(left.values("musicbrainz_release_id") & right.values("musicbrainz_release_id"))
     same_provider = bool(_provider_values(left) & _provider_values(right))
     same_artist = bool(left.album_artist and left.album_artist == right.album_artist)

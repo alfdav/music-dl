@@ -774,7 +774,7 @@ class TestMigration:
         db.close()
 
     def test_backup_includes_committed_wal_rows(self, tmp_path):
-        from tidal_dl.gui.api.library import _backup_library_db
+        from tidal_dl.helper.library_index import _backup_library_db
 
         db_path = tmp_path / "library.db"
         db = LibraryDB(db_path)

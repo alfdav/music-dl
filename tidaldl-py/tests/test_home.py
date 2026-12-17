@@ -3,6 +3,7 @@ import time
 
 import pytest
 
+from tidal_dl.gui.services.db import invalidate_library_db
 from tidal_dl.helper.library_db import LibraryDB
 
 
@@ -22,12 +23,12 @@ def api_home_client(tmp_path, monkeypatch, clear_singletons):
     from tidal_dl.gui import create_app
 
     monkeypatch.setenv("MUSIC_DL_CONFIG_DIR", str(tmp_path))
-    home_api._invalidate_db_cache()
+    invalidate_library_db()
 
     client = TestClient(create_app(port=8765))
     yield client
 
-    home_api._invalidate_db_cache()
+    invalidate_library_db()
 
 
 def test_schema_v3_columns_exist(db):
@@ -168,7 +169,7 @@ def test_home_stats_excludes_missing_since_rows(db):
 
 def test_genre_normalization():
     """Genre variants are normalized to canonical forms."""
-    from tidal_dl.gui.api.library import _normalize_genre
+    from tidal_dl.helper.library_scanner import normalize_genre as _normalize_genre
 
     assert _normalize_genre("Electronica/Dance") == "Electronic"
     assert _normalize_genre("Electronica") == "Electronic"
@@ -196,10 +197,13 @@ def test_api_home_returns_200(api_home_client):
 def test_api_home_does_not_recompute_album_grouping(api_home_client, tmp_path, monkeypatch):
     import tidal_dl.gui.api.library as library_api
 
-    def fail_if_called(_db):
+    def fail_if_called(*_args, **_kwargs):
         raise AssertionError("Home must not rebuild every grouped album card")
 
-    monkeypatch.setattr(library_api, "_album_cards", fail_if_called)
+    monkeypatch.setattr(
+        "tidal_dl.helper.release_gallery.ReleaseGallery.regroup",
+        fail_if_called,
+    )
     db = LibraryDB(tmp_path / "library.db")
     db.open()
     for path in ("/playlist/a.m4a", "/backup/a.m4a"):
@@ -484,7 +488,7 @@ def test_volume_available_cache_returns_cached_result_without_probing(monkeypatc
         return [Path("/virtual/music")]
 
     import tidal_dl.gui.api.library as library_api
-    monkeypatch.setattr(library_api, "_scan_directories", fake_scan_directories)
+    monkeypatch.setattr("tidal_dl.helper.library_index._scan_directories", fake_scan_directories)
 
     first = home_api._volume_available_cached()
     second = home_api._volume_available_cached()
@@ -552,12 +556,12 @@ def test_api_home_first_payload_is_fast_on_12k_without_nas(api_home_client, tmp_
     db.open()
     _seed_home_12k_library(db)
     db.close()
-    home_api._invalidate_db_cache()
+    invalidate_library_db()
 
     def fail_nas_probe():
         raise AssertionError("first /api/home must not probe NAS Path.is_dir()/stat")
 
-    monkeypatch.setattr(library_api, "_scan_directories", fail_nas_probe)
+    monkeypatch.setattr("tidal_dl.helper.library_index._scan_directories", fail_nas_probe)
     monkeypatch.setattr(home_api, "_volume_available_cached", fail_nas_probe)
 
     host = {"host": "localhost:8765"}
@@ -597,7 +601,7 @@ def test_volume_available_cache_expires_after_ttl(monkeypatch):
         return [Path("/virtual/music")] if probes["n"] == 1 else []
 
     import tidal_dl.gui.api.library as library_api
-    monkeypatch.setattr(library_api, "_scan_directories", fake_scan_directories)
+    monkeypatch.setattr("tidal_dl.helper.library_index._scan_directories", fake_scan_directories)
 
     first = home_api._volume_available_cached()
     time.sleep(0.08)

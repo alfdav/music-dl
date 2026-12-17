@@ -7,15 +7,14 @@ from tidal_dl.helper.album_grouping import (
     GroupingAssessment,
     accepted_components,
     assess_pair,
-    base_title,
     build_local_album_groups,
     canonical_title,
     card_id,
     decide_outcome,
     find_candidates,
-    normalize_text,
     weak_evidence_sets,
 )
+from tidal_dl.helper.release_identity import base_title, fold as normalize_text
 
 
 def _row(path: str, *, album: str = "Album", title: str = "Song", track: int = 1, **values) -> dict:

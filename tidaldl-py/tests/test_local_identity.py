@@ -19,9 +19,9 @@ from tidal_dl.helper.local_identity import (
     finish_stamp,
     fold_identity,
     match_local_row,
-    recording_title,
     stamp_track,
 )
+from tidal_dl.helper.release_identity import recording_title
 
 # Generic accent pairs (not one live album). Catalog/Tidal form vs tag/DB form.
 _ACCENT_ARTIST_PAIRS = (
@@ -82,11 +82,11 @@ def _tidal_album(album_id: int, name: str, artist: str, tracks: list):
 
 
 def _patch_search_db(monkeypatch, db: LibraryDB) -> None:
-    monkeypatch.setattr(search_api, "_get_library_db", lambda: db)
+    monkeypatch.setattr(search_api, "library_db", lambda: db)
 
 
 def _patch_album_lookup(monkeypatch, db: LibraryDB, tidal_album) -> None:
-    monkeypatch.setattr(albums_api, "_get_library_db", lambda: db)
+    monkeypatch.setattr(albums_api, "library_db", lambda: db)
     fake_session = SimpleNamespace(
         check_login=lambda: True,
         search=lambda query, models=None, limit=20: {"albums": [tidal_album]},

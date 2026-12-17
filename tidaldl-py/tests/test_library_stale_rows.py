@@ -158,10 +158,10 @@ def test_library_search_and_recents_drop_unrooted_without_sync(tmp_path: Path, m
 
     monkeypatch.setattr(library_api, "Settings", FakeSettings)
     monkeypatch.setattr(library_api, "path_config_base", lambda: str(tmp_path))
-    monkeypatch.setattr(home_api, "path_config_base", lambda: str(tmp_path))
-    library_api._stale_purge_key = None
-    library_api._close_thread_db()
-    home_api._close_thread_db()
+    from tidal_dl.gui.services.db import invalidate_library_db, run_library_maintenance
+
+    invalidate_library_db()
+    run_library_maintenance(settings_cls=FakeSettings)
 
     recents = home_api.recent_plays(limit=20)
     recent_paths = {track["path"] for track in recents["tracks"]}
@@ -287,8 +287,9 @@ def test_library_search_survives_root_isdir_oserror(tmp_path: Path, monkeypatch)
     monkeypatch.setattr(library_api, "Settings", FakeSettings)
     monkeypatch.setattr(library_api, "path_config_base", lambda: str(tmp_path))
     monkeypatch.setattr(Path, "is_dir", boom)
-    library_api._stale_purge_key = None
-    library_api._close_thread_db()
+    from tidal_dl.gui.services.db import invalidate_library_db
+
+    invalidate_library_db()
 
     search = library_api.library_search(q="Keep", type="tracks", limit=20)
     titles = {track["name"] for track in search["tracks"]}
@@ -337,9 +338,15 @@ def test_scan_drops_outside_root_without_a_successful_walk(tmp_path: Path, monke
     class FakeSettings:
         data = SimpleNamespace(download_base_path=str(music), scan_paths="")
 
+    from tests.library_scan_support import index_test_handle
+
+    library_api = index_test_handle()
     monkeypatch.setattr(library_api, "Settings", FakeSettings)
     monkeypatch.setattr(library_api, "path_config_base", lambda: str(tmp_path))
-    monkeypatch.setattr(library_api, "_schedule_album_enrichment", lambda: None)
+    monkeypatch.setattr(
+        "tidal_dl.helper.release_enrichment.schedule_album_enrichment",
+        lambda: None,
+    )
 
     def explode_walk(*args, **kwargs):
         raise RuntimeError("scan interrupted")
