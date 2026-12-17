@@ -75,7 +75,7 @@ JOB_OUTPUTS = {
     "affected_build": ("affected_build", "duration"),
 }
 SETUP_STEPS = {
-    "python": ("Start timer", "Checkout", "Set up uv"),
+    "python": ("Start timer", "Checkout", "Set up uv", "Install ffmpeg"),
     "bot": ("Start timer", "Checkout", "Set up Bun", "Install bot dependencies"),
     "contracts": ("Start timer", "Checkout", "Set up uv"),
     "performance": ("Start timer", "Checkout", "Set up uv"),

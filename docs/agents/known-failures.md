@@ -2,6 +2,10 @@
 
 Tests that fail on a clean checkout. Check here before treating a failure as a regression.
 
+## Environment prerequisites
+
+The suite shells out to `ffmpeg` to synthesize test audio. Without it on `PATH`, 24 tests fail with `FileNotFoundError: 'ffmpeg'` across `test_flac_container.py`, `test_hires_flac_quality.py`, `test_lossy_quality_label.py` and `test_scan_new_downloads.py`. CI installs it before running the suite; locally, install it (`brew install ffmpeg`, `apt-get install ffmpeg`) rather than reading those failures as a regression.
+
 ## macOS: NFC/NFD filenames collide on the default filesystem
 
 Six tests write two files whose names differ only in Unicode normalization (`Alizée` composed vs decomposed). APFS treats both spellings as one file, so the second link raises:

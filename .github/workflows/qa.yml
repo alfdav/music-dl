@@ -41,6 +41,9 @@ jobs:
           python-version: "3.12"
           enable-cache: true
 
+      - name: Install ffmpeg
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+
       - name: Run GUI and API smoke tests
         id: python_smoke
         working-directory: tidaldl-py

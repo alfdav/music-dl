@@ -73,7 +73,7 @@ def _edition_advice_enabled() -> bool:
         from tidal_dl.config import Settings
 
         return bool(getattr(Settings().data, "edition_advice_enabled", False))
-    except Exception:
+    except Exception:  # noqa: BLE001
         return False
 
 
@@ -647,7 +647,7 @@ async def score_duplicates(req: ScoreRequest) -> dict:
 
 
 @router.post("/duplicates/clean")
-async def clean_duplicates(req: CleanRequest | None = Body(default=None)) -> dict:
+async def clean_duplicates(req: CleanRequest | None = Body(default=None)) -> dict:  # noqa: B008
     paths = None if req is None else req.paths
     return await asyncio.to_thread(_clean_sync, paths)
 
