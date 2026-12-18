@@ -412,7 +412,10 @@ class ReleaseGallery:
         ):
             raise StaleAssessment("Grouping assessment is stale")
         self.db.commit()
-        self.regroup([*left.rows, *right.rows])
+        # Full-library regroup is the commit point: a pair decision can change
+        # components that transitively touch other Local Album Groups, so every
+        # release_id stamp must be rewritten together.
+        self.regroup()
 
     def _build_cards(
         self,

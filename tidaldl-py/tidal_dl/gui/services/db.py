@@ -108,12 +108,20 @@ def configured_music_roots(settings_cls=None) -> list[Path]:
     return roots
 
 
+def _root_is_reachable(root: Path) -> bool:
+    """True when *root* is a directory; OSError (unmounted/permission) is unreachable."""
+    try:
+        return root.is_dir()
+    except OSError:
+        return False
+
+
 def run_library_maintenance(db: LibraryDB | None = None, *, settings_cls=None) -> None:
     """Explicit ledger maintenance: skipped-row purge and out-of-root stale drop."""
     from tidal_dl.helper.library_scanner import drop_stale_library_rows, purge_skipped_library_rows
 
     handle = db if db is not None else library_db()
     purge_skipped_library_rows(handle)
-    reachable = [root for root in configured_music_roots(settings_cls) if root.is_dir()]
+    reachable = [root for root in configured_music_roots(settings_cls) if _root_is_reachable(root)]
     if reachable:
         drop_stale_library_rows(handle, reachable)

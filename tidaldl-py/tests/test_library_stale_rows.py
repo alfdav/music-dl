@@ -372,3 +372,49 @@ def test_drop_stale_and_library_api_have_no_check_missing() -> None:
     library = Path(__file__).resolve().parents[1] / "tidal_dl" / "gui" / "api" / "library.py"
     assert "check_missing" not in scanner.read_text()
     assert "check_missing" not in library.read_text()
+
+
+def test_run_library_maintenance_skips_root_when_is_dir_raises(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """One flaky root must not abort stale cleanup for other reachable roots."""
+    import os
+
+    music = tmp_path / "music"
+    flaky = tmp_path / "Volumes" / "FlakyNAS"
+    keep = music / "Artist" / "Album" / "keep.flac"
+    leftover = tmp_path / "qa-cache" / "Sting" / "Night Watch.flac"
+    music.mkdir()
+    flaky.mkdir(parents=True)
+    _write_wav(keep)
+
+    db = LibraryDB(tmp_path / "library.db")
+    db.open()
+    _seed(db, keep, artist="Artist", title="Keep")
+    _seed(db, leftover, artist="Sting", title="Night Watch")
+    db.commit()
+
+    class FakeSettings:
+        data = SimpleNamespace(
+            download_base_path=str(music),
+            scan_paths=str(flaky),
+        )
+
+    original = Path.is_dir
+    flaky_key = os.path.normpath(str(flaky))
+
+    def selective_is_dir(self) -> bool:
+        if os.path.normpath(os.path.expanduser(str(self))) == flaky_key:
+            raise OSError("nas flaked")
+        return original(self)
+
+    monkeypatch.setattr(Path, "is_dir", selective_is_dir)
+    from tidal_dl.gui.services.db import run_library_maintenance
+
+    run_library_maintenance(db, settings_cls=FakeSettings)
+
+    paths = db.known_paths()
+    db.close()
+
+    assert str(keep) in paths
+    assert str(leftover) not in paths

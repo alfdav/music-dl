@@ -19,6 +19,7 @@ from tidal_dl.gui.api.duplicates import (
     _release_lock,
     _score_sync,
     _write_manifest,
+    undo_cleanup,
 )
 from tidal_dl.gui.services.edition_advice_policy import fingerprint
 from tidal_dl.helper.library_db import LibraryDB
@@ -860,3 +861,49 @@ class TestEditionAdvicePreviewAndClean:
         assert db._conn.execute(
             "SELECT COUNT(*) FROM album_grouping_assessments"
         ).fetchone()[0] == 0
+
+
+class TestUndoRestoreErrors:
+    def test_undo_sanitizes_client_facing_restore_errors(self, tmp_path, db, monkeypatch):
+        original = tmp_path / "music" / "Artist" / "Album" / "01.flac"
+        original.parent.mkdir(parents=True)
+        staged = tmp_path / "staging" / "staged.flac"
+        staged.parent.mkdir(parents=True)
+        staged.write_bytes(b"audio")
+        row = {
+            "path": str(original),
+            "status": "tagged",
+            "isrc": "US123",
+            "artist": "Artist",
+            "title": "Song",
+            "album": "Album",
+            "duration": 200,
+            "quality": "44100Hz/16bit",
+            "format": "FLAC",
+            "codec": "flac",
+            "metadata_complete": 1,
+            "genre": None,
+        }
+        manifest = {
+            "moved_files": [{
+                "original": str(original),
+                "staged": str(staged),
+                "db_row": row,
+            }],
+            "staging_path": str(tmp_path / "staging"),
+        }
+
+        def boom(*_args, **_kwargs):
+            raise OSError("secret volume path /Volumes/SecretNAS leaked")
+
+        monkeypatch.setattr("tidal_dl.gui.api.duplicates._find_active_manifest", lambda: manifest)
+        monkeypatch.setattr("tidal_dl.gui.api.duplicates.library_db", lambda: db)
+        monkeypatch.setattr("tidal_dl.gui.api.duplicates.shutil.move", boom)
+
+        result = undo_cleanup()
+
+        assert result["restored"] == 0
+        assert result["failed"] == 1
+        assert result["errors"] == [f"{original}: restore failed"]
+        assert "SecretNAS" not in str(result)
+        assert "secret volume" not in str(result).casefold()

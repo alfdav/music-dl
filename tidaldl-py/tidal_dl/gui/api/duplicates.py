@@ -644,9 +644,10 @@ def undo_cleanup() -> dict:
                 genre=row.get("genre"),
             )
             restored += 1
-        except Exception as exc:  # noqa: BLE001
+        except Exception:
             failed += 1
-            errors.append(f"{original_path}: {exc}")
+            logger.exception("Failed to restore %s", original_path)
+            errors.append(f"{original_path}: restore failed")
 
     db.commit()
 

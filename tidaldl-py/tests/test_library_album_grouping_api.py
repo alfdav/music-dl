@@ -1198,3 +1198,105 @@ def test_release_stamps_without_canonical_names_force_one_regroup(tmp_path):
     summaries = db.stamped_album_summaries()
     assert [summary["name"] for summary in summaries] == ["Aurora (Expanded)"]
     db.close()
+
+
+def test_decide_full_library_regroup_restamps_transitive_releases(tmp_path):
+    """A pair decision must restamp the whole library, not only the pair's rows.
+
+    A-B then B-C decisions form a transitive component. Regrouping only the
+    decided pair leaves the third group's release_id stamp stale while gallery
+    reads trust stamps.
+    """
+    from tidal_dl.helper import album_grouping
+
+    db = LibraryDB(tmp_path / "library.db")
+    db.open()
+    for album, prefix in (
+        ("Album", "a"),
+        ("Album (Live)", "b"),
+        ("Album (Deluxe)", "c"),
+    ):
+        for track in range(1, 5):
+            db.record(
+                f"/music/{prefix}/{track}.flac",
+                status="tagged",
+                artist="Artist",
+                album_artist="Artist",
+                title=f"Song {track}",
+                album=album,
+                duration=180 + track,
+                isrc=f"USAAA20{track:05d}",
+                track_number=track,
+                track_total=10,
+                disc_number=1,
+                disc_total=1,
+                art_available=False,
+            )
+    db.commit()
+
+    gallery = ReleaseGallery(db)
+    gallery.regroup()
+    groups = {
+        group.title: group
+        for group in album_grouping.build_local_album_groups(db.all_tracks())
+    }
+    assert set(groups) == {"Album", "Album (Live)", "Album (Deluxe)"}
+
+    seen_row_args: list[object] = []
+    real_regroup = gallery.regroup
+
+    def spy_regroup(rows=None, *, artwork: bool = False):
+        seen_row_args.append(rows)
+        return real_regroup(rows, artwork=artwork)
+
+    gallery.regroup = spy_regroup  # type: ignore[method-assign]
+
+    gallery.decide(
+        groups["Album (Live)"].signature,
+        groups["Album (Deluxe)"].signature,
+        "group_together",
+        "Album (Live)",
+    )
+    gallery.decide(
+        groups["Album"].signature,
+        groups["Album (Live)"].signature,
+        "group_together",
+        "Album",
+    )
+    # Completing the clique requires the third pair; without a full-library
+    # regroup after each decide, Deluxe keeps a stale B+C stamp while A+B move on.
+    gallery.decide(
+        groups["Album"].signature,
+        groups["Album (Deluxe)"].signature,
+        "group_together",
+        "Album",
+    )
+
+    assert seen_row_args == [None, None, None]
+
+    rid_by_path = {
+        row["path"]: row["release_id"]
+        for row in db.all_tracks()
+        if row.get("album")
+    }
+    assert all(rid_by_path.values()), rid_by_path
+
+    # Every Local Album Group is stamped uniformly.
+    refreshed = album_grouping.build_local_album_groups(db.all_tracks())
+    group_release_ids = {}
+    for group in refreshed:
+        rids = {rid_by_path[row["path"]] for row in group.rows}
+        assert len(rids) == 1, (group.title, rids)
+        group_release_ids[group.title] = next(iter(rids))
+
+    # Complete auto_group clique A-B-C shares one release id (no stale leftover).
+    assert len(set(group_release_ids.values())) == 1
+
+    titles, signature_releases, names = db.stamped_album_index()
+    shared = next(iter(group_release_ids.values()))
+    assert shared in names
+    assert names[shared] == "Album"
+    assert set(signature_releases.values()) == {shared}
+    assert set(signature_releases) == {group.signature for group in refreshed}
+    assert set(titles) == set(signature_releases)
+    db.close()
