@@ -77,7 +77,7 @@ def _seed_lookup_pairs(db, pairs: int) -> None:
         artist = f"Artist {index}"
         _album(db, artist=artist, album=f"Album {index}", prefix=f"p{index}a", isrc_prefix=isrc_prefix)
         _album(
-            db, artist=artist, album=f"Album {index} (Live)", prefix=f"p{index}b", isrc_prefix=isrc_prefix,
+            db, artist=artist, album=f"Album {index} [B]", prefix=f"p{index}b", isrc_prefix=isrc_prefix,
         )
     db.commit()
 
@@ -90,30 +90,30 @@ def _seed_fixture(path):
     db = LibraryDB(path)
     db.open()
     _album(db, artist="Merge Artist", album="Merge", prefix="merge-a", isrc_prefix="USMRG01")
-    _album(db, artist="Merge Artist", album="Merge (Deluxe)", prefix="merge-b", isrc_prefix="USMRG01")
+    _album(db, artist="Merge Artist", album="Merge [B]", prefix="merge-b", isrc_prefix="USMRG01")
     _album(db, artist="Chain Artist", album="Chain", prefix="chain-a", isrc_prefix="USCHN01")
-    _album(db, artist="Chain Artist", album="Chain (Deluxe)", prefix="chain-b", isrc_prefix="USCHN01")
-    _album(db, artist="Chain Artist", album="Chain (Remaster)", prefix="chain-c", isrc_prefix="USCHN01")
+    _album(db, artist="Chain Artist", album="Chain [B]", prefix="chain-b", isrc_prefix="USCHN01")
+    _album(db, artist="Chain Artist", album="Chain [C]", prefix="chain-c", isrc_prefix="USCHN01")
     _album(db, artist="nomatch Artist", album="Partial", prefix="part-a", isrc_prefix="USPRT01")
-    _album(db, artist="nomatch Artist", album="Partial (Live)", prefix="part-b", isrc_prefix="USPRT01")
+    _album(db, artist="nomatch Artist", album="Partial [B]", prefix="part-b", isrc_prefix="USPRT01")
     _album(db, artist="failtidal Artist", album="Flaky", prefix="flaky-a", isrc_prefix="USFLK01")
-    _album(db, artist="failtidal Artist", album="Flaky (Live)", prefix="flaky-b", isrc_prefix="USFLK01")
+    _album(db, artist="failtidal Artist", album="Flaky [B]", prefix="flaky-b", isrc_prefix="USFLK01")
     _album(
         db, artist="Direct Artist", album="Direct", prefix="dir-a", isrc_prefix="USDIR01",
         provider_namespace="tidal", provider_album_id="same-1",
     )
     _album(
-        db, artist="Direct Artist", album="Direct (Deluxe)", prefix="dir-b", isrc_prefix="USDIR01",
+        db, artist="Direct Artist", album="Direct [B]", prefix="dir-b", isrc_prefix="USDIR01",
         provider_namespace="tidal", provider_album_id="same-1",
     )
     _album(db, artist="Chosen Artist", album="Chosen", prefix="ch-a", isrc_prefix="USCHS01")
-    _album(db, artist="Chosen Artist", album="Chosen (Live)", prefix="ch-b", isrc_prefix="USCHS01")
+    _album(db, artist="Chosen Artist", album="Chosen [B]", prefix="ch-b", isrc_prefix="USCHS01")
     _album(
         db, artist="Veto Artist", album="Veto", prefix="veto-a", isrc_prefix="USVET01",
         track_total=30, musicbrainz_release_id="mb-left",
     )
     _album(
-        db, artist="Veto Artist", album="Veto (Live)", prefix="veto-b", isrc_prefix="USVET02",
+        db, artist="Veto Artist", album="Veto [B]", prefix="veto-b", isrc_prefix="USVET02",
         track_total=36, musicbrainz_release_id="mb-right",
     )
     _album(db, artist="Solo Artist", album="Solo", prefix="solo", isrc_prefix="USSOL01")
@@ -170,8 +170,14 @@ def _rebuild_after_every_lookup(db) -> None:
     from tidal_dl.helper.album_grouping import build_local_album_groups, find_candidates
     from tidal_dl.helper.release_enrichment import (
         catalog_source_eligible as _catalog_source_eligible,
+    )
+    from tidal_dl.helper.release_enrichment import (
         musicbrainz_catalog_lookup as _musicbrainz_catalog_lookup,
+    )
+    from tidal_dl.helper.release_enrichment import (
         safe_catalog_lookup as _safe_catalog_lookup,
+    )
+    from tidal_dl.helper.release_enrichment import (
         tidal_catalog_lookup as _tidal_catalog_lookup,
     )
     from tidal_dl.helper.release_gallery import ReleaseGallery
