@@ -9,7 +9,7 @@ A specific published edition of an album, such as the standard, extended, remast
 _Avoid_: Album version, release group
 
 **Local Album Group**:
-Tracks currently grouped by their exact resolved album title before duplicate-release assessment.
+Tracks currently grouped by their exact resolved album title and album root folder (folding multi-disc subfolders such as `CD 01` or `Disc 1` up to the parent album folder) before duplicate-release assessment.
 _Avoid_: Album, release
 
 **Embedded Metadata**:
@@ -29,8 +29,12 @@ Two Local Album Groups that may represent copies or partial copies of the same R
 _Avoid_: Duplicate cover, duplicate album
 
 **Recording**:
-A specific recorded performance of a track, identified by recording identifiers such as ISRC; version markers like live, remix, or radio edit distinguish Recordings.
+A specific recorded performance of a track, identified by recording identifiers such as ISRC; ISRC is a corroborating identifier that can be reused across editions, remasters, or live recordings, while version markers like live, remix, or radio edit distinguish Recordings.
 _Avoid_: Track, file
+
+**Audio Digest**:
+A read-only content fingerprint of a track's audio stream (excluding embedded tags and cover art), captured as a FLAC header `flac_md5` at scan time when non-zero or a tag-stripped `stream_blake2b` computed lazily on explicit verification, and invalidated whenever file size or modification time changes.
+_Avoid_: File hash, acoustic fingerprint, audio checksum
 
 **Edition Token**:
 A canonical marker in album or path text that identifies which edition of a Release is present, such as remaster, live, deluxe, or instrumental.

@@ -275,6 +275,8 @@ def _index_reconciled_file(db: LibraryDB, file_path: Path, identity, meta: dict 
         fmt=meta.get("format") or meta.get("fmt"),
         codec=meta.get("codec") or identity.codec or "unknown",
         metadata_complete=True,
+        audio_digest=meta.get("audio_digest"),
+        audio_digest_kind=meta.get("audio_digest_kind"),
         waveform=waveform_json,
         waveform_hires=hires_json,
         art_available=_has_local_art(file_path),
@@ -698,6 +700,8 @@ class LibraryIndex:
                     "fmt": meta["format"],
                     "codec": meta["codec"],
                     "metadata_complete": True,
+                    "audio_digest": meta.get("audio_digest"),
+                    "audio_digest_kind": meta.get("audio_digest_kind"),
                     **identity_fields,
                 })
             else:
@@ -945,6 +949,8 @@ class LibraryIndex:
                         "fmt": meta["format"],
                         "codec": meta["codec"],
                         "metadata_complete": True,
+                        "audio_digest": meta.get("audio_digest"),
+                        "audio_digest_kind": meta.get("audio_digest_kind"),
                         "waveform": waveform_json,
                         "waveform_hires": hires_json,
                         "art_available": art_available,

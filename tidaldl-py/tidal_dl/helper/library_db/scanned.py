@@ -411,6 +411,8 @@ class ScannedMixin:
         art_available: bool | None = None,
         codec: str | None = None,
         metadata_complete: bool | None = None,
+        audio_digest: str | None = None,
+        audio_digest_kind: str | None = None,
         file_size: int | None = None,
         file_mtime: int | None = None,
         file_inode: int | None = None,
@@ -418,6 +420,9 @@ class ScannedMixin:
     ) -> None:
         """Insert or update a scan result."""
         assert self._conn
+        if not audio_digest or not audio_digest_kind:
+            audio_digest = None
+            audio_digest_kind = None
         file_inode = sqlite_int64(file_inode)
         file_device = sqlite_int64(file_device)
         path = self._adopt_stored_path(path)
@@ -431,10 +436,11 @@ class ScannedMixin:
                                     provider_namespace, provider_album_id, barcode,
                                     duration, quality, format, genre, waveform,
                                     waveform_hires, art_available, codec,
-                                    metadata_complete, file_size, file_mtime,
+                                    metadata_complete, audio_digest,
+                                    audio_digest_kind, file_size, file_mtime,
                                     file_inode, file_device, missing_since, scanned_at)
                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-                       ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)
+                       ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)
                ON CONFLICT(path) DO UPDATE SET
                    isrc = excluded.isrc,
                    status = excluded.status,
@@ -463,6 +469,22 @@ class ScannedMixin:
                    metadata_complete = COALESCE(
                        excluded.metadata_complete, scanned.metadata_complete
                    ),
+                   audio_digest = CASE
+                       WHEN excluded.status = 'unreadable' THEN NULL
+                       WHEN excluded.audio_digest IS NOT NULL THEN excluded.audio_digest
+                       WHEN (excluded.file_size IS NOT NULL AND scanned.file_size IS NOT NULL AND excluded.file_size != scanned.file_size)
+                         OR (excluded.file_mtime IS NOT NULL AND scanned.file_mtime IS NOT NULL AND excluded.file_mtime != scanned.file_mtime)
+                       THEN NULL
+                       ELSE scanned.audio_digest
+                   END,
+                   audio_digest_kind = CASE
+                       WHEN excluded.status = 'unreadable' THEN NULL
+                       WHEN excluded.audio_digest IS NOT NULL THEN excluded.audio_digest_kind
+                       WHEN (excluded.file_size IS NOT NULL AND scanned.file_size IS NOT NULL AND excluded.file_size != scanned.file_size)
+                         OR (excluded.file_mtime IS NOT NULL AND scanned.file_mtime IS NOT NULL AND excluded.file_mtime != scanned.file_mtime)
+                       THEN NULL
+                       ELSE scanned.audio_digest_kind
+                   END,
                    file_size = COALESCE(excluded.file_size, scanned.file_size),
                    file_mtime = COALESCE(excluded.file_mtime, scanned.file_mtime),
                    file_inode = COALESCE(excluded.file_inode, scanned.file_inode),
@@ -475,8 +497,8 @@ class ScannedMixin:
                 musicbrainz_release_id, musicbrainz_release_group_id,
                 provider_namespace, provider_album_id, barcode, duration, quality,
                 fmt, genre, waveform, waveform_hires, art_available, codec,
-                metadata_complete, file_size, file_mtime, file_inode, file_device,
-                now,
+                metadata_complete, audio_digest, audio_digest_kind,
+                file_size, file_mtime, file_inode, file_device, now,
             ),
         )
 
@@ -672,21 +694,41 @@ class ScannedMixin:
     ) -> None:
         self._conn.execute(
             """UPDATE scanned SET
-                   file_size = COALESCE(?, file_size),
-                   file_mtime = COALESCE(?, file_mtime),
-                   file_inode = COALESCE(?, file_inode),
-                   file_device = COALESCE(?, file_device),
-                   duration = COALESCE(?, duration),
-                   codec = COALESCE(?, codec),
-                   title = COALESCE(?, title),
-                   artist = COALESCE(?, artist),
-                   album = COALESCE(?, album),
+                   audio_digest = CASE
+                       WHEN (:file_size IS NOT NULL AND file_size IS NOT NULL AND :file_size != file_size)
+                         OR (:file_mtime IS NOT NULL AND file_mtime IS NOT NULL AND :file_mtime != file_mtime)
+                       THEN NULL
+                       ELSE audio_digest
+                   END,
+                   audio_digest_kind = CASE
+                       WHEN (:file_size IS NOT NULL AND file_size IS NOT NULL AND :file_size != file_size)
+                         OR (:file_mtime IS NOT NULL AND file_mtime IS NOT NULL AND :file_mtime != file_mtime)
+                       THEN NULL
+                       ELSE audio_digest_kind
+                   END,
+                   file_size = COALESCE(:file_size, file_size),
+                   file_mtime = COALESCE(:file_mtime, file_mtime),
+                   file_inode = COALESCE(:file_inode, file_inode),
+                   file_device = COALESCE(:file_device, file_device),
+                   duration = COALESCE(:duration, duration),
+                   codec = COALESCE(:codec, codec),
+                   title = COALESCE(:title, title),
+                   artist = COALESCE(:artist, artist),
+                   album = COALESCE(:album, album),
                    missing_since = NULL
-               WHERE path = ?""",
-            (
-                file_size, file_mtime, file_inode, file_device,
-                duration, codec, title, artist, album, path,
-            ),
+               WHERE path = :path""",
+            {
+                "file_size": file_size,
+                "file_mtime": file_mtime,
+                "file_inode": file_inode,
+                "file_device": file_device,
+                "duration": duration,
+                "codec": codec,
+                "title": title,
+                "artist": artist,
+                "album": album,
+                "path": path,
+            },
         )
 
     def _identity_supplied(self, fields: dict) -> bool:
@@ -798,22 +840,43 @@ class ScannedMixin:
             self._rewrite_favorite_path(old_stored, target)
         cursor = self._conn.execute(
             """UPDATE scanned SET
-                   path = ?,
-                   file_size = COALESCE(?, file_size),
-                   file_mtime = COALESCE(?, file_mtime),
-                   file_inode = COALESCE(?, file_inode),
-                   file_device = COALESCE(?, file_device),
-                   duration = COALESCE(?, duration),
-                   codec = COALESCE(?, codec),
-                   title = COALESCE(?, title),
-                   artist = COALESCE(?, artist),
-                   album = COALESCE(?, album),
+                   path = :target,
+                   audio_digest = CASE
+                       WHEN (:file_size IS NOT NULL AND file_size IS NOT NULL AND :file_size != file_size)
+                         OR (:file_mtime IS NOT NULL AND file_mtime IS NOT NULL AND :file_mtime != file_mtime)
+                       THEN NULL
+                       ELSE audio_digest
+                   END,
+                   audio_digest_kind = CASE
+                       WHEN (:file_size IS NOT NULL AND file_size IS NOT NULL AND :file_size != file_size)
+                         OR (:file_mtime IS NOT NULL AND file_mtime IS NOT NULL AND :file_mtime != file_mtime)
+                       THEN NULL
+                       ELSE audio_digest_kind
+                   END,
+                   file_size = COALESCE(:file_size, file_size),
+                   file_mtime = COALESCE(:file_mtime, file_mtime),
+                   file_inode = COALESCE(:file_inode, file_inode),
+                   file_device = COALESCE(:file_device, file_device),
+                   duration = COALESCE(:duration, duration),
+                   codec = COALESCE(:codec, codec),
+                   title = COALESCE(:title, title),
+                   artist = COALESCE(:artist, artist),
+                   album = COALESCE(:album, album),
                    missing_since = NULL
-               WHERE path = ?""",
-            (
-                target, file_size, file_mtime, file_inode, file_device,
-                duration, codec, title, artist, album, old_stored,
-            ),
+               WHERE path = :old_stored""",
+            {
+                "target": target,
+                "file_size": file_size,
+                "file_mtime": file_mtime,
+                "file_inode": file_inode,
+                "file_device": file_device,
+                "duration": duration,
+                "codec": codec,
+                "title": title,
+                "artist": artist,
+                "album": album,
+                "old_stored": old_stored,
+            },
         )
         if cursor.rowcount != 1:
             return False

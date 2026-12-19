@@ -75,6 +75,8 @@ def _ensure_live_isrc_preserved(
         metadata_complete=(
             bool(row["metadata_complete"]) if row.get("metadata_complete") is not None else None
         ),
+        audio_digest=row.get("audio_digest"),
+        audio_digest_kind=row.get("audio_digest_kind"),
         file_size=row.get("file_size"),
         file_mtime=row.get("file_mtime"),
         file_inode=row.get("file_inode"),

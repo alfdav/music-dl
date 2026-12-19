@@ -671,6 +671,14 @@ def read_metadata(file_path: pathlib.Path, scan_dirs: list[pathlib.Path] | None 
             quality = f"{audio.info.sample_rate}Hz/{audio.info.bits_per_sample}bit"
         quality = local_quality_label(quality, fmt, codec)
 
+        audio_digest: str | None = None
+        audio_digest_kind: str | None = None
+        if isinstance(raw, mutagen.flac.FLAC) and getattr(raw, "info", None) is not None:
+            sig = getattr(raw.info, "md5_signature", None)
+            if isinstance(sig, int) and not isinstance(sig, bool) and sig > 0:
+                audio_digest = f"{sig:032x}"
+                audio_digest_kind = "flac_md5"
+
         return {
             "path": str(file_path),
             **resolved,
@@ -681,6 +689,8 @@ def read_metadata(file_path: pathlib.Path, scan_dirs: list[pathlib.Path] | None 
             "quality": quality,
             "format": fmt,
             "codec": codec,
+            "audio_digest": audio_digest,
+            "audio_digest_kind": audio_digest_kind,
             "metadata_complete": True,
             "is_local": True,
         }
