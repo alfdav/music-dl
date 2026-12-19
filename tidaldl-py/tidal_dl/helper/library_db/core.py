@@ -98,7 +98,7 @@ def _path_key_or_none(path: object) -> str | None:
 class LibraryDBCore:
     """Thin wrapper around a SQLite scan ledger."""
 
-    _SCHEMA_VERSION = 13
+    _SCHEMA_VERSION = 14
 
     def __init__(self, db_path: pathlib.Path) -> None:
         self._path = db_path
@@ -168,6 +168,7 @@ class LibraryDBCore:
 
     def _migrate(self) -> None:
         assert self._conn
+        prior_version = self._conn.execute("PRAGMA user_version").fetchone()[0]
         # Check if table exists at all
         exists = self._conn.execute(
             "SELECT name FROM sqlite_master WHERE type='table' AND name='scanned'"
@@ -198,6 +199,7 @@ class LibraryDBCore:
                     format     TEXT,
                     codec      TEXT,
                     metadata_complete INTEGER,
+                    metadata_source TEXT,
                     play_count INTEGER DEFAULT 0,
                     last_played INTEGER,
                     genre      TEXT,
@@ -569,6 +571,37 @@ class LibraryDBCore:
                 member_titles_json TEXT NOT NULL DEFAULT '{}'
             )"""
         )
+
+        # v13 → v14: track metadata provenance (`embedded`, `inferred`,
+        # `unresolved`) and run a one-time self-healing reset on poisoned
+        # NULL-identity, transiently buried unreadable, and placeholder rows.
+        cols = {r["name"] for r in self._conn.execute("PRAGMA table_info(scanned)")}
+        if "metadata_source" not in cols:
+            self._conn.execute("ALTER TABLE scanned ADD COLUMN metadata_source TEXT")
+        if prior_version < 14:
+            self._conn.execute(
+                """UPDATE scanned
+                   SET metadata_source = 'embedded'
+                   WHERE metadata_source IS NULL
+                     AND status != 'unreadable'
+                     AND COALESCE(metadata_complete, 0) = 1
+                     AND NULLIF(TRIM(title), '') IS NOT NULL
+                     AND NULLIF(TRIM(artist), '') IS NOT NULL
+                     AND NULLIF(TRIM(album), '') IS NOT NULL
+                     AND lower(TRIM(artist)) != 'unknown artist'
+                     AND lower(TRIM(album)) != 'unknown album'
+                     AND lower(TRIM(title)) NOT LIKE 'track %'"""
+            )
+            self._conn.execute(
+                """UPDATE scanned
+                   SET metadata_complete = 0
+                   WHERE NULLIF(TRIM(COALESCE(title, '')), '') IS NULL
+                      OR NULLIF(TRIM(COALESCE(artist, '')), '') IS NULL
+                      OR NULLIF(TRIM(COALESCE(album, '')), '') IS NULL
+                      OR lower(TRIM(artist)) = 'unknown artist'
+                      OR lower(TRIM(album)) = 'unknown album'
+                      OR (status = 'unreadable' AND format IS NULL)"""
+            )
 
     def check_alive(self) -> bool:
         """Probe the connection without raising; False means reopen."""

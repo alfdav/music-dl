@@ -720,10 +720,13 @@ class PathReconciler:
             try:
                 meta = self.read_metadata(path)
             except OSError as exc:
+                # Keep stat identity so moved-file matching (inode/size) and
+                # appeared-set membership still work. Callers must not index a
+                # NULL-identity stub for paths in ``_io_failed_paths``.
                 print(f"[library] Transient read error: {type(exc).__name__}")
                 self._io_failed_paths.add(canon_path(str(path)))
                 self._io_failed_dirs.add(canon_path(str(path.parent)))
-                return None
+                meta = None
             except Exception as exc:  # noqa: BLE001
                 print(f"[library] Skipping metadata: {type(exc).__name__}")
                 meta = None
@@ -775,6 +778,7 @@ class PathReconciler:
             codec=meta.get("codec") or identity.codec,
             genre=meta.get("genre"),
             metadata_complete=True,
+            metadata_source=meta.get("metadata_source"),
             file_size=identity.size,
             file_mtime=identity.mtime,
             file_inode=identity.inode,
@@ -797,8 +801,9 @@ class PathReconciler:
                 continue
             packed = self._file_identity(Path(item.path), read_tags=True)
             if packed is None:
-                if canon_path(item.path) not in self._io_failed_paths:
-                    enriched.append(item)
+                # Stat failed entirely — keep prior identity so directory-level
+                # matching can still see the path when only tags were needed.
+                enriched.append(item)
                 continue
             identity, meta = packed
             appeared_meta[identity.path] = meta
@@ -1117,6 +1122,25 @@ class PathReconciler:
                 continue
             mark_missing.append(old_path)
             index_new.append(new_path)
+
+        # Transient tag I/O during matching can leave a moved file unmatched.
+        # Do not mark same-size vanished rows missing — play data would strand.
+        vanished_by_path = {row.path: row for row in vanished_rows}
+        io_failed_sizes = {
+            appeared_by_path[path].size
+            for path in index_new
+            if path in appeared_by_path
+            and canon_path(path) in self._io_failed_paths
+            and appeared_by_path[path].size is not None
+        }
+        if io_failed_sizes:
+            mark_missing = [
+                path
+                for path in mark_missing
+                if vanished_by_path.get(path) is None
+                or vanished_by_path[path].size not in io_failed_sizes
+            ]
+
         known_count = len(self.db.known_paths())
         skip_mass_missing = should_skip_mass_missing(known_count, len(mark_missing))
 
@@ -1153,12 +1177,16 @@ class PathReconciler:
         )
         indexed_paths: list[str] = []
         for identity in index_identities:
+            if canon_path(identity.path) in self._io_failed_paths:
+                # Already recorded the parent dir — retry next sync, no stub.
+                continue
             try:
                 self._index_appeared(
                     Path(identity.path), identity, appeared_meta.get(identity.path),
                 )
             except OSError as exc:
                 print(f"[library] Transient index error: {type(exc).__name__}")
+                self._io_failed_paths.add(canon_path(identity.path))
                 self._io_failed_dirs.add(canon_path(str(Path(identity.path).parent)))
                 continue
             except (OverflowError, ValueError) as exc:

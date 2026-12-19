@@ -275,6 +275,7 @@ def _index_reconciled_file(db: LibraryDB, file_path: Path, identity, meta: dict 
         fmt=meta.get("format") or meta.get("fmt"),
         codec=meta.get("codec") or identity.codec or "unknown",
         metadata_complete=True,
+        metadata_source=meta.get("metadata_source"),
         waveform=waveform_json,
         waveform_hires=hires_json,
         art_available=_has_local_art(file_path),
@@ -376,10 +377,21 @@ def _migrate_moved_scan_paths(
         file_path = Path(listing.get(path, path))
         try:
             st = file_path.stat()
-            meta = _read_metadata(file_path, scan_dirs)
-            identity = identity_from_stat(file_path, st, meta)
         except OSError:
             continue
+        # Transient metadata I/O must not drop the appeared path: inode/size
+        # identity is enough to migrate play counts and favorites onto the
+        # new path. Tag fields stay empty until a later successful read.
+        meta = None
+        try:
+            meta = _read_metadata(file_path, scan_dirs)
+        except OSError:
+            meta = None
+        except (OverflowError, ValueError) as exc:
+            logger.warning("Skipping file: %s", type(exc).__name__)
+            continue
+        try:
+            identity = identity_from_stat(file_path, st, meta)
         except (OverflowError, ValueError) as exc:
             logger.warning("Skipping file: %s", type(exc).__name__)
             continue
@@ -674,32 +686,33 @@ class LibraryIndex:
                 logger.warning("Skipping file: %s", type(exc).__name__)
                 continue
             if meta:
-                pending.append({
-                    "path": row["path"],
-                    "status": "tagged" if meta["isrc"] else "needs_isrc",
-                    "isrc": meta["isrc"] or None,
-                    "artist": meta["artist"],
-                    "title": meta["name"],
-                    "album": meta["album"],
-                    "album_artist": meta.get("album_artist"),
-                    "release_date": meta.get("release_date"),
-                    "track_number": meta.get("track_number"),
-                    "track_total": meta.get("track_total"),
-                    "disc_number": meta.get("disc_number"),
-                    "disc_total": meta.get("disc_total"),
-                    "musicbrainz_release_id": meta.get("musicbrainz_release_id"),
-                    "musicbrainz_release_group_id": meta.get("musicbrainz_release_group_id"),
-                    "provider_namespace": meta.get("provider_namespace"),
-                    "provider_album_id": meta.get("provider_album_id"),
-                    "barcode": meta.get("barcode"),
-                    "duration": meta["duration"],
-                    "genre": meta.get("genre"),
-                    "quality": meta["quality"],
-                    "fmt": meta["format"],
-                    "codec": meta["codec"],
-                    "metadata_complete": True,
-                    **identity_fields,
-                })
+                    pending.append({
+                        "path": row["path"],
+                        "status": "tagged" if meta["isrc"] else "needs_isrc",
+                        "isrc": meta["isrc"] or None,
+                        "artist": meta["artist"],
+                        "title": meta["name"],
+                        "album": meta["album"],
+                        "album_artist": meta.get("album_artist"),
+                        "release_date": meta.get("release_date"),
+                        "track_number": meta.get("track_number"),
+                        "track_total": meta.get("track_total"),
+                        "disc_number": meta.get("disc_number"),
+                        "disc_total": meta.get("disc_total"),
+                        "musicbrainz_release_id": meta.get("musicbrainz_release_id"),
+                        "musicbrainz_release_group_id": meta.get("musicbrainz_release_group_id"),
+                        "provider_namespace": meta.get("provider_namespace"),
+                        "provider_album_id": meta.get("provider_album_id"),
+                        "barcode": meta.get("barcode"),
+                        "duration": meta["duration"],
+                        "genre": meta.get("genre"),
+                        "quality": meta["quality"],
+                        "fmt": meta["format"],
+                        "codec": meta["codec"],
+                        "metadata_complete": True,
+                        "metadata_source": meta.get("metadata_source"),
+                        **identity_fields,
+                    })
             else:
                 pending.append({
                     "path": row["path"],
@@ -945,6 +958,7 @@ class LibraryIndex:
                         "fmt": meta["format"],
                         "codec": meta["codec"],
                         "metadata_complete": True,
+                        "metadata_source": meta.get("metadata_source"),
                         "waveform": waveform_json,
                         "waveform_hires": hires_json,
                         "art_available": art_available,

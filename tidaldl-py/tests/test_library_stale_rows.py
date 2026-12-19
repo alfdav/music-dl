@@ -377,20 +377,23 @@ def test_drop_stale_and_library_api_have_no_check_missing() -> None:
 def test_run_library_maintenance_skips_root_when_is_dir_raises(
     tmp_path: Path, monkeypatch
 ) -> None:
-    """One flaky root must not abort stale cleanup for other reachable roots."""
+    """Flaky is_dir() must not abort cleanup or purge rows under that root."""
     import os
 
     music = tmp_path / "music"
     flaky = tmp_path / "Volumes" / "FlakyNAS"
     keep = music / "Artist" / "Album" / "keep.flac"
+    flaky_keep = flaky / "NAS Artist" / "Album" / "nas-keep.flac"
     leftover = tmp_path / "qa-cache" / "Sting" / "Night Watch.flac"
     music.mkdir()
     flaky.mkdir(parents=True)
     _write_wav(keep)
+    _write_wav(flaky_keep)
 
     db = LibraryDB(tmp_path / "library.db")
     db.open()
     _seed(db, keep, artist="Artist", title="Keep")
+    _seed(db, flaky_keep, artist="NAS Artist", title="NAS Keep")
     _seed(db, leftover, artist="Sting", title="Night Watch")
     db.commit()
 
@@ -417,4 +420,5 @@ def test_run_library_maintenance_skips_root_when_is_dir_raises(
     db.close()
 
     assert str(keep) in paths
+    assert str(flaky_keep) in paths
     assert str(leftover) not in paths

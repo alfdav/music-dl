@@ -403,6 +403,42 @@ def native_codec_from_extension(file_path: pathlib.Path) -> str | None:
 
 
 _GENERIC_TRACK = re.compile(r"^track\s*\d+$", re.IGNORECASE)
+_SCENE_RELEASE_TOKENS = frozenset({
+    "repack",
+    "remastered",
+    "remaster",
+    "web",
+    "cd",
+    "vinyl",
+    "flac",
+    "mp3",
+    "proper",
+    "internal",
+    "retail",
+    "readnfo",
+})
+_SCENE_HEX_HASH = re.compile(r"(?=.*[0-9])(?=.*[a-f])[0-9a-f]{5,8}")
+
+
+def _extract_os_error(exc: BaseException) -> OSError | None:
+    """Return an underlying OSError wrapped inside Mutagen or I/O exceptions."""
+    seen: set[int] = set()
+    stack: list[BaseException] = [exc]
+    while stack:
+        current = stack.pop()
+        if id(current) in seen:
+            continue
+        seen.add(id(current))
+        if isinstance(current, OSError):
+            return current
+        for arg in getattr(current, "args", ()):
+            if isinstance(arg, BaseException):
+                stack.append(arg)
+        if current.__cause__ is not None:
+            stack.append(current.__cause__)
+        if current.__context__ is not None:
+            stack.append(current.__context__)
+    return None
 
 
 def _meaningful(value: str | None, unknown: str) -> bool:
@@ -419,7 +455,7 @@ def structured_path_metadata(
     file_path: pathlib.Path,
     scan_dirs: list[pathlib.Path],
 ) -> tuple[str, str] | None:
-    """Extract (artist, album) from a standard `<root>/<Artist>/<Album>/<Track>` hierarchy."""
+    """Extract (artist, album) from 3-level or 2-level folder layouts under a scan root."""
     if path_has_skipped_scan_dir(file_path):
         return None
     resolved_file = file_path.resolve(strict=False)
@@ -436,10 +472,138 @@ def structured_path_metadata(
         if len(relative.parts) >= 3:
             artist = relative.parts[0].strip()
             album = relative.parts[-2].strip()
-            if is_skipped_scan_dir(artist) or is_skipped_scan_dir(album):
+            if (
+                not artist
+                or not album
+                or is_skipped_scan_dir(artist)
+                or is_skipped_scan_dir(album)
+            ):
                 return None
             return artist, album
+        if len(relative.parts) == 2:
+            folder = relative.parts[0].strip()
+            if not folder or is_skipped_scan_dir(folder):
+                return None
+            for separator in (" - ", " – ", " — "):
+                if separator in folder:
+                    left, right = folder.split(separator, 1)
+                    left = left.strip()
+                    right = right.strip()
+                    if left and right:
+                        return left, right
+            return "", folder
     return None
+
+
+def _clean_scene_segment(segment: str) -> str:
+    spaced = re.sub(r"\s{2,}", " ", segment.replace("_", " ")).strip()
+    if spaced and spaced == spaced.lower():
+        return re.sub(
+            r"(^|[\s(\[/\-])([a-z])",
+            lambda match: match.group(1) + match.group(2).upper(),
+            spaced,
+        )
+    return spaced
+
+
+def _parse_untagged_filename(stem: str) -> tuple[str, str, bool]:
+    """Conservatively parse (artist, title, is_scene_slug) from an audio filename stem."""
+    body = re.sub(r"^\d{1,3}[\s._-]+", "", stem).strip()
+    if not body:
+        return "", stem.strip(), False
+
+    if not any(ch.isspace() for ch in body) and "_" in body and "-" in body:
+        segments = body.split("-")
+        while len(segments) > 1:
+            tail = segments[-1].strip()
+            if tail.casefold() in _SCENE_RELEASE_TOKENS or _SCENE_HEX_HASH.fullmatch(tail):
+                segments.pop()
+            else:
+                break
+        if len(segments) >= 2:
+            artist_clean = _clean_scene_segment(segments[0])
+            title_clean = _clean_scene_segment("-".join(segments[1:]))
+            return artist_clean, title_clean, True
+        return "", _clean_scene_segment(segments[0]), True
+
+    for separator in (" - ", " – ", " — "):
+        if separator in body:
+            left, right = body.split(separator, 1)
+            left = left.strip()
+            right = right.strip()
+            if left and right:
+                return left, right, False
+
+    return "", body, False
+
+
+def resolve_local_metadata_with_source(
+    file_path: pathlib.Path,
+    scan_dirs: list[pathlib.Path],
+    *,
+    title: str = "",
+    artist: str = "",
+    album: str = "",
+) -> tuple[dict, str]:
+    """Resolve missing tags using folder/filename conventions and return provenance."""
+    embedded_title = title.strip() if _meaningful_title(title) else ""
+    embedded_artist = artist.strip() if _meaningful(artist, "Unknown Artist") else ""
+    embedded_album = album.strip() if _meaningful(album, "Unknown Album") else ""
+
+    structured = structured_path_metadata(file_path, scan_dirs)
+    path_artist, path_album = structured or ("", "")
+    if is_skipped_scan_dir(path_artist):
+        path_artist = ""
+    if is_skipped_scan_dir(path_album):
+        path_album = ""
+
+    fn_artist = ""
+    fn_title = ""
+    is_scene_slug = False
+    if not embedded_title or (not embedded_artist and not path_artist):
+        fn_artist, fn_title, is_scene_slug = _parse_untagged_filename(file_path.stem)
+
+    resolved_artist = embedded_artist or path_artist or fn_artist or "Unknown Artist"
+
+    resolved_album = embedded_album or path_album
+    if path_artist and resolved_album == path_album:
+        for separator in (" - ", " – ", " — "):
+            prefix = path_artist + separator
+            if resolved_album.casefold().startswith(prefix.casefold()):
+                resolved_album = resolved_album[len(prefix):].strip()
+                break
+    resolved_album = resolved_album or "Unknown Album"
+
+    if embedded_title:
+        resolved_title = embedded_title
+    else:
+        stripped_stem = re.sub(r"^\d{1,3}[\s._-]+", "", file_path.stem).strip()
+        if fn_artist:
+            if is_scene_slug or fn_artist.casefold() == resolved_artist.casefold():
+                candidate_title = fn_title
+            else:
+                candidate_title = stripped_stem
+        else:
+            candidate_title = fn_title or stripped_stem
+        if _meaningful_title(candidate_title):
+            resolved_title = candidate_title
+        else:
+            resolved_title = title.strip() or file_path.stem
+
+    if not _meaningful(resolved_artist, "Unknown Artist") or not _meaningful(
+        resolved_album, "Unknown Album"
+    ):
+        metadata_source = "unresolved"
+    elif embedded_artist and embedded_album and embedded_title:
+        metadata_source = "embedded"
+    else:
+        metadata_source = "inferred"
+
+    return {
+        "name": resolved_title,
+        "artist": resolved_artist,
+        "album": resolved_album,
+    }, metadata_source
 
 
 def resolve_local_metadata(
@@ -451,37 +615,14 @@ def resolve_local_metadata(
     album: str = "",
 ) -> dict:
     """Resolve missing tags using folder hierarchy and track filename conventions."""
-    structured = structured_path_metadata(file_path, scan_dirs)
-    path_artist, path_album = structured or ("", "")
-    if is_skipped_scan_dir(path_artist):
-        path_artist = ""
-    if is_skipped_scan_dir(path_album):
-        path_album = ""
-    resolved_artist = artist.strip() if _meaningful(artist, "Unknown Artist") else path_artist
-    resolved_artist = resolved_artist or "Unknown Artist"
-
-    resolved_album = album.strip() if _meaningful(album, "Unknown Album") else path_album
-    if path_artist and resolved_album == path_album:
-        for separator in (" - ", " – ", " — "):
-            prefix = path_artist + separator
-            if resolved_album.casefold().startswith(prefix.casefold()):
-                resolved_album = resolved_album[len(prefix):].strip()
-                break
-    resolved_album = resolved_album or "Unknown Album"
-
-    filename_title = re.sub(r"^\d{1,3}[\s._-]+", "", file_path.stem).strip()
-    if _meaningful_title(title):
-        resolved_title = title.strip()
-    elif _meaningful_title(filename_title):
-        resolved_title = filename_title
-    else:
-        resolved_title = title.strip() or file_path.stem
-
-    return {
-        "name": resolved_title,
-        "artist": resolved_artist,
-        "album": resolved_album,
-    }
+    resolved, _source = resolve_local_metadata_with_source(
+        file_path,
+        scan_dirs,
+        title=title,
+        artist=artist,
+        album=album,
+    )
+    return resolved
 
 
 def _tag_key_forms(name: object) -> set[str]:
@@ -640,11 +781,12 @@ def read_metadata(file_path: pathlib.Path, scan_dirs: list[pathlib.Path] | None 
 
         # ISRC and release identities may require raw MP4 or ID3 tags.
         raw = MutagenFile(file_path)
+        raw_tags = raw.tags if raw else {}
         isrc = _tag("isrc")
-        if not isrc and raw and raw.tags:
+        if not isrc and raw_tags:
             # MP4: stored as freeform atom or direct key
             for key in ("isrc", "----:com.apple.iTunes:isrc", "TSRC"):
-                val = raw.tags.get(key)
+                val = raw_tags.get(key)
                 if val:
                     if isinstance(val, list):
                         isrc = str(val[0])
@@ -652,14 +794,25 @@ def read_metadata(file_path: pathlib.Path, scan_dirs: list[pathlib.Path] | None 
                         isrc = str(val)
                     break
 
-        release_metadata = extract_release_metadata(audio, raw.tags if raw else {})
+        release_metadata = extract_release_metadata(audio, raw_tags)
 
-        resolved = resolve_local_metadata(
+        title_tag = _tag("title") or _tag_scalar(_raw_tag(raw_tags, "TIT2")) or ""
+        artist_tag = _tag("artist") or _tag_scalar(_raw_tag(raw_tags, "TPE1")) or ""
+        if not _meaningful(artist_tag, "Unknown Artist"):
+            artist_tag = (
+                release_metadata.get("album_artist")
+                or _tag("albumartist")
+                or _tag_scalar(_raw_tag(raw_tags, "TPE2"))
+                or ""
+            )
+        album_tag = _tag("album") or _tag_scalar(_raw_tag(raw_tags, "TALB")) or ""
+
+        resolved, metadata_source = resolve_local_metadata_with_source(
             file_path,
             scan_dirs or [],
-            title=_tag("title"),
-            artist=_tag("artist"),
-            album=_tag("album"),
+            title=title_tag,
+            artist=artist_tag,
+            album=album_tag,
         )
         codec = codec_family(audio.info)
         if codec == "unknown":
@@ -682,9 +835,13 @@ def read_metadata(file_path: pathlib.Path, scan_dirs: list[pathlib.Path] | None 
             "format": fmt,
             "codec": codec,
             "metadata_complete": True,
+            "metadata_source": metadata_source,
             "is_local": True,
         }
-    except Exception:  # noqa: BLE001
+    except Exception as exc:
+        os_err = _extract_os_error(exc)
+        if os_err is not None:
+            raise os_err from exc
         return None
 
 
