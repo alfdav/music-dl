@@ -241,7 +241,7 @@ def test_broadcast_fires_even_when_db_fails():
     try:
         service._mark_job_error(job, RuntimeError("download failed"))
     except Exception:
-        logging.exception("Failed to persist download error for track %s", job.track_id)
+        logging.exception("Failed to persist download error for track %s", job.track_id)  # noqa: LOG015
     service._broadcast_error(job, RuntimeError("download failed"))
 
     assert len(broadcasts) == 1
@@ -253,15 +253,16 @@ def test_logger_captures_db_error(caplog):
     """When DB write fails in error handler, logger.exception is called."""
     with caplog.at_level(logging.ERROR):
         try:
-            raise Exception("database is locked")
+            raise Exception("database is locked")  # noqa: TRY002
         except Exception:
-            logging.exception("Failed to persist download error for track %s", 42)
+            logging.exception("Failed to persist download error for track %s", 42)  # noqa: LOG015
 
     assert "database is locked" in caplog.text
     assert "42" in caplog.text
 
 
-def test_delete_track_closes_db_when_remove_fails(tmp_path, monkeypatch):
+def test_delete_track_does_not_close_cached_db_when_remove_fails(tmp_path, monkeypatch):
+    """Callers must not close the shared library_db handle (ADR-0005)."""
     from tidal_dl.gui.api import downloads
 
     track_path = tmp_path / "track.flac"
@@ -272,12 +273,6 @@ def test_delete_track_closes_db_when_remove_fails(tmp_path, monkeypatch):
         data = type("Data", (), {"download_base_path": str(tmp_path)})()
 
     class FakeDB:
-        def __init__(self, path):
-            self.path = path
-
-        def open(self):
-            pass
-
         def remove(self, path):
             raise RuntimeError("remove failed")
 
@@ -288,36 +283,31 @@ def test_delete_track_closes_db_when_remove_fails(tmp_path, monkeypatch):
             closed.append(True)
 
     monkeypatch.setattr("tidal_dl.config.Settings", FakeSettings)
-    monkeypatch.setattr("tidal_dl.helper.library_db.LibraryDB", FakeDB)
+    monkeypatch.setattr("tidal_dl.gui.services.db.library_db", lambda: FakeDB())
     monkeypatch.setattr("tidal_dl.gui.security.validate_audio_path", lambda path, allowed: Path(path))
 
     with pytest.raises(RuntimeError, match="remove failed"):
         downloads.delete_track(downloads.DeleteTrackRequest(path=str(track_path)))
 
-    assert closed == [True]
+    assert closed == []
 
 
-def test_clear_history_closes_db_when_clear_fails(monkeypatch):
+def test_clear_history_does_not_close_cached_db_when_clear_fails(monkeypatch):
+    """Callers must not close the shared library_db handle (ADR-0005)."""
     from tidal_dl.gui.api import downloads
 
     closed = []
 
     class FakeDB:
-        def __init__(self, path):
-            self.path = path
-
-        def open(self):
-            pass
-
         def clear_download_history(self, status):
             raise RuntimeError("clear failed")
 
         def close(self):
             closed.append(True)
 
-    monkeypatch.setattr("tidal_dl.helper.library_db.LibraryDB", FakeDB)
+    monkeypatch.setattr("tidal_dl.gui.services.db.library_db", lambda: FakeDB())
 
     with pytest.raises(RuntimeError, match="clear failed"):
         downloads.clear_history()
 
-    assert closed == [True]
+    assert closed == []

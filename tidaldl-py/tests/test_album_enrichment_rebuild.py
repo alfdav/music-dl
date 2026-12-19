@@ -13,9 +13,9 @@ class _FakeTidal:
 
 
 def _patch_catalogs(monkeypatch):
-    import tidal_dl.gui.api.library as library_api
     from tidal_dl import config
     from tidal_dl.gui.api import settings
+    from tidal_dl.helper import release_enrichment
 
     monkeypatch.setattr(time, "time", lambda: FIXED_NOW)
     monkeypatch.setattr(config, "Tidal", _FakeTidal)
@@ -45,8 +45,8 @@ def _patch_catalogs(monkeypatch):
             "title": left.title,
         }
 
-    monkeypatch.setattr(library_api, "_tidal_catalog_lookup", tidal_lookup)
-    monkeypatch.setattr(library_api, "_musicbrainz_catalog_lookup", mb_lookup)
+    monkeypatch.setattr(release_enrichment, "tidal_catalog_lookup", tidal_lookup)
+    monkeypatch.setattr(release_enrichment, "musicbrainz_catalog_lookup", mb_lookup)
 
 
 def _album(db, *, artist, album, prefix, isrc_prefix, **fields):
@@ -77,43 +77,43 @@ def _seed_lookup_pairs(db, pairs: int) -> None:
         artist = f"Artist {index}"
         _album(db, artist=artist, album=f"Album {index}", prefix=f"p{index}a", isrc_prefix=isrc_prefix)
         _album(
-            db, artist=artist, album=f"Album {index} (Live)", prefix=f"p{index}b", isrc_prefix=isrc_prefix,
+            db, artist=artist, album=f"Album {index} [B]", prefix=f"p{index}b", isrc_prefix=isrc_prefix,
         )
     db.commit()
 
 
 def _seed_fixture(path):
     """Library covering merge, chain, skip, failure, and a stale blank-album stamp."""
-    from tidal_dl.gui.api.library import _album_cards
     from tidal_dl.helper.library_db import LibraryDB
+    from tidal_dl.helper.release_gallery import ReleaseGallery
 
     db = LibraryDB(path)
     db.open()
     _album(db, artist="Merge Artist", album="Merge", prefix="merge-a", isrc_prefix="USMRG01")
-    _album(db, artist="Merge Artist", album="Merge (Deluxe)", prefix="merge-b", isrc_prefix="USMRG01")
+    _album(db, artist="Merge Artist", album="Merge [B]", prefix="merge-b", isrc_prefix="USMRG01")
     _album(db, artist="Chain Artist", album="Chain", prefix="chain-a", isrc_prefix="USCHN01")
-    _album(db, artist="Chain Artist", album="Chain (Deluxe)", prefix="chain-b", isrc_prefix="USCHN01")
-    _album(db, artist="Chain Artist", album="Chain (Remaster)", prefix="chain-c", isrc_prefix="USCHN01")
+    _album(db, artist="Chain Artist", album="Chain [B]", prefix="chain-b", isrc_prefix="USCHN01")
+    _album(db, artist="Chain Artist", album="Chain [C]", prefix="chain-c", isrc_prefix="USCHN01")
     _album(db, artist="nomatch Artist", album="Partial", prefix="part-a", isrc_prefix="USPRT01")
-    _album(db, artist="nomatch Artist", album="Partial (Live)", prefix="part-b", isrc_prefix="USPRT01")
+    _album(db, artist="nomatch Artist", album="Partial [B]", prefix="part-b", isrc_prefix="USPRT01")
     _album(db, artist="failtidal Artist", album="Flaky", prefix="flaky-a", isrc_prefix="USFLK01")
-    _album(db, artist="failtidal Artist", album="Flaky (Live)", prefix="flaky-b", isrc_prefix="USFLK01")
+    _album(db, artist="failtidal Artist", album="Flaky [B]", prefix="flaky-b", isrc_prefix="USFLK01")
     _album(
         db, artist="Direct Artist", album="Direct", prefix="dir-a", isrc_prefix="USDIR01",
         provider_namespace="tidal", provider_album_id="same-1",
     )
     _album(
-        db, artist="Direct Artist", album="Direct (Deluxe)", prefix="dir-b", isrc_prefix="USDIR01",
+        db, artist="Direct Artist", album="Direct [B]", prefix="dir-b", isrc_prefix="USDIR01",
         provider_namespace="tidal", provider_album_id="same-1",
     )
     _album(db, artist="Chosen Artist", album="Chosen", prefix="ch-a", isrc_prefix="USCHS01")
-    _album(db, artist="Chosen Artist", album="Chosen (Live)", prefix="ch-b", isrc_prefix="USCHS01")
+    _album(db, artist="Chosen Artist", album="Chosen [B]", prefix="ch-b", isrc_prefix="USCHS01")
     _album(
         db, artist="Veto Artist", album="Veto", prefix="veto-a", isrc_prefix="USVET01",
         track_total=30, musicbrainz_release_id="mb-left",
     )
     _album(
-        db, artist="Veto Artist", album="Veto (Live)", prefix="veto-b", isrc_prefix="USVET02",
+        db, artist="Veto Artist", album="Veto [B]", prefix="veto-b", isrc_prefix="USVET02",
         track_total=36, musicbrainz_release_id="mb-right",
     )
     _album(db, artist="Solo Artist", album="Solo", prefix="solo", isrc_prefix="USSOL01")
@@ -128,7 +128,7 @@ def _seed_fixture(path):
         art_available=False,
     )
     db.commit()
-    cards = _album_cards(db)
+    cards = [card.to_dict() for card in ReleaseGallery(db).regroup()]
     chosen = next(card["assessments"][0] for card in cards if card["artist"] == "Chosen Artist")
     assert db.set_grouping_decision(
         chosen["left_signature"], chosen["right_signature"], decision="keep_separate",
@@ -166,15 +166,21 @@ def _seed_fixture(path):
 def _rebuild_after_every_lookup(db) -> None:
     """Pre-change loop. One full card rebuild after every Tidal or MusicBrainz save."""
     from tidal_dl.config import Tidal
-    from tidal_dl.gui.api.library import (
-        _album_cards,
-        _catalog_source_eligible,
-        _musicbrainz_catalog_lookup,
-        _safe_catalog_lookup,
-        _tidal_catalog_lookup,
-    )
     from tidal_dl.gui.api.settings import _local_auth_status
     from tidal_dl.helper.album_grouping import build_local_album_groups, find_candidates
+    from tidal_dl.helper.release_enrichment import (
+        catalog_source_eligible as _catalog_source_eligible,
+    )
+    from tidal_dl.helper.release_enrichment import (
+        musicbrainz_catalog_lookup as _musicbrainz_catalog_lookup,
+    )
+    from tidal_dl.helper.release_enrichment import (
+        safe_catalog_lookup as _safe_catalog_lookup,
+    )
+    from tidal_dl.helper.release_enrichment import (
+        tidal_catalog_lookup as _tidal_catalog_lookup,
+    )
+    from tidal_dl.helper.release_gallery import ReleaseGallery
 
     groups = build_local_album_groups(db.all_tracks())
     for left, right in find_candidates(groups):
@@ -219,7 +225,7 @@ def _rebuild_after_every_lookup(db) -> None:
                     contradictions=stored["contradictions"],
                     catalog=catalog,
                 )
-            _album_cards(db)
+            ReleaseGallery(db).regroup()
             stored = db.get_grouping_assessment(left.signature, right.signature) or stored
 
 
@@ -252,24 +258,25 @@ def _cards_without_read_release_ids(cards):
 
 @pytest.mark.parametrize("pairs", [1, 5, 50])
 def test_album_card_rebuilds_stay_constant_as_lookups_grow(tmp_path, monkeypatch, pairs):
-    from tidal_dl.gui.api import library as library_api
     from tidal_dl.helper.library_db import LibraryDB
+    from tidal_dl.helper.release_enrichment import enrich_candidates
+    from tidal_dl.helper.release_gallery import ReleaseGallery
 
     _patch_catalogs(monkeypatch)
     db = LibraryDB(tmp_path / "library.db")
     db.open()
     _seed_lookup_pairs(db, pairs)
-    library_api._album_cards(db)
+    ReleaseGallery(db).regroup()
     calls = []
-    real = library_api._album_cards
+    real = ReleaseGallery.regroup
 
-    def spy(db_arg, rows=None, **kwargs):
+    def spy(self, rows=None, **kwargs):
         calls.append(rows)
-        return real(db_arg, rows, **kwargs)
+        return real(self, rows, **kwargs)
 
-    monkeypatch.setattr(library_api, "_album_cards", spy)
+    monkeypatch.setattr(ReleaseGallery, "regroup", spy)
 
-    library_api._enrich_album_candidates(db)
+    enrich_candidates(db)
 
     assert len(calls) == 1, f"{pairs} pairs rebuilt album cards {len(calls)} times"
     db.close()
@@ -277,22 +284,23 @@ def test_album_card_rebuilds_stay_constant_as_lookups_grow(tmp_path, monkeypatch
 
 def test_rebuild_still_runs_once_when_a_later_pair_raises(tmp_path, monkeypatch):
     from tidal_dl import config
-    from tidal_dl.gui.api import library as library_api
     from tidal_dl.helper.library_db import LibraryDB
+    from tidal_dl.helper.release_enrichment import enrich_candidates
+    from tidal_dl.helper.release_gallery import ReleaseGallery
 
     _patch_catalogs(monkeypatch)
     db = LibraryDB(tmp_path / "library.db")
     db.open()
     _seed_lookup_pairs(db, 2)
-    library_api._album_cards(db)
+    ReleaseGallery(db).regroup()
     calls = []
-    real = library_api._album_cards
+    real = ReleaseGallery.regroup
 
-    def spy(db_arg, rows=None, **kwargs):
+    def spy(self, rows=None, **kwargs):
         calls.append(rows)
-        return real(db_arg, rows, **kwargs)
+        return real(self, rows, **kwargs)
 
-    monkeypatch.setattr(library_api, "_album_cards", spy)
+    monkeypatch.setattr(ReleaseGallery, "regroup", spy)
     created = {"n": 0}
 
     class FlakyTidal:
@@ -305,32 +313,33 @@ def test_rebuild_still_runs_once_when_a_later_pair_raises(tmp_path, monkeypatch)
     monkeypatch.setattr(config, "Tidal", FlakyTidal)
     try:
         with pytest.raises(RuntimeError, match="tidal down"):
-            library_api._enrich_album_candidates(db)
+            enrich_candidates(db)
         assert calls == [None]
     finally:
         db.close()
 
 
 def test_enrichment_cards_and_assessments_match_per_lookup_rebuild(tmp_path, monkeypatch):
-    from tidal_dl.gui.api import library as library_api
+    from tidal_dl.helper.release_enrichment import enrich_candidates
+    from tidal_dl.helper.release_gallery import ReleaseGallery
 
     _patch_catalogs(monkeypatch)
     old = _seed_fixture(tmp_path / "old.db")
     new = _seed_fixture(tmp_path / "new.db")
     recorded = []
-    real = library_api._album_cards
+    real = ReleaseGallery.regroup
 
-    def spy(db_arg, rows=None, **kwargs):
-        cards = real(db_arg, rows, **kwargs)
-        recorded.append(cards)
+    def spy(self, rows=None, **kwargs):
+        cards = real(self, rows, **kwargs)
+        recorded.append([card.to_dict() for card in cards])
         return cards
 
-    monkeypatch.setattr(library_api, "_album_cards", spy)
+    monkeypatch.setattr(ReleaseGallery, "regroup", spy)
     try:
         _rebuild_after_every_lookup(old)
         old_cards = recorded[-1]
         recorded.clear()
-        library_api._enrich_album_candidates(new)
+        enrich_candidates(new)
         new_cards = recorded[-1]
         assert _snapshot(new) == _snapshot(old)
         # Track release_id is left out of the card comparison. _album_cards copies

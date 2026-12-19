@@ -218,8 +218,14 @@ class TestPathValidation:
         class FakeSettings:
             data = type("S", (), {"download_base_path": str(root), "scan_paths": ""})()
 
+        from tidal_dl.gui.services import db as shared_db
+        from tidal_dl.helper import library_index
+
         monkeypatch.setattr(library_api, "Settings", FakeSettings)
+        monkeypatch.setattr(library_index, "Settings", FakeSettings)
         monkeypatch.setattr(library_api, "path_config_base", lambda: str(tmp_path))
+        monkeypatch.setattr(shared_db, "path_config_base", lambda: str(tmp_path))
+        shared_db.invalidate_library_db()
 
         stored = library_api._exact_scanned_path(str(audio))
         assert stored == str(audio)
@@ -252,8 +258,14 @@ class TestPathValidation:
         class FakeSettings:
             data = type("S", (), {"download_base_path": str(root), "scan_paths": ""})()
 
+        from tidal_dl.gui.services import db as shared_db
+        from tidal_dl.helper import library_index
+
         monkeypatch.setattr(library_api, "Settings", FakeSettings)
+        monkeypatch.setattr(library_index, "Settings", FakeSettings)
         monkeypatch.setattr(library_api, "path_config_base", lambda: str(tmp_path))
+        monkeypatch.setattr(shared_db, "path_config_base", lambda: str(tmp_path))
+        shared_db.invalidate_library_db()
 
         lookups: list[str] = []
         orig = LibraryDB.get
@@ -269,7 +281,7 @@ class TestPathValidation:
         source = Path(library_api.__file__).read_text()
         assert "def _scanned_path_allowlist" not in source
         helper = source.split("def _exact_scanned_path", 1)[1].split("def _path_in_library", 1)[0]
-        assert "_get_db().get(path)" in helper
+        assert "library_db().get(path)" in helper
         assert "SELECT path FROM scanned" not in helper
 
     def test_exact_scanned_path_accepts_nfd_of_nfc_row(self, tmp_path, monkeypatch):
@@ -294,8 +306,14 @@ class TestPathValidation:
         class FakeSettings:
             data = type("S", (), {"download_base_path": str(root), "scan_paths": ""})()
 
+        from tidal_dl.gui.services import db as shared_db
+        from tidal_dl.helper import library_index
+
         monkeypatch.setattr(library_api, "Settings", FakeSettings)
+        monkeypatch.setattr(library_index, "Settings", FakeSettings)
         monkeypatch.setattr(library_api, "path_config_base", lambda: str(tmp_path))
+        monkeypatch.setattr(shared_db, "path_config_base", lambda: str(tmp_path))
+        shared_db.invalidate_library_db()
 
         lookups: list[str] = []
         orig = LibraryDB.get

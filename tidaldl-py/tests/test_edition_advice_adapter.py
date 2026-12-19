@@ -2,10 +2,7 @@
 
 import pytest
 
-from tidal_dl.gui.services.edition_advice_adapter import (
-    preview_chip_from_cache,
-    score_group,
-)
+from tidal_dl.gui.services.edition_advice import preview_group, score_group
 from tidal_dl.gui.services.edition_advice_policy import fingerprint
 from tidal_dl.helper.library_db import LibraryDB
 
@@ -163,7 +160,7 @@ def test_preview_chip_partial_cache_is_not_ready(db):
         confidence=0.98,
         group_id=group["key"],
     )
-    chip = preview_chip_from_cache(db, group)
+    chip = preview_group(db, group)["chip"]
     assert chip["state"] != "ready"
     assert chip.get("complete") is False
     assert extra_a in str(chip.get("label") or "") or chip.get("relation") == "layout_twin_extra"
@@ -184,7 +181,7 @@ def test_preview_chip_full_cache_is_ready(db):
             confidence=0.99,
             group_id=group["key"],
         )
-    chip = preview_chip_from_cache(db, group)
+    chip = preview_group(db, group)["chip"]
     assert chip["state"] == "ready"
     assert chip.get("complete") is True
     assert chip["relation"] == "keep_both_editions"

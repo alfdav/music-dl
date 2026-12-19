@@ -161,7 +161,7 @@ def test_startup_and_focus_only_request_path_reconcile():
     from tidal_dl import gui
 
     src = inspect.getsource(gui)
-    assert "request_path_reconcile" in src
+    assert "request_heal" in src
     assert "_background_scan" not in src and "scan_library" not in src
     views = (Path(gui.__file__).parent / "static" / "views.js").read_text()
     assert views.count("triggerScan(navSyncBtn") == 1
@@ -305,7 +305,7 @@ def test_download_registration_records_identity(library_scan_env, monkeypatch):
 
 def test_under_any_dir_is_separator_agnostic_and_path_aware():
     """Unreadable-dir prune must keep the album and spare the sibling name."""
-    from tidal_dl.gui.api.library import _under_any_dir
+    from tidal_dl.helper.library_index import _under_any_dir
 
     slash_album = {"/music/Album 1"}
     assert _under_any_dir("/music/Album 1/01 Song.flac", slash_album) is True
@@ -474,13 +474,11 @@ def test_linux_nfd_named_new_file_is_stored_under_nfc_path(library_scan_env, mon
     The canonical key stays NFC for matching. On a byte-exact filesystem that
     string is the NFD name ``os.walk`` returned, and that path is what opens.
     """
-    import tidal_dl.gui.api.library as lib_mod
-
     lib, root, tmp_path = library_scan_env
     nfd = "Cafe\u0301"
     on_disk = root / "Artist" / nfd / "01 Song.wav"
     write_wav(on_disk, 5)
-    monkeypatch.setattr(lib_mod, "_read_metadata", fake_metadata)
+    monkeypatch.setattr(lib, "_read_metadata", fake_metadata)
     lib._scan_running = True
     lib._background_scan(False)
     rows = rows_by_path(tmp_path)

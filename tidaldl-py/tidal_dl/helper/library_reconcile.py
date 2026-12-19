@@ -9,17 +9,16 @@ Planning is pure: ``plan_path_reconcile`` never touches the filesystem.
 from __future__ import annotations
 
 import os
-import re
 import time
 import unicodedata
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
-from itertools import pairwise
 from pathlib import Path
 
 from tidal_dl.helper.library_db.utils import prefer_listed_spelling, sqlite_int64
 from tidal_dl.helper.library_scanner import is_skipped_scan_dir, path_has_skipped_scan_dir
+from tidal_dl.helper.release_identity import edition_tokens
 
 AUDIO_EXTENSIONS = {".flac", ".mp3", ".m4a", ".ogg", ".wav", ".aac"}
 DURATION_TOLERANCE_SEC = 2
@@ -35,24 +34,6 @@ def should_skip_mass_missing(known_count: int, missing_count: int) -> bool:
         known_count > RECONCILE_REMOUNT_MIN_ROWS
         and missing_count > RECONCILE_REMOUNT_FRACTION * known_count
     )
-
-_EDITION_WORDS = frozenset({
-    "remaster",
-    "remastered",
-    "live",
-    "acoustic",
-    "mono",
-    "stereo",
-    "deluxe",
-    "instrumental",
-})
-_EDITION_PHRASES = frozenset({
-    ("single", "edit"),
-    ("radio", "edit"),
-})
-_YEAR_RE = re.compile(r"\b(?:19|20)\d{2}\b")
-_NON_WORD = re.compile(r"[^\w\s]", re.UNICODE)
-
 
 def normalize_compare_text(value: str | None) -> str:
     return unicodedata.normalize("NFKC", value or "").casefold().strip()
@@ -75,23 +56,6 @@ def inode_usable(inode: int | None, device: int | None) -> bool:
 
 def directory_signature(mtime_ns: int, audio_count: int) -> str:
     return f"{mtime_ns}:{audio_count}"
-
-
-def edition_tokens(*texts: str | None) -> frozenset[str]:
-    tokens: set[str] = set()
-    for text in texts:
-        cleaned = _NON_WORD.sub(" ", normalize_compare_text(text))
-        words = cleaned.split()
-        for word in words:
-            if word in {"remaster", "remastered"}:
-                tokens.add("remaster")
-            elif word in _EDITION_WORDS:
-                tokens.add(word)
-        for left, right in pairwise(words):
-            if (left, right) in _EDITION_PHRASES:
-                tokens.add(f"{left} {right}")
-        tokens.update(_YEAR_RE.findall(cleaned))
-    return frozenset(tokens)
 
 
 def parent_directory(path: str) -> str:
@@ -680,6 +644,8 @@ class PathReconciler:
         self.now_fn = now_fn or (lambda: int(time.time()))
         self.index_file = index_file
         self.metadata_reads: list[str] = []
+        self._io_failed_paths: set[str] = set()
+        self._io_failed_dirs: set[str] = set()
 
     def _stat(self, path: str | Path):
         return self.stat_fn(os.fspath(path))
@@ -753,6 +719,14 @@ class PathReconciler:
             self.metadata_reads.append(str(path))
             try:
                 meta = self.read_metadata(path)
+            except OSError as exc:
+                # Keep stat identity so moved-file matching (inode/size) and
+                # appeared-set membership still work. Callers must not index a
+                # NULL-identity stub for paths in ``_io_failed_paths``.
+                print(f"[library] Transient read error: {type(exc).__name__}")
+                self._io_failed_paths.add(canon_path(str(path)))
+                self._io_failed_dirs.add(canon_path(str(path.parent)))
+                meta = None
             except Exception as exc:  # noqa: BLE001
                 print(f"[library] Skipping metadata: {type(exc).__name__}")
                 meta = None
@@ -778,21 +752,35 @@ class PathReconciler:
         if self.index_file is not None:
             self.index_file(path, identity, meta)
             return
-        payload = meta or {}
+        if meta is None:
+            self.db.record(
+                str(path),
+                status="unreadable",
+                codec="unknown",
+                metadata_complete=True,
+                file_size=identity.size,
+                file_mtime=identity.mtime,
+                file_inode=identity.inode,
+                file_device=identity.device,
+            )
+            return
         self.db.record(
             str(path),
-            status="tagged" if payload.get("isrc") else "needs_isrc",
-            isrc=payload.get("isrc") or None,
-            artist=payload.get("artist") or identity.artist,
-            title=payload.get("name") or payload.get("title") or identity.title,
-            album=payload.get("album") or identity.album,
-            album_artist=payload.get("album_artist"),
-            duration=payload.get("duration") if payload.get("duration") is not None else identity.duration,
-            quality=payload.get("quality"),
-            fmt=payload.get("format") or payload.get("fmt"),
-            codec=payload.get("codec") or identity.codec,
-            genre=payload.get("genre"),
+            status="tagged" if meta.get("isrc") else "needs_isrc",
+            isrc=meta.get("isrc") or None,
+            artist=meta.get("artist") or identity.artist,
+            title=meta.get("name") or meta.get("title") or identity.title,
+            album=meta.get("album") or identity.album,
+            album_artist=meta.get("album_artist"),
+            duration=meta.get("duration") if meta.get("duration") is not None else identity.duration,
+            quality=meta.get("quality"),
+            fmt=meta.get("format") or meta.get("fmt"),
+            codec=meta.get("codec") or identity.codec,
+            genre=meta.get("genre"),
             metadata_complete=True,
+            metadata_source=meta.get("metadata_source"),
+            audio_digest=meta.get("audio_digest"),
+            audio_digest_kind=meta.get("audio_digest_kind"),
             file_size=identity.size,
             file_mtime=identity.mtime,
             file_inode=identity.inode,
@@ -815,6 +803,8 @@ class PathReconciler:
                 continue
             packed = self._file_identity(Path(item.path), read_tags=True)
             if packed is None:
+                # Stat failed entirely — keep prior identity so directory-level
+                # matching can still see the path when only tags were needed.
                 enriched.append(item)
                 continue
             identity, meta = packed
@@ -1029,6 +1019,8 @@ class PathReconciler:
         on_progress: Callable[..., None] | None = None,
     ) -> PathReconcileResult:
         del force
+        self._io_failed_paths = set()
+        self._io_failed_dirs = set()
         if not self.roots:
             return PathReconcileResult(unchanged=True)
 
@@ -1132,6 +1124,25 @@ class PathReconciler:
                 continue
             mark_missing.append(old_path)
             index_new.append(new_path)
+
+        # Transient tag I/O during matching can leave a moved file unmatched.
+        # Do not mark same-size vanished rows missing — play data would strand.
+        vanished_by_path = {row.path: row for row in vanished_rows}
+        io_failed_sizes = {
+            appeared_by_path[path].size
+            for path in index_new
+            if path in appeared_by_path
+            and canon_path(path) in self._io_failed_paths
+            and appeared_by_path[path].size is not None
+        }
+        if io_failed_sizes:
+            mark_missing = [
+                path
+                for path in mark_missing
+                if vanished_by_path.get(path) is None
+                or vanished_by_path[path].size not in io_failed_sizes
+            ]
+
         known_count = len(self.db.known_paths())
         skip_mass_missing = should_skip_mass_missing(known_count, len(mark_missing))
 
@@ -1162,25 +1173,25 @@ class PathReconciler:
                 for path in resurfaced:
                     self.db.clear_missing(path)
 
-        if not skip_mass_missing:
-            with self.db.write_transaction():
-                self.db.replace_dir_signatures(
-                    {path: info.signature for path, info in current.items()},
-                    checked_at=now,
-                    keep_dirs={directory for directory in stored_keys if _is_under(directory, skip_prefixes)},
-                )
-
         index_identities = self._enrich_tags(
             [appeared_by_path[path] for path in index_new if path in appeared_by_path],
             appeared_meta,
         )
         indexed_paths: list[str] = []
         for identity in index_identities:
+            if canon_path(identity.path) in self._io_failed_paths:
+                # Already recorded the parent dir — retry next sync, no stub.
+                continue
             try:
                 self._index_appeared(
                     Path(identity.path), identity, appeared_meta.get(identity.path),
                 )
-            except (OSError, OverflowError, ValueError) as exc:
+            except OSError as exc:
+                print(f"[library] Transient index error: {type(exc).__name__}")
+                self._io_failed_paths.add(canon_path(identity.path))
+                self._io_failed_dirs.add(canon_path(str(Path(identity.path).parent)))
+                continue
+            except (OverflowError, ValueError) as exc:
                 print(f"[library] Skipping file: {type(exc).__name__}")
                 continue
             indexed_paths.append(identity.path)
@@ -1202,6 +1213,20 @@ class PathReconciler:
                 total=len(index_identities),
                 indexed=len(indexed_paths),
             )
+
+        if not skip_mass_missing:
+            with self.db.write_transaction():
+                self.db.replace_dir_signatures(
+                    {
+                        path: info.signature
+                        for path, info in current.items()
+                        if path not in self._io_failed_dirs
+                    },
+                    checked_at=now,
+                    keep_dirs={
+                        directory for directory in stored_keys if _is_under(directory, skip_prefixes)
+                    } | self._io_failed_dirs,
+                )
 
         return PathReconcileResult(
             unchanged=False,

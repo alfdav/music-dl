@@ -5,14 +5,12 @@ from __future__ import annotations
 import logging
 import re
 import unicodedata
-from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Query
 
 from tidal_dl.config import Tidal
 from tidal_dl.gui.api.search import _catalog_quality, _serialize_track
-from tidal_dl.helper.album_grouping import base_title
-from tidal_dl.helper.library_db import LibraryDB
+from tidal_dl.gui.services.db import library_db
 from tidal_dl.helper.local_identity import (
     filter_album_rows,
     finish_stamp,
@@ -20,18 +18,11 @@ from tidal_dl.helper.local_identity import (
     match_local_row,
     stamp_track,
 )
-from tidal_dl.helper.path import path_config_base
+from tidal_dl.helper.release_identity import base_title
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
-
-
-def _get_library_db() -> LibraryDB:
-    """Open the library DB for album-scoped local match and layout heal."""
-    db = LibraryDB(Path(path_config_base()) / "library.db")
-    db.open()
-    return db
 
 
 def _normalize(s: str) -> str:
@@ -88,11 +79,9 @@ def _album_metadata_score(candidate_album: str, candidate_artist: str, target_al
 
 
 def _local_album_rows(artist: str, album: str, db=None) -> list[dict]:
-    close = False
     if db is None:
         try:
-            db = _get_library_db()
-            close = True
+            db = library_db()
         except Exception:  # noqa: BLE001
             return []
     try:
@@ -106,9 +95,6 @@ def _local_album_rows(artist: str, album: str, db=None) -> list[dict]:
         return rows
     except Exception:  # noqa: BLE001
         return []
-    finally:
-        if close and db is not None:
-            db.close()
 
 
 
@@ -258,14 +244,10 @@ def album_lookup(
     # --- 2. Rank candidates by metadata, then verify with local track overlap ---
     db = None
     try:
-        db = _get_library_db()
+        db = library_db()
     except Exception:  # noqa: BLE001
         db = None
-    try:
-        return _album_lookup_with_db(artist, album, albums, db)
-    finally:
-        if db is not None:
-            db.close()
+    return _album_lookup_with_db(artist, album, albums, db)
 
 
 def _album_lookup_with_db(artist: str, album: str, albums: list, db) -> dict:

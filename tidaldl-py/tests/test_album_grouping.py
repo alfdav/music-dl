@@ -7,15 +7,15 @@ from tidal_dl.helper.album_grouping import (
     GroupingAssessment,
     accepted_components,
     assess_pair,
-    base_title,
     build_local_album_groups,
     canonical_title,
     card_id,
     decide_outcome,
     find_candidates,
-    normalize_text,
     weak_evidence_sets,
 )
+from tidal_dl.helper.release_identity import base_title
+from tidal_dl.helper.release_identity import fold as normalize_text
 
 
 def _row(path: str, *, album: str = "Album", title: str = "Song", track: int = 1, **values) -> dict:
@@ -377,3 +377,298 @@ def test_find_candidates_preserves_input_pair_order():
         (ordered[2], ordered[1]),
         (ordered[1], ordered[0]),
     ]
+
+
+def test_build_local_album_groups_partitions_by_album_root_folder_and_folds_disc_subfolders():
+    rows = [
+        _row(
+            "/music/Daft Punk/RAM-16bit/01.flac",
+            album="Random Access Memories",
+            track=1,
+            disc_number=1,
+            quality="44100Hz/16bit",
+        ),
+        _row(
+            "/music/Daft Punk/RAM-24bit/CD 01/01.flac",
+            album="Random Access Memories",
+            track=1,
+            disc_number=1,
+            quality="88200Hz/24bit",
+        ),
+        _row(
+            "/music/Daft Punk/RAM-24bit/disc 2/01.flac",
+            album="Random Access Memories",
+            track=1,
+            disc_number=2,
+            quality="44100Hz/24bit",
+        ),
+        _row(
+            "/music/Daft Punk/RAM-24bit/Disk03/01.flac",
+            album="Random Access Memories",
+            track=1,
+            disc_number=3,
+            quality="44100Hz/24bit",
+        ),
+        _row(
+            "/music/Daft Punk/RAM-24bit/CD4/01.flac",
+            album="Random Access Memories",
+            track=1,
+            disc_number=4,
+            quality="88200Hz/24bit",
+        ),
+    ]
+
+    groups = build_local_album_groups(rows)
+
+    assert len(groups) == 2
+    by_folder = {group.album_root_folder: group for group in groups}
+    assert set(by_folder) == {
+        "/music/Daft Punk/RAM-16bit",
+        "/music/Daft Punk/RAM-24bit",
+    }
+    assert len(by_folder["/music/Daft Punk/RAM-16bit"].slots) == 1
+    assert len(by_folder["/music/Daft Punk/RAM-24bit"].slots) == 4
+    assert groups[0].signature != groups[1].signature
+
+
+def test_edition_token_conflict_vetoes_distinct_editions_across_titles_and_folders():
+    studio, en_vivo = build_local_album_groups([
+        _row("/music/Artist/Esto/01.flac", album="Esto", isrc="USAAA2000001", provider_namespace="tidal", provider_album_id="1"),
+        _row("/music/Artist/Esto (En Vivo)/01.flac", album="Esto (En Vivo)", isrc="USAAA2000001", provider_namespace="tidal", provider_album_id="1"),
+    ])
+    en_vivo_assessment = assess_pair(studio, en_vivo, user_decision="group_together")
+    assert "edition_token_conflict" in {v.code for v in en_vivo_assessment.vetoes}
+    assert en_vivo_assessment.outcome == "separate"
+    assert en_vivo_assessment.user_decision_superseded is True
+
+    ram_std, ram_drumless = build_local_album_groups([
+        _row("/music/Daft Punk/RAM/01.flac", album="Random Access Memories", isrc="USAAA2000001"),
+        _row("/music/Daft Punk/RAM (Drumless Edition)/01.flac", album="Random Access Memories", isrc="USAAA2000001"),
+    ])
+    drumless_assessment = assess_pair(ram_std, ram_drumless)
+    assert "edition_token_conflict" in {v.code for v in drumless_assessment.vetoes}
+    assert drumless_assessment.outcome == "separate"
+
+    ram_anniv = build_local_album_groups([
+        _row("/music/Daft Punk/RAM (10th Anniversary)/01.flac", album="Random Access Memories", isrc="USAAA2000001"),
+    ])[0]
+    anniv_assessment = assess_pair(ram_std, ram_anniv)
+    assert "edition_token_conflict" in {v.code for v in anniv_assessment.vetoes}
+    assert anniv_assessment.outcome == "separate"
+
+    live_a, live_b = build_local_album_groups([
+        _row("/music/Artist - Album (Live)/01.flac", album="Album (Live)", isrc="USAAA2000001", provider_namespace="tidal", provider_album_id="2"),
+        _row("/music/Artist/Album (En Vivo)/01.flac", album="Album (En Vivo)", isrc="USAAA2000001", provider_namespace="tidal", provider_album_id="2"),
+    ])
+    matching_assessment = assess_pair(live_a, live_b)
+    assert "edition_token_conflict" not in {v.code for v in matching_assessment.vetoes}
+    assert matching_assessment.outcome == "auto_group"
+
+
+def test_bit_depth_tier_conflict_ignores_sample_rate_within_same_tier():
+    sixteen = build_local_album_groups([
+        _row(
+            "/music/Daft Punk/RAM-16/01.flac",
+            album="Random Access Memories",
+            track=1,
+            quality="44100Hz/16bit",
+            isrc="USAAA2000001",
+            provider_namespace="tidal",
+            provider_album_id="ram",
+        ),
+        _row(
+            "/music/Daft Punk/RAM-16/02.flac",
+            album="Random Access Memories",
+            track=2,
+            quality="44100Hz/16bit",
+            isrc="USAAA2000002",
+            provider_namespace="tidal",
+            provider_album_id="ram",
+        ),
+    ])[0]
+    twenty_four_mixed = build_local_album_groups([
+        _row(
+            "/music/Daft Punk/RAM-24/CD 01/01.flac",
+            album="Random Access Memories",
+            track=1,
+            disc_number=1,
+            quality="88200Hz/24bit",
+            isrc="USAAA2000001",
+            provider_namespace="tidal",
+            provider_album_id="ram",
+        ),
+        _row(
+            "/music/Daft Punk/RAM-24/CD 02/01.flac",
+            album="Random Access Memories",
+            track=1,
+            disc_number=2,
+            quality="44100Hz/24bit",
+            isrc="USAAA2000002",
+            provider_namespace="tidal",
+            provider_album_id="ram",
+        ),
+    ])[0]
+    same_tier_hires = build_local_album_groups([
+        _row(
+            "/music/Daft Punk/RAM-24-twin/01.flac",
+            album="Random Access Memories",
+            track=1,
+            quality="96000Hz/24bit",
+            isrc="USAAA2000001",
+            provider_namespace="tidal",
+            provider_album_id="ram",
+        ),
+        _row(
+            "/music/Daft Punk/RAM-24-twin/02.flac",
+            album="Random Access Memories",
+            track=2,
+            quality="48000Hz/24bit",
+            isrc="USAAA2000002",
+            provider_namespace="tidal",
+            provider_album_id="ram",
+        ),
+    ])[0]
+
+    assert len(twenty_four_mixed.slots) == 2
+    conflicted = assess_pair(sixteen, twenty_four_mixed)
+    assert "bit_depth_tier_conflict" in {v.code for v in conflicted.vetoes}
+    assert conflicted.outcome == "separate"
+
+    same_tier = assess_pair(twenty_four_mixed, same_tier_hires)
+    assert "bit_depth_tier_conflict" not in {v.code for v in same_tier.vetoes}
+
+
+def test_positioned_audio_digest_conflict_and_unverified_do_not_veto():
+    left_conflict, right_conflict = build_local_album_groups([
+        _row(
+            "/music/Artist/Album-A/01.flac",
+            album="Album",
+            track=1,
+            isrc="USAAA2000001",
+            audio_digest="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            audio_digest_kind="flac_md5",
+            provider_namespace="tidal",
+            provider_album_id="same",
+        ),
+        _row(
+            "/music/Artist/Album-B/01.flac",
+            album="Album",
+            track=1,
+            isrc="USAAA2000001",
+            audio_digest="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            audio_digest_kind="flac_md5",
+            provider_namespace="tidal",
+            provider_album_id="same",
+        ),
+    ])
+    conflicted = assess_pair(left_conflict, right_conflict)
+    assert "positioned_audio_digest_conflict" in {v.code for v in conflicted.vetoes}
+    assert conflicted.outcome == "separate"
+
+    left_unverified, right_unverified = build_local_album_groups([
+        _row(
+            "/music/Artist/Album-C/01.flac",
+            album="Album",
+            track=1,
+            isrc="USAAA2000001",
+            audio_digest="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            audio_digest_kind="flac_md5",
+            provider_namespace="tidal",
+            provider_album_id="same",
+        ),
+        _row(
+            "/music/Artist/Album-D/01.flac",
+            album="Album",
+            track=1,
+            isrc="USAAA2000001",
+            provider_namespace="tidal",
+            provider_album_id="same",
+        ),
+    ])
+    unverified = assess_pair(left_unverified, right_unverified)
+    assert "positioned_audio_digest_conflict" not in {v.code for v in unverified.vetoes}
+    assert unverified.outcome == "auto_group"
+
+    left_identical, right_identical = build_local_album_groups([
+        _row(
+            "/music/Artist/Album-E/01.flac",
+            album="Album",
+            track=1,
+            isrc="USAAA2000001",
+            audio_digest="cccccccccccccccccccccccccccccccc",
+            audio_digest_kind="flac_md5",
+            provider_namespace="tidal",
+            provider_album_id="same",
+        ),
+        _row(
+            "/music/Artist/Album-F/01.flac",
+            album="Album",
+            track=1,
+            isrc="USAAA2000001",
+            audio_digest="cccccccccccccccccccccccccccccccc",
+            audio_digest_kind="flac_md5",
+            provider_namespace="tidal",
+            provider_album_id="same",
+        ),
+    ])
+    identical = assess_pair(left_identical, right_identical)
+    assert "positioned_audio_digest_conflict" not in {v.code for v in identical.vetoes}
+    assert identical.outcome == "auto_group"
+
+
+def test_layout_twins_without_conflicts_still_auto_group():
+    flat, nested = build_local_album_groups([
+        _row(
+            "/music/Artist - Album/01.flac",
+            album="Album",
+            track=1,
+            title="One",
+            isrc="USAAA2000001",
+            quality="44100Hz/16bit",
+            audio_digest="dddddddddddddddddddddddddddddddd",
+            audio_digest_kind="flac_md5",
+            provider_namespace="tidal",
+            provider_album_id="twin",
+        ),
+        _row(
+            "/music/Artist - Album/02.flac",
+            album="Album",
+            track=2,
+            title="Two",
+            isrc="USAAA2000002",
+            quality="44100Hz/16bit",
+            audio_digest="eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+            audio_digest_kind="flac_md5",
+            provider_namespace="tidal",
+            provider_album_id="twin",
+        ),
+        _row(
+            "/music/Artist/Album/CD 1/01.flac",
+            album="Album",
+            track=1,
+            title="One",
+            isrc="USAAA2000001",
+            quality="44100Hz/16bit",
+            audio_digest="dddddddddddddddddddddddddddddddd",
+            audio_digest_kind="flac_md5",
+            provider_namespace="tidal",
+            provider_album_id="twin",
+        ),
+        _row(
+            "/music/Artist/Album/CD 1/02.flac",
+            album="Album",
+            track=2,
+            title="Two",
+            isrc="USAAA2000002",
+            quality="44100Hz/16bit",
+            audio_digest="eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+            audio_digest_kind="flac_md5",
+            provider_namespace="tidal",
+            provider_album_id="twin",
+        ),
+    ])
+
+    assert flat.album_root_folder != nested.album_root_folder
+    assessment = assess_pair(flat, nested)
+    assert assessment.vetoes == []
+    assert assessment.outcome == "auto_group"

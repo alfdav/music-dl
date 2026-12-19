@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from tidal_dl.gui.api.library import _read_metadata
+from tidal_dl.helper.library_index import _read_metadata
 from tidal_dl.helper.library_db.utils import local_quality_label
 
 

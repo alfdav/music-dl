@@ -32,7 +32,7 @@ def test_probe_uses_cached_result_by_default(monkeypatch, tmp_path, clear_single
 
     calls = []
 
-    monkeypatch.setattr(upgrade_api, "_get_db", lambda: _open_db(db_path))
+    monkeypatch.setattr(upgrade_api, "library_db", lambda: _open_db(db_path))
     monkeypatch.setattr(upgrade_api, "_probe_tidal_isrc", lambda *args, **kwargs: calls.append(kwargs) or {"tidal_track_id": 222, "max_quality": "HI_RES_LOSSLESS"})
     monkeypatch.setattr("tidal_dl.config.Settings", _FakeSettings)
     monkeypatch.setattr("tidal_dl.config.Tidal", _FakeTidal)
@@ -60,7 +60,7 @@ def test_probe_force_refresh_bypasses_cached_result(monkeypatch, tmp_path, clear
         calls.append(kwargs)
         return {"tidal_track_id": 222, "max_quality": "HI_RES_LOSSLESS"}
 
-    monkeypatch.setattr(upgrade_api, "_get_db", lambda: _open_db(db_path))
+    monkeypatch.setattr(upgrade_api, "library_db", lambda: _open_db(db_path))
     monkeypatch.setattr(upgrade_api, "_probe_tidal_isrc", _fake_probe)
     monkeypatch.setattr("tidal_dl.config.Settings", _FakeSettings)
     monkeypatch.setattr("tidal_dl.config.Tidal", _FakeTidal)

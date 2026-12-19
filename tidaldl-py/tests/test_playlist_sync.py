@@ -20,6 +20,7 @@ from tidal_dl.playlist_sync.downloads import JobServiceDownloader
 from tidal_dl.playlist_sync.ledger import Ledger, default_ledger_path
 from tidal_dl.playlist_sync.matcher import normalize_playlist_name, normalize_title
 from tidal_dl.playlist_sync.models import AppendResult, Candidate, DownloadResult, PlaylistRef, Track
+from tidal_dl.playlist_sync.status import LedgerStatus
 from tidal_dl.playlist_sync.mount import download_path_available
 from tidal_dl.playlist_sync.recording import same_recording
 from tidal_dl.playlist_sync.unicode_norm import apply_prefix_map, nfc_path
@@ -972,7 +973,7 @@ def test_review_match_still_retries_a_saved_download(tmp_path: Path):
     ledger.set_status(
         row,
         name,
-        "downloaded",
+        LedgerStatus.DOWNLOADED,
         seen_at="2026-10-06T00:00:00+00:00",
         local_path=str(saved),
     )
@@ -1020,7 +1021,7 @@ def test_review_match_still_retries_a_saved_download(tmp_path: Path):
     plex_ledger.set_status(
         row,
         name,
-        "downloaded",
+        LedgerStatus.DOWNLOADED,
         seen_at="2026-10-06T00:00:00+00:00",
         local_path=str(saved),
     )
@@ -1064,7 +1065,7 @@ def test_dry_run_entry_prints_the_plan_and_writes_nothing(tmp_path: Path):
     ledger.set_status(
         removed_row,
         name,
-        "added",
+        LedgerStatus.ADDED,
         seen_at="2026-10-06T00:00:00+00:00",
         plex_rating_key="9001",
     )
@@ -2295,7 +2296,7 @@ def test_needs_review_entries_always_carry_specific_reasons(tmp_path: Path):
     ledger.set_status(
         mismatch_row,
         normalize_playlist_name("Playlist A"),
-        "download_mismatch",
+        LedgerStatus.DOWNLOAD_MISMATCH,
         seen_at="2026-10-06T00:00:00+00:00",
     )
     report, _, _ = _run(
@@ -2311,7 +2312,7 @@ def test_needs_review_entries_always_carry_specific_reasons(tmp_path: Path):
     ledger_missing.set_status(
         missing_row,
         normalize_playlist_name("Playlist A"),
-        "downloaded",
+        LedgerStatus.DOWNLOADED,
         seen_at="2026-10-06T00:00:00+00:00",
         local_path=str(tmp_path / "gone.flac"),
     )
@@ -3085,7 +3086,7 @@ def test_ledger_key_still_on_playlist_blocks_another_copy(tmp_path: Path):
     ledger.set_status(
         source,
         normalize_playlist_name("Playlist A"),
-        "added",
+        LedgerStatus.ADDED,
         seen_at="2026-10-08T10:00:00",
         plex_rating_key="25535",
         local_path="/m/accented.flac",

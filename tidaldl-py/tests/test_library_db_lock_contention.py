@@ -100,8 +100,8 @@ def test_worker_begin_immediate_survives_overlapping_album_card_write(tmp_path, 
     Mac gate: worker died at BEGIN IMMEDIATE while library API grouping wrote.
     The second assess_pair is the overlapping CPU window after the first persist.
     """
-    from tidal_dl.gui.api.library import _album_cards
     from tidal_dl.helper import album_grouping
+    from tidal_dl.helper.release_gallery import ReleaseGallery
 
     db_path = tmp_path / "library.db"
     db = LibraryDB(db_path)
@@ -142,7 +142,7 @@ def test_worker_begin_immediate_survives_overlapping_album_card_write(tmp_path, 
     grouping_db = LibraryDB(db_path)
     grouping_db.open()
     try:
-        cards = _album_cards(grouping_db)
+        cards = ReleaseGallery(grouping_db).regroup()
     finally:
         grouping_db.close()
         if not claim_finished.is_set():

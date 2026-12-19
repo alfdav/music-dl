@@ -120,7 +120,22 @@ def _prepare_downloaded_file(
     if path_key in known:
         return None
     reader = metadata_reader or read_metadata
-    meta = reader(file_path, roots)
+    try:
+        meta = reader(file_path, roots)
+    except OSError:
+        return None
+    from tidal_dl.helper.library_db.utils import sqlite_int64
+
+    try:
+        st = file_path.stat()
+        identity = {
+            "file_size": st.st_size,
+            "file_mtime": int(st.st_mtime),
+            "file_inode": sqlite_int64(st.st_ino),
+            "file_device": sqlite_int64(st.st_dev),
+        }
+    except (OSError, OverflowError, ValueError):
+        identity = {}
     if meta:
         record = {
             "path": listed,
@@ -146,6 +161,9 @@ def _prepare_downloaded_file(
             "fmt": meta["format"],
             "codec": meta["codec"],
             "metadata_complete": True,
+            "audio_digest": meta.get("audio_digest"),
+            "audio_digest_kind": meta.get("audio_digest_kind"),
+            **identity,
         }
     else:
         record = {
@@ -153,6 +171,7 @@ def _prepare_downloaded_file(
             "status": "unreadable",
             "codec": "unknown",
             "metadata_complete": True,
+            **identity,
         }
     known.add(path_key)
     return record
@@ -204,9 +223,9 @@ def scan_new_downloads(
 
     flush_record_batch(db, pending)
 
-    from tidal_dl.gui.services.db import invalidate_db_cache
+    from tidal_dl.gui.services.db import invalidate_library_db
 
-    invalidate_db_cache()
+    invalidate_library_db()
 
 
 class DownloadJobService:

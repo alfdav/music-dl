@@ -116,20 +116,12 @@ def _decode_local_id(item_id: str) -> str | None:
 
 def _lookup_local_metadata(path: str) -> dict[str, Any]:
     """Look up scanned metadata for a local audio path. Returns empty-ish defaults on miss."""
-    from tidal_dl.helper.library_db import LibraryDB
-    from tidal_dl.helper.path import path_config_base
+    from tidal_dl.gui.services.db import library_db
 
-    db = LibraryDB(Path(path_config_base()) / "library.db")
     try:
-        db.open()
-        row = db.get(path)
+        row = library_db().get(path)
     except Exception:  # noqa: BLE001 - best-effort, failure is non-fatal
         row = None
-    finally:
-        try:
-            db.close()
-        except Exception:  # noqa: BLE001, S110 - best-effort, failure is non-fatal
-            pass
 
     if row:
         return {
@@ -142,12 +134,12 @@ def _lookup_local_metadata(path: str) -> dict[str, Any]:
 
 def _serialize_tidal_track(track: Any, isrc_index: Any | None = None) -> dict:
     """Turn a tidalapi Track into a bot queue item."""
-    from tidal_dl.gui.api.search import _get_library_db
+    from tidal_dl.gui.services.db import library_db
 
     artists = track.artists or []
     artist_name = ", ".join(a.name for a in artists if a.name)
     isrc = getattr(track, "isrc", "") or ""
-    is_local = _get_library_db().has_live_isrc(isrc) if isrc else False
+    is_local = library_db().has_live_isrc(isrc) if isrc else False
 
     return {
         "id": f"tidal:{track.id}",
@@ -230,8 +222,6 @@ def resolve_play_request(
             from tidal_dl.gui.api.library import _trusted_library_path
             from tidal_dl.gui.api.playback import get_download_paths
             from tidal_dl.gui.security import resolve_local_audio_path
-            from tidal_dl.helper.library_db import LibraryDB
-            from tidal_dl.helper.path import path_config_base
 
             track_paths = parse_playlist_file(match_path)
             allowed = get_download_paths()
@@ -252,10 +242,10 @@ def resolve_play_request(
 
             meta_by_path: dict[str, dict[str, Any]] = {}
             if validated_paths:
-                db = LibraryDB(Path(path_config_base()) / "library.db")
                 try:
-                    db.open()
-                    for row in db.tracks_meta_by_paths(validated_paths):
+                    from tidal_dl.gui.services.db import library_db
+
+                    for row in library_db().tracks_meta_by_paths(validated_paths):
                         meta_by_path[row["path"]] = {
                             "title": row["title"] or Path(row["path"]).stem,
                             "artist": row["artist"] or "",
@@ -263,11 +253,6 @@ def resolve_play_request(
                         }
                 except Exception:  # noqa: BLE001, S110 - best-effort, failure is non-fatal
                     pass
-                finally:
-                    try:
-                        db.close()
-                    except Exception:  # noqa: BLE001, S110 - best-effort, failure is non-fatal
-                        pass
 
             items = []
             for p in validated_paths:

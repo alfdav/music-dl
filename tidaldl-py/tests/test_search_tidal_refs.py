@@ -125,7 +125,7 @@ def _search_client(monkeypatch, session):
     from tidal_dl.gui.api import search as search_api
 
     monkeypatch.setattr(search_api, "Tidal", _logged_in_tidal(session))
-    monkeypatch.setattr(search_api, "_get_library_db", lambda: SimpleNamespace(
+    monkeypatch.setattr(search_api, "library_db", lambda: SimpleNamespace(
         tracks_by_isrc=lambda isrc: [],
     ))
     return TestClient(create_app(port=8765))
@@ -245,7 +245,7 @@ def test_track_url_can_be_queued_for_download_without_search(monkeypatch, client
 
     session = _ResolveSession()
     monkeypatch.setattr(search_api, "Tidal", _logged_in_tidal(session))
-    monkeypatch.setattr(search_api, "_get_library_db", lambda: SimpleNamespace(
+    monkeypatch.setattr(search_api, "library_db", lambda: SimpleNamespace(
         tracks_by_isrc=lambda isrc: [],
     ))
     monkeypatch.setattr(
@@ -405,12 +405,12 @@ def test_library_album_search_does_not_regroup_the_whole_library(tmp_path, monke
         art_available=False,
     )
     db.commit()
-    monkeypatch.setattr(library_api, "_get_db", lambda: db)
+    monkeypatch.setattr(library_api, "library_db", lambda: db)
 
     def fail_cards(*_args, **_kwargs):
-        raise AssertionError("library album search must not call _album_cards")
+        raise AssertionError("library album search must not regroup albums")
 
-    monkeypatch.setattr(library_api, "_album_cards", fail_cards)
+    monkeypatch.setattr("tidal_dl.helper.release_gallery.ReleaseGallery.regroup", fail_cards)
 
     payload = library_api.library_search(q="Los Grandes Del Vallenato", type="albums", limit=20)
 

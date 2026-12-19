@@ -3,14 +3,12 @@ from __future__ import annotations
 
 import threading
 import time
-from pathlib import Path
 
 from fastapi import APIRouter, Query
 from fastapi.responses import Response
 from pydantic import BaseModel
 
-from tidal_dl.helper.library_db import LibraryDB
-from tidal_dl.helper.path import path_config_base
+from tidal_dl.gui.services.db import library_db
 
 router = APIRouter()
 
@@ -27,7 +25,7 @@ _volume_cache_lock = threading.Lock()
 
 def _volume_available_cached() -> bool:
     """Return whether any scan directory exists, cached for _VOLUME_CACHE_TTL_S."""
-    from tidal_dl.gui.api.library import _scan_directories
+    from tidal_dl.helper.library_index import _scan_directories
 
     now = time.monotonic()
     with _volume_cache_lock:
@@ -40,40 +38,6 @@ def _volume_available_cached() -> bool:
     return ok
 
 
-_db: LibraryDB | None = None  # Compatibility alias for tests/debugging.
-_db_local = threading.local()
-_db_generation = 0
-_db_generation_lock = threading.Lock()
-
-
-def _close_thread_db() -> None:
-    from tidal_dl.gui.services import db as shared_db
-
-    shared_db._close_thread_db()
-    _db_local.db = None
-    _db_local.generation = -1
-
-
-def _invalidate_db_cache() -> None:
-    global _db
-    from tidal_dl.gui.services import db as shared_db
-
-    shared_db._invalidate_db_cache()
-    _db = None
-
-
-def _get_db() -> LibraryDB:
-    global _db
-    from tidal_dl.gui.services import db as shared_db
-
-    db_path = Path(path_config_base()) / "library.db"
-    db = shared_db.get_library_db(db_path=db_path, check_alive=True)
-    _db_local.db = db
-    _db = db
-    return db
-
-
-_real_get_db = _get_db
 
 
 class PlayEvent(BaseModel):
@@ -89,7 +53,7 @@ def record_play(event: PlayEvent):
 
     Server-side dedup: rejects duplicate plays for the same path within 60s.
     """
-    db = _get_db()
+    db = library_db()
 
     # --- Dedup guard: same path within 60 seconds is rejected silently ---
     stored_path = event.path
@@ -154,11 +118,7 @@ def record_play(event: PlayEvent):
 @router.get("/home/recent")
 def recent_plays(limit: int = Query(50, ge=1, le=100)):
     """Return persisted recently played local tracks."""
-    db = _get_db()
-    if _get_db is _real_get_db:
-        from tidal_dl.gui.api.library import _purge_stale_library_rows
-
-        _purge_stale_library_rows(db)
+    db = library_db()
     tracks = db.recent_plays(limit=limit)
 
     from tidal_dl.gui.api.library import _local_cover_url
@@ -182,7 +142,7 @@ def recent_plays(limit: int = Query(50, ge=1, le=100)):
 @router.get("/home")
 def home_stats():
     """Return first-paint Home tiles. Skip NAS probes and unused extras."""
-    db = _get_db()
+    db = library_db()
     stats = db.home_stats(extras=False)
     # Do not Path.is_dir()/stat the music volume on first paint. Missing
     # `false` would hide the offline banner; keep the field so existing
@@ -263,7 +223,7 @@ def home_stats():
 def artist_image(name: str = Query(..., description="Artist name")):
     """Return a Tidal artist photo URL, with DB cache."""
     try:
-        db = _get_db()
+        db = library_db()
     except Exception:  # noqa: BLE001 - best-effort, failure is non-fatal
         return {"image_url": None}
 

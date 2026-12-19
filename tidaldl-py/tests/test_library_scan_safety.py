@@ -88,8 +88,9 @@ def _descended_into_skipped(visited: list[Path]) -> bool:
 
 @pytest.fixture
 def library_scan(monkeypatch, tmp_path):
-    import tidal_dl.gui.api.library as library_api
+    from tests.library_scan_support import index_test_handle
 
+    library_api = index_test_handle()
     library_dir = tmp_path / "music"
     library_dir.mkdir()
 
@@ -98,8 +99,11 @@ def library_scan(monkeypatch, tmp_path):
 
     monkeypatch.setattr(library_api, "Settings", FakeSettings)
     monkeypatch.setattr(library_api, "path_config_base", lambda: str(tmp_path))
-    monkeypatch.setattr(library_api, "_schedule_album_enrichment", lambda: None)
-    monkeypatch.setattr(library_api, "_album_cards", lambda db, *args, **kwargs: [])
+    monkeypatch.setattr(
+        "tidal_dl.helper.release_enrichment.schedule_album_enrichment",
+        lambda: None,
+    )
+    monkeypatch.setattr("tidal_dl.helper.release_gallery.ReleaseGallery.regroup", lambda *args, **kwargs: ())
     monkeypatch.setattr("tidal_dl.helper.waveform.extract_both", lambda path: None)
     monkeypatch.setattr(library_api, "_has_local_art", lambda path: False)
     monkeypatch.setattr(
@@ -149,11 +153,11 @@ class TestSkippedDirectoryPolicyIsCentralized:
         import inspect
 
         from tidal_dl.cli import isrc_tag
-        from tidal_dl.gui.api import library as library_api
         from tidal_dl.gui.services import download_job_service
+        from tidal_dl.helper import library_index
 
         for source in (
-            inspect.getsource(library_api),
+            inspect.getsource(library_index),
             inspect.getsource(isrc_tag),
             inspect.getsource(download_job_service),
         ):
