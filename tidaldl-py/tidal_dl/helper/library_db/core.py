@@ -168,6 +168,7 @@ class LibraryDBCore:
 
     def _migrate(self) -> None:
         assert self._conn
+        prior_version = self._conn.execute("PRAGMA user_version").fetchone()[0]
         # Check if table exists at all
         exists = self._conn.execute(
             "SELECT name FROM sqlite_master WHERE type='table' AND name='scanned'"
@@ -198,6 +199,7 @@ class LibraryDBCore:
                     format     TEXT,
                     codec      TEXT,
                     metadata_complete INTEGER,
+                    metadata_source TEXT,
                     play_count INTEGER DEFAULT 0,
                     last_played INTEGER,
                     genre      TEXT,
@@ -573,15 +575,41 @@ class LibraryDBCore:
             )"""
         )
 
-        # v13 → v14: nullable two-tier audio digest columns; never backfill or
-        # reset metadata_complete on existing rows.
+        # v13 → v14: additive metadata_source + two-tier audio digest columns.
+        # metadata_source gets one-time self-heal when prior_version < 14.
+        # digest columns stay nullable with no backfill (#249).
         cols = {r["name"] for r in self._conn.execute("PRAGMA table_info(scanned)")}
         for col, coltype in [
+            ("metadata_source", "TEXT"),
             ("audio_digest", "TEXT"),
             ("audio_digest_kind", "TEXT"),
         ]:
             if col not in cols:
                 self._conn.execute(f"ALTER TABLE scanned ADD COLUMN {col} {coltype}")
+        if prior_version < 14:
+            self._conn.execute(
+                """UPDATE scanned
+                   SET metadata_source = 'embedded'
+                   WHERE metadata_source IS NULL
+                     AND status != 'unreadable'
+                     AND COALESCE(metadata_complete, 0) = 1
+                     AND NULLIF(TRIM(title), '') IS NOT NULL
+                     AND NULLIF(TRIM(artist), '') IS NOT NULL
+                     AND NULLIF(TRIM(album), '') IS NOT NULL
+                     AND lower(TRIM(artist)) != 'unknown artist'
+                     AND lower(TRIM(album)) != 'unknown album'
+                     AND lower(TRIM(title)) NOT LIKE 'track %'"""
+            )
+            self._conn.execute(
+                """UPDATE scanned
+                   SET metadata_complete = 0
+                   WHERE NULLIF(TRIM(COALESCE(title, '')), '') IS NULL
+                      OR NULLIF(TRIM(COALESCE(artist, '')), '') IS NULL
+                      OR NULLIF(TRIM(COALESCE(album, '')), '') IS NULL
+                      OR lower(TRIM(artist)) = 'unknown artist'
+                      OR lower(TRIM(album)) = 'unknown album'
+                      OR (status = 'unreadable' AND format IS NULL)"""
+            )
 
         # v14 → v15: additive stream_audio_digest cache so verify can retain
         # tag-stripped BLAKE2b beside a Tier-0 flac_md5 without clobbering it.

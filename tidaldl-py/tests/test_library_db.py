@@ -761,6 +761,7 @@ class TestMigration:
         assert "release_id" in cols
         assert "file_size" in cols
         assert "missing_since" in cols
+        assert "metadata_source" in cols
         assert "audio_digest" in cols
         assert "audio_digest_kind" in cols
         assert "stream_audio_digest" in cols
@@ -774,6 +775,7 @@ class TestMigration:
         assert row["art_available"] is None
         assert row["codec"] == "flac"
         assert row["metadata_complete"] == 0
+        assert row["metadata_source"] is None
         assert row["audio_digest"] is None
         assert row["audio_digest_kind"] is None
         assert row["stream_audio_digest"] is None
@@ -812,11 +814,13 @@ class TestMigration:
         db.open()
         try:
             cols = {r["name"] for r in db._conn.execute("PRAGMA table_info(scanned)")}
+            assert "metadata_source" in cols
             assert "audio_digest" in cols
             assert "audio_digest_kind" in cols
             assert "stream_audio_digest" in cols
             assert db._conn.execute("PRAGMA user_version").fetchone()[0] == 15
             row = db.get("/nas/Album/01 Track.flac")
+            assert row["metadata_source"] == "embedded"
             assert row["audio_digest"] is None
             assert row["audio_digest_kind"] is None
             assert row["stream_audio_digest"] is None
@@ -873,6 +877,7 @@ class TestMigration:
         db.open()
         try:
             cols = {r["name"] for r in db._conn.execute("PRAGMA table_info(scanned)")}
+            assert "metadata_source" in cols
             assert "stream_audio_digest" in cols
             assert db._conn.execute("PRAGMA user_version").fetchone()[0] == 15
             row = db.get("/nas/Album/01 Track.flac")

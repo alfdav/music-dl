@@ -41,7 +41,10 @@ class BrowseMixin:
                 FROM scanned s
                 WHERE {where}
                 GROUP BY artist
-                ORDER BY artist COLLATE NOCASE ASC
+                ORDER BY CASE
+                    WHEN artist IS NULL OR trim(artist) = '' OR lower(trim(artist)) = 'unknown artist'
+                    THEN 1 ELSE 0
+                END ASC, artist COLLATE NOCASE ASC
                 LIMIT ? OFFSET ?""",
             params + [limit, offset],
         ).fetchall()

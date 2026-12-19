@@ -108,12 +108,18 @@ def configured_music_roots(settings_cls=None) -> list[Path]:
     return roots
 
 
-def _root_is_reachable(root: Path) -> bool:
-    """True when *root* is a directory; OSError (unmounted/permission) is unreachable."""
+def _root_kept_for_stale_drop(root: Path) -> bool:
+    """Whether *root* stays in the drop_stale prefix set.
+
+    Genuinely missing or non-directory roots are excluded so leftover paths
+    outside configured music can be purged. A transient ``OSError`` from
+    ``is_dir()`` (flaky NAS, permission blip) must keep the root — dropping it
+    would make every row under that volume look unrooted and get deleted.
+    """
     try:
         return root.is_dir()
     except OSError:
-        return False
+        return True
 
 
 def run_library_maintenance(db: LibraryDB | None = None, *, settings_cls=None) -> None:
@@ -122,6 +128,9 @@ def run_library_maintenance(db: LibraryDB | None = None, *, settings_cls=None) -
 
     handle = db if db is not None else library_db()
     purge_skipped_library_rows(handle)
-    reachable = [root for root in configured_music_roots(settings_cls) if _root_is_reachable(root)]
-    if reachable:
-        drop_stale_library_rows(handle, reachable)
+    roots = [
+        root for root in configured_music_roots(settings_cls)
+        if _root_kept_for_stale_drop(root)
+    ]
+    if roots:
+        drop_stale_library_rows(handle, roots)

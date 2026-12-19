@@ -530,6 +530,7 @@ def test_scan_new_downloads_and_library_route_metadata_parity(tmp_path):
         "audio_digest": expected_flac_md5,
         "audio_digest_kind": "flac_md5",
         "metadata_complete": True,
+        "metadata_source": "embedded",
         "is_local": True,
     }
     wav_meta = read_metadata(wav_file, [music_dir])
@@ -558,6 +559,7 @@ def test_scan_new_downloads_and_library_route_metadata_parity(tmp_path):
         "audio_digest": None,
         "audio_digest_kind": None,
         "metadata_complete": True,
+        "metadata_source": "inferred",
         "is_local": True,
     }
 

@@ -275,6 +275,7 @@ def _index_reconciled_file(db: LibraryDB, file_path: Path, identity, meta: dict 
         fmt=meta.get("format") or meta.get("fmt"),
         codec=meta.get("codec") or identity.codec or "unknown",
         metadata_complete=True,
+        metadata_source=meta.get("metadata_source"),
         audio_digest=meta.get("audio_digest"),
         audio_digest_kind=meta.get("audio_digest_kind"),
         waveform=waveform_json,
@@ -378,10 +379,21 @@ def _migrate_moved_scan_paths(
         file_path = Path(listing.get(path, path))
         try:
             st = file_path.stat()
-            meta = _read_metadata(file_path, scan_dirs)
-            identity = identity_from_stat(file_path, st, meta)
         except OSError:
             continue
+        # Transient metadata I/O must not drop the appeared path: inode/size
+        # identity is enough to migrate play counts and favorites onto the
+        # new path. Tag fields stay empty until a later successful read.
+        meta = None
+        try:
+            meta = _read_metadata(file_path, scan_dirs)
+        except OSError:
+            meta = None
+        except (OverflowError, ValueError) as exc:
+            logger.warning("Skipping file: %s", type(exc).__name__)
+            continue
+        try:
+            identity = identity_from_stat(file_path, st, meta)
         except (OverflowError, ValueError) as exc:
             logger.warning("Skipping file: %s", type(exc).__name__)
             continue
@@ -700,6 +712,7 @@ class LibraryIndex:
                     "fmt": meta["format"],
                     "codec": meta["codec"],
                     "metadata_complete": True,
+                    "metadata_source": meta.get("metadata_source"),
                     "audio_digest": meta.get("audio_digest"),
                     "audio_digest_kind": meta.get("audio_digest_kind"),
                     **identity_fields,
@@ -949,6 +962,7 @@ class LibraryIndex:
                         "fmt": meta["format"],
                         "codec": meta["codec"],
                         "metadata_complete": True,
+                        "metadata_source": meta.get("metadata_source"),
                         "audio_digest": meta.get("audio_digest"),
                         "audio_digest_kind": meta.get("audio_digest_kind"),
                         "waveform": waveform_json,

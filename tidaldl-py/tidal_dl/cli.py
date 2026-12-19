@@ -1072,7 +1072,12 @@ def isrc_tag(
             return
         with db.write_transaction():
             for path_str, fields in pending:
-                db.record(path_str, **fields)
+                db.record(
+                    path_str,
+                    metadata_complete=False,
+                    preserve_metadata=True,
+                    **fields,
+                )
         pending.clear()
 
     def queue_record(path_str: str, **fields) -> None:
