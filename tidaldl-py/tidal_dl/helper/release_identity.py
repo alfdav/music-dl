@@ -35,10 +35,12 @@ _EDITION_SYNONYMS = {
     "remasterizada": "remaster",
     "live": "live",
     "acoustic": "acoustic",
+    "unplugged": "acoustic",
     "mono": "mono",
     "stereo": "stereo",
     "deluxe": "deluxe",
     "instrumental": "instrumental",
+    "drumless": "drumless",
     "special": "special",
     "expanded": "expanded",
     "extended": "expanded",
@@ -48,10 +50,16 @@ _EDITION_SYNONYMS = {
     "bonus": "bonus",
     "digitized": "digitized",
     "digitised": "digitized",
+    "atmos": "spatial",
+    "spatial": "spatial",
+    "clean": "clean",
+    "explicit": "explicit",
 }
 _EDITION_PHRASES = {
     "single edit": "single edit",
     "radio edit": "radio edit",
+    "en vivo": "live",
+    "dolby atmos": "spatial",
 }
 _EDITION_KEYS = sorted(set(_EDITION_SYNONYMS) | set(_EDITION_PHRASES), key=len, reverse=True)
 _EDITION_PATTERN = re.compile(

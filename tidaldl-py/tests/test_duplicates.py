@@ -193,6 +193,51 @@ class TestFindDuplicateGroups:
         assert {standard, deluxe} <= _member_paths(groups)
         assert all(g.get("status") == "uncertain" for g in groups)
 
+    def test_studio_vs_en_vivo_same_isrc_and_tags_uncertain(self, db):
+        studio = "/music/Artist/Album/01 Song.flac"
+        en_vivo = "/music/Artist - Album/01 Song (En Vivo).flac"
+        for path in (studio, en_vivo):
+            db.record(path, status="tagged", isrc="USLIVE0001",
+                      artist="Artist", title="Song", album="Album", duration=200,
+                      quality="44100Hz/16bit", fmt="FLAC", codec="flac")
+        db.commit()
+        groups = _find_duplicate_groups(db)
+        assert _count_cleanable_duplicates(groups) == 0
+        assert {studio, en_vivo} <= _member_paths(groups)
+        assert all(g.get("status") == "uncertain" for g in groups)
+
+    def test_original_vs_drumless_same_isrc_and_tags_uncertain(self, db):
+        original = "/music/Artist/Album/01 Song.flac"
+        drumless = "/music/Artist - Album/01 Song (Drumless).flac"
+        for path in (original, drumless):
+            db.record(path, status="tagged", isrc="USDRUM0001",
+                      artist="Artist", title="Song", album="Album", duration=200,
+                      quality="44100Hz/16bit", fmt="FLAC", codec="flac")
+        db.commit()
+        groups = _find_duplicate_groups(db)
+        assert _count_cleanable_duplicates(groups) == 0
+        assert {original, drumless} <= _member_paths(groups)
+        assert all(g.get("status") == "uncertain" for g in groups)
+
+    def test_clean_vs_explicit_and_atmos_pairs_uncertain(self, db):
+        clean = "/music/Artist/Album/01 Song (Clean).flac"
+        explicit = "/music/Artist - Album/01 Song (Explicit).flac"
+        stereo = "/music/Artist/Album/02 Track.flac"
+        atmos = "/music/Artist - Album/02 Track (Dolby Atmos).flac"
+        for path in (clean, explicit):
+            db.record(path, status="tagged", isrc="USCLN0001",
+                      artist="Artist", title="Song", album="Album", duration=200,
+                      quality="44100Hz/16bit", fmt="FLAC", codec="flac")
+        for path in (stereo, atmos):
+            db.record(path, status="tagged", isrc="USATM0001",
+                      artist="Artist", title="Track", album="Album", duration=200,
+                      quality="44100Hz/16bit", fmt="FLAC", codec="flac")
+        db.commit()
+        groups = _find_duplicate_groups(db)
+        assert _count_cleanable_duplicates(groups) == 0
+        assert {clean, explicit, stereo, atmos} <= _member_paths(groups)
+        assert all(g.get("status") == "uncertain" for g in groups)
+
     def test_cd_16_44_vs_tidal_24_96_same_isrc_album_two_keepers(self, db):
         cd_rip = "/music/Artist/Album/01.flac"
         tidal = "/music/Tidal/Artist/Album/01.flac"
@@ -405,6 +450,46 @@ class TestPreviewAndCleanRespectUncertain:
         assert result["duplicates_moved"] == 0
         assert orig_file.exists()
         assert rem_file.exists()
+
+    def test_clean_skips_en_vivo_and_drumless_editions_with_shared_isrc(self, tmp_path, db):
+        music = tmp_path / "music"
+        nested_dir = music / "Artist" / "Album"
+        flat_dir = music / "Artist - Album"
+        nested_dir.mkdir(parents=True)
+        flat_dir.mkdir(parents=True)
+        studio = nested_dir / "01 Song.flac"
+        en_vivo = flat_dir / "01 Song (En Vivo).flac"
+        original = nested_dir / "02 Track.flac"
+        drumless = flat_dir / "02 Track (Drumless).flac"
+        for path, payload in (
+            (studio, b"studio"),
+            (en_vivo, b"en-vivo"),
+            (original, b"original"),
+            (drumless, b"drumless"),
+        ):
+            path.write_bytes(payload)
+        for path, isrc, title in (
+            (studio, "USLIVE0001", "Song"),
+            (en_vivo, "USLIVE0001", "Song"),
+            (original, "USDRUM0001", "Track"),
+            (drumless, "USDRUM0001", "Track"),
+        ):
+            db.record(str(path), status="tagged", isrc=isrc,
+                      artist="Artist", title=title, album="Album", duration=200,
+                      quality="44100Hz/16bit", fmt="FLAC", codec="flac")
+        db.commit()
+        db.close = lambda: None
+        with patch("tidal_dl.gui.api.duplicates.library_db", return_value=db), \
+             patch("tidal_dl.gui.api.duplicates._reachable_scan_dirs", return_value=[]), \
+             patch("tidal_dl.helper.library_index.default_index._scan_running", False), \
+             patch("tidal_dl.gui.api.duplicates.path_config_base", return_value=str(tmp_path / "cfg")):
+            (tmp_path / "cfg").mkdir()
+            result = _clean_sync()
+        assert result["duplicates_moved"] == 0
+        assert studio.exists()
+        assert en_vivo.exists()
+        assert original.exists()
+        assert drumless.exists()
 
     def test_clean_moves_recycle_copy_only(self, tmp_path, db):
         music = tmp_path / "music"
