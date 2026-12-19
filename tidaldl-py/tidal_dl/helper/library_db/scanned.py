@@ -485,6 +485,13 @@ class ScannedMixin:
                        THEN NULL
                        ELSE scanned.audio_digest_kind
                    END,
+                   stream_audio_digest = CASE
+                       WHEN excluded.status = 'unreadable' THEN NULL
+                       WHEN (excluded.file_size IS NOT NULL AND scanned.file_size IS NOT NULL AND excluded.file_size != scanned.file_size)
+                         OR (excluded.file_mtime IS NOT NULL AND scanned.file_mtime IS NOT NULL AND excluded.file_mtime != scanned.file_mtime)
+                       THEN NULL
+                       ELSE scanned.stream_audio_digest
+                   END,
                    file_size = COALESCE(excluded.file_size, scanned.file_size),
                    file_mtime = COALESCE(excluded.file_mtime, scanned.file_mtime),
                    file_inode = COALESCE(excluded.file_inode, scanned.file_inode),
@@ -706,6 +713,12 @@ class ScannedMixin:
                        THEN NULL
                        ELSE audio_digest_kind
                    END,
+                   stream_audio_digest = CASE
+                       WHEN (:file_size IS NOT NULL AND file_size IS NOT NULL AND :file_size != file_size)
+                         OR (:file_mtime IS NOT NULL AND file_mtime IS NOT NULL AND :file_mtime != file_mtime)
+                       THEN NULL
+                       ELSE stream_audio_digest
+                   END,
                    file_size = COALESCE(:file_size, file_size),
                    file_mtime = COALESCE(:file_mtime, file_mtime),
                    file_inode = COALESCE(:file_inode, file_inode),
@@ -852,6 +865,12 @@ class ScannedMixin:
                          OR (:file_mtime IS NOT NULL AND file_mtime IS NOT NULL AND :file_mtime != file_mtime)
                        THEN NULL
                        ELSE audio_digest_kind
+                   END,
+                   stream_audio_digest = CASE
+                       WHEN (:file_size IS NOT NULL AND file_size IS NOT NULL AND :file_size != file_size)
+                         OR (:file_mtime IS NOT NULL AND file_mtime IS NOT NULL AND :file_mtime != file_mtime)
+                       THEN NULL
+                       ELSE stream_audio_digest
                    END,
                    file_size = COALESCE(:file_size, file_size),
                    file_mtime = COALESCE(:file_mtime, file_mtime),
@@ -1095,6 +1114,67 @@ class ScannedMixin:
             (title, artist, album),
         ).fetchone()
         return row["path"] if row else None
+
+    def clear_audio_digest(self, path: str) -> None:
+        """Drop cached Audio Digests (primary + stream) for one scanned path."""
+        assert self._conn
+        stored = self._adopt_stored_path(path)
+        self._conn.execute(
+            """UPDATE scanned
+               SET audio_digest = NULL,
+                   audio_digest_kind = NULL,
+                   stream_audio_digest = NULL
+               WHERE path = ?""",
+            (stored,),
+        )
+
+    def set_stream_blake2b(
+        self,
+        path: str,
+        digest: str,
+        *,
+        file_size: int | None = None,
+        file_mtime: int | None = None,
+    ) -> bool:
+        """Cache a tag-stripped stream digest without clobbering a valid ``flac_md5``.
+
+        Always writes ``stream_audio_digest``. Primary ``audio_digest`` /
+        ``audio_digest_kind`` are set to ``stream_blake2b`` only when the row
+        does not already hold a non-empty ``flac_md5``.
+        """
+        assert self._conn
+        digest = (digest or "").strip().lower()
+        if not digest:
+            return False
+        stored = self._adopt_stored_path(path)
+        cursor = self._conn.execute(
+            """UPDATE scanned
+               SET stream_audio_digest = :digest,
+                   audio_digest = CASE
+                       WHEN audio_digest_kind = 'flac_md5'
+                            AND audio_digest IS NOT NULL
+                            AND audio_digest != ''
+                       THEN audio_digest
+                       ELSE :digest
+                   END,
+                   audio_digest_kind = CASE
+                       WHEN audio_digest_kind = 'flac_md5'
+                            AND audio_digest IS NOT NULL
+                            AND audio_digest != ''
+                       THEN audio_digest_kind
+                       ELSE 'stream_blake2b'
+                   END,
+                   file_size = COALESCE(:file_size, file_size),
+                   file_mtime = COALESCE(:file_mtime, file_mtime)
+               WHERE path = :path""",
+            {
+                "path": stored,
+                "digest": digest,
+                "file_size": file_size,
+                "file_mtime": file_mtime,
+            },
+        )
+        return cursor.rowcount > 0
 
     def commit(self) -> None:
         assert self._conn

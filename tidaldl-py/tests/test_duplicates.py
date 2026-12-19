@@ -1,5 +1,7 @@
 """Tests for duplicate detection logic and cleanup/undo cycle."""
 import os
+import shutil
+import subprocess
 import time
 from pathlib import Path
 from unittest.mock import patch
@@ -11,6 +13,7 @@ from tidal_dl.gui.api.duplicates import (
     _acquire_lock,
     _clean_sync,
     _find_duplicate_groups,
+    _is_auto_extra,
     _is_cleanup_running,
     _lock_path,
     _path_score,
@@ -18,10 +21,12 @@ from tidal_dl.gui.api.duplicates import (
     _read_manifest,
     _release_lock,
     _score_sync,
+    _verify_sync,
     _write_manifest,
     undo_cleanup,
 )
 from tidal_dl.gui.services.edition_advice_policy import fingerprint
+from tidal_dl.helper.audio_digest import stream_blake2b
 from tidal_dl.helper.library_db import LibraryDB
 from tidal_dl.helper.release_identity import fold
 
@@ -992,3 +997,409 @@ class TestUndoRestoreErrors:
         assert result["errors"] == [f"{original}: restore failed"]
         assert "SecretNAS" not in str(result)
         assert "secret volume" not in str(result).casefold()
+
+
+def _ffmpeg_flac(path: Path, *, freq: int = 440) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-hide_banner",
+            "-nostdin",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            f"sine=frequency={freq}:duration=0.05",
+            "-ac",
+            "1",
+            "-ar",
+            "44100",
+            "-sample_fmt",
+            "s16",
+            "-c:a",
+            "flac",
+            "-y",
+            str(path),
+        ],
+        check=True,
+    )
+    return path
+
+
+def _seed_layout_pair(db, root: Path, *, freq_a: int = 440, freq_b: int | None = None):
+    """Two layout-twin FLACs under *root* with optional different audio."""
+    if freq_b is None:
+        freq_b = freq_a
+    flat = root / "Artist - Album" / "01.flac"
+    nested = root / "Artist" / "Album" / "01.flac"
+    _ffmpeg_flac(flat, freq=freq_a)
+    if freq_a == freq_b:
+        nested.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(flat, nested)
+    else:
+        _ffmpeg_flac(nested, freq=freq_b)
+    for path in (flat, nested):
+        st = path.stat()
+        db.record(
+            str(path),
+            status="tagged",
+            isrc="USAUDIO1",
+            artist="Artist",
+            title="Song",
+            album="Album",
+            duration=200,
+            quality="44100Hz/16bit",
+            fmt="FLAC",
+            codec="flac",
+            file_size=st.st_size,
+            file_mtime=int(st.st_mtime),
+        )
+    db.commit()
+    return str(flat), str(nested)
+
+
+class TestAudioDigestDuplicates:
+    def test_preview_is_readonly_and_serializes_cached_audio_match(self, db, tmp_path, monkeypatch):
+        root = tmp_path / "lib"
+        keeper, extra = _seed_layout_pair(db, root)
+        digest = stream_blake2b(keeper)
+        assert digest
+        for path in (keeper, extra):
+            st = Path(path).stat()
+            db.record(
+                path,
+                status="tagged",
+                isrc="USAUDIO1",
+                artist="Artist",
+                title="Song",
+                album="Album",
+                duration=200,
+                quality="44100Hz/16bit",
+                fmt="FLAC",
+                codec="flac",
+                file_size=st.st_size,
+                file_mtime=int(st.st_mtime),
+                audio_digest=digest,
+                audio_digest_kind="stream_blake2b",
+            )
+        db.commit()
+
+        hash_calls: list[str] = []
+        write_calls = {"n": 0}
+        real_blake = stream_blake2b
+
+        def spy_blake(path):
+            hash_calls.append(str(path))
+            return real_blake(path)
+
+        real_write_tx = db.write_transaction
+
+        def spy_write_tx(*args, **kwargs):
+            write_calls["n"] += 1
+            return real_write_tx(*args, **kwargs)
+
+        monkeypatch.setattr("tidal_dl.gui.api.duplicates.stream_blake2b", spy_blake)
+        monkeypatch.setattr(db, "write_transaction", spy_write_tx)
+        monkeypatch.setattr(
+            "tidal_dl.gui.api.duplicates._configured_library_roots",
+            lambda: [root],
+        )
+        monkeypatch.setattr(
+            "tidal_dl.helper.library_index._scan_directories",
+            lambda: [root],
+        )
+
+        result = _preview(db, reachable=[root])
+        assert hash_calls == []
+        assert write_calls["n"] == 0
+        assert result["total_groups"] >= 1
+        by_path = {
+            d["path"]: d
+            for g in result["groups"]
+            for d in g["duplicates"]
+        }
+        assert by_path[extra]["audio_match"] == "identical"
+
+    def test_is_auto_extra_blocks_when_comparable_digests_differ(self, db, tmp_path):
+        root = tmp_path / "lib"
+        keeper, extra = _seed_layout_pair(db, root, freq_a=440, freq_b=880)
+        d_a = stream_blake2b(keeper)
+        d_b = stream_blake2b(extra)
+        assert d_a and d_b and d_a != d_b
+        for path, digest in ((keeper, d_a), (extra, d_b)):
+            st = Path(path).stat()
+            db.record(
+                path,
+                status="tagged",
+                isrc="USAUDIO1",
+                artist="Artist",
+                title="Song",
+                album="Album",
+                duration=200,
+                quality="44100Hz/16bit",
+                fmt="FLAC",
+                codec="flac",
+                file_size=st.st_size,
+                file_mtime=int(st.st_mtime),
+                audio_digest=digest,
+                audio_digest_kind="stream_blake2b",
+            )
+        db.commit()
+        k_row = db.get(keeper)
+        e_row = db.get(extra)
+        assert _is_auto_extra(k_row, e_row) is False
+        groups = _find_duplicate_groups(db)
+        assert groups
+        assert all(g.get("status") == "uncertain" for g in groups)
+        assert all(d["audio_match"] == "different" for g in groups for d in g["duplicates"])
+
+    def test_verify_caches_stream_digest_invalidates_on_stat_change_preserves_bytes(
+        self, db, tmp_path, monkeypatch
+    ):
+        root = tmp_path / "lib"
+        keeper, extra = _seed_layout_pair(db, root)
+        monkeypatch.setattr(
+            "tidal_dl.gui.api.duplicates._configured_library_roots",
+            lambda: [root],
+        )
+        monkeypatch.setattr(
+            "tidal_dl.helper.library_index.default_index._scan_running",
+            False,
+        )
+        db.close = lambda: None
+
+        before = {
+            path: (Path(path).read_bytes(), Path(path).stat().st_mtime_ns)
+            for path in (keeper, extra)
+        }
+        with patch("tidal_dl.gui.api.duplicates.library_db", return_value=db):
+            payload = _verify_sync(group_key=None, paths=[keeper, extra])
+        assert payload["matches"]
+        assert {m["audio_match"] for m in payload["matches"]} == {"identical"}
+        for path in (keeper, extra):
+            row = db.get(path)
+            assert row["stream_audio_digest"]
+            assert row["audio_digest_kind"] == "stream_blake2b"
+            assert row["audio_digest"]
+            assert Path(path).read_bytes() == before[path][0]
+            assert Path(path).stat().st_mtime_ns == before[path][1]
+
+        # Stat change invalidates cached digest on next verify
+        target = Path(extra)
+        digest_before = db.get(extra)["stream_audio_digest"]
+        # Bump mtime without changing audio bytes
+        os.utime(target, (target.stat().st_atime, target.stat().st_mtime + 5))
+        new_mtime = int(target.stat().st_mtime)
+        # Keep file_size same in DB but stale mtime so invalidation triggers
+        db.record(
+            extra,
+            status="tagged",
+            isrc="USAUDIO1",
+            artist="Artist",
+            title="Song",
+            album="Album",
+            duration=200,
+            quality="44100Hz/16bit",
+            fmt="FLAC",
+            codec="flac",
+            file_size=target.stat().st_size,
+            file_mtime=new_mtime - 100,
+            audio_digest=digest_before,
+            audio_digest_kind="stream_blake2b",
+        )
+        db.commit()
+        with patch("tidal_dl.gui.api.duplicates.library_db", return_value=db):
+            _verify_sync(group_key=None, paths=[keeper, extra])
+        row_after = db.get(extra)
+        assert row_after["stream_audio_digest"] == digest_before
+        assert row_after["audio_digest_kind"] == "stream_blake2b"
+        assert int(row_after["file_mtime"]) == new_mtime
+
+    def test_verify_does_not_clobber_flac_md5_and_compares_via_stream(
+        self, db, tmp_path, monkeypatch
+    ):
+        root = tmp_path / "lib"
+        keeper, extra = _seed_layout_pair(db, root)
+        flac_md5 = "a1" * 16
+        st_k = Path(keeper).stat()
+        st_e = Path(extra).stat()
+        db.record(
+            keeper,
+            status="tagged",
+            isrc="USAUDIO1",
+            artist="Artist",
+            title="Song",
+            album="Album",
+            duration=200,
+            quality="44100Hz/16bit",
+            fmt="FLAC",
+            codec="flac",
+            file_size=st_k.st_size,
+            file_mtime=int(st_k.st_mtime),
+            audio_digest=flac_md5,
+            audio_digest_kind="flac_md5",
+        )
+        db.record(
+            extra,
+            status="tagged",
+            isrc="USAUDIO1",
+            artist="Artist",
+            title="Song",
+            album="Album",
+            duration=200,
+            quality="44100Hz/16bit",
+            fmt="FLAC",
+            codec="flac",
+            file_size=st_e.st_size,
+            file_mtime=int(st_e.st_mtime),
+        )
+        db.commit()
+        monkeypatch.setattr(
+            "tidal_dl.gui.api.duplicates._configured_library_roots",
+            lambda: [root],
+        )
+        monkeypatch.setattr(
+            "tidal_dl.helper.library_index.default_index._scan_running",
+            False,
+        )
+        db.close = lambda: None
+        before = {
+            path: (Path(path).read_bytes(), Path(path).stat().st_mtime_ns)
+            for path in (keeper, extra)
+        }
+        with patch("tidal_dl.gui.api.duplicates.library_db", return_value=db):
+            payload = _verify_sync(group_key=None, paths=[keeper, extra])
+        assert db.get(keeper)["audio_digest_kind"] == "flac_md5"
+        assert db.get(keeper)["audio_digest"] == flac_md5
+        assert db.get(keeper)["stream_audio_digest"]
+        assert db.get(extra)["stream_audio_digest"]
+        assert db.get(extra)["audio_digest_kind"] == "stream_blake2b"
+        assert {m["audio_match"] for m in payload["matches"]} == {"identical"}
+        for path in (keeper, extra):
+            assert Path(path).read_bytes() == before[path][0]
+            assert Path(path).stat().st_mtime_ns == before[path][1]
+
+        # Fresh preview reload uses cached stream digests — no re-hash.
+        hash_calls: list[str] = []
+        real_blake = stream_blake2b
+
+        def spy_blake(path):
+            hash_calls.append(str(path))
+            return real_blake(path)
+
+        monkeypatch.setattr("tidal_dl.gui.api.duplicates.stream_blake2b", spy_blake)
+        monkeypatch.setattr(
+            "tidal_dl.helper.library_index._scan_directories",
+            lambda: [root],
+        )
+        result = _preview(db, reachable=[root])
+        assert hash_calls == []
+        by_path = {
+            d["path"]: d["audio_match"]
+            for g in result["groups"]
+            for d in g["duplicates"]
+        }
+        assert by_path.get(extra) == "identical"
+
+    def test_score_propagates_audio_match(self, db, tmp_path, monkeypatch):
+        root = tmp_path / "lib"
+        keeper, extra = _seed_layout_pair(db, root)
+        groups = _find_duplicate_groups(db)
+        assert groups
+        monkeypatch.setattr(
+            "tidal_dl.gui.api.duplicates._configured_library_roots",
+            lambda: [root],
+        )
+        monkeypatch.setattr(
+            "tidal_dl.gui.services.edition_advice_adapter.score_pair",
+            lambda *a, **k: {
+                "relation": "layout_twin_extra",
+                "confidence": 0.97,
+                "probabilities": {},
+                "same_isrc_misleading": False,
+                "clarity": None,
+                "model": "jev",
+                "usage": {},
+            },
+        )
+        monkeypatch.setattr(
+            "tidal_dl.helper.library_index.default_index._scan_running",
+            False,
+        )
+        db.close = lambda: None
+        with patch("tidal_dl.gui.api.duplicates.library_db", return_value=db), patch(
+            "tidal_dl.gui.api.duplicates._edition_advice_enabled", return_value=True
+        ):
+            payload = _score_sync(groups[0]["key"], force=False)
+        assert payload["pairs"]
+        assert all(p.get("audio_match") == "identical" for p in payload["pairs"])
+        assert db.get(keeper)["audio_digest_kind"] == "stream_blake2b"
+        assert db.get(extra)["audio_digest_kind"] == "stream_blake2b"
+
+    def test_verify_rejects_path_outside_roots(self, db, tmp_path, monkeypatch):
+        root = tmp_path / "lib"
+        other = tmp_path / "other" / "track.flac"
+        _ffmpeg_flac(other)
+        st = other.stat()
+        db.record(
+            str(other),
+            status="tagged",
+            isrc="USOUT",
+            artist="A",
+            title="T",
+            album="Al",
+            duration=1,
+            quality="44100Hz/16bit",
+            fmt="FLAC",
+            codec="flac",
+            file_size=st.st_size,
+            file_mtime=int(st.st_mtime),
+        )
+        db.record(
+            str(root / "inside.flac"),
+            status="tagged",
+            isrc="USOUT",
+            artist="A",
+            title="T",
+            album="Al",
+            duration=1,
+            quality="44100Hz/16bit",
+            fmt="FLAC",
+            codec="flac",
+        )
+        _ffmpeg_flac(root / "inside.flac")
+        st2 = (root / "inside.flac").stat()
+        db.record(
+            str(root / "inside.flac"),
+            status="tagged",
+            isrc="USOUT",
+            artist="A",
+            title="T",
+            album="Al",
+            duration=1,
+            quality="44100Hz/16bit",
+            fmt="FLAC",
+            codec="flac",
+            file_size=st2.st_size,
+            file_mtime=int(st2.st_mtime),
+        )
+        db.commit()
+        monkeypatch.setattr(
+            "tidal_dl.gui.api.duplicates._configured_library_roots",
+            lambda: [root],
+        )
+        monkeypatch.setattr(
+            "tidal_dl.helper.library_index.default_index._scan_running",
+            False,
+        )
+        db.close = lambda: None
+        from fastapi import HTTPException
+
+        with (
+            patch("tidal_dl.gui.api.duplicates.library_db", return_value=db),
+            pytest.raises(HTTPException) as exc,
+        ):
+            _verify_sync(paths=[str(other), str(root / "inside.flac")])
+        assert exc.value.status_code == 400
