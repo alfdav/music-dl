@@ -1,0 +1,227 @@
+"""Read-only, tag-stripped Audio Digest computation and comparison."""
+
+from __future__ import annotations
+
+import hashlib
+import os
+from collections.abc import Mapping
+from pathlib import Path
+from typing import IO, Any, Literal
+
+AudioMatch = Literal["identical", "different", "unknown"]
+
+_CHUNK_SIZE = 65536
+
+
+def _feed_range(handle: IO[bytes], hasher: Any, start: int, end: int) -> int:
+    """Stream bytes in ``[start, end)`` into ``hasher`` and return bytes read."""
+    if end <= start:
+        return 0
+    handle.seek(start, os.SEEK_SET)
+    remaining = end - start
+    hashed = 0
+    while remaining > 0:
+        chunk = handle.read(min(_CHUNK_SIZE, remaining))
+        if not chunk:
+            break
+        hasher.update(chunk)
+        n = len(chunk)
+        remaining -= n
+        hashed += n
+    return hashed
+
+
+def _hash_range(handle: IO[bytes], start: int, end: int) -> str | None:
+    """Return BLAKE2b-256 hex digest for bytes in ``[start, end)``."""
+    hasher = hashlib.blake2b(digest_size=32)
+    if _feed_range(handle, hasher, start, end) == 0:
+        return None
+    return hasher.hexdigest()
+
+
+def _flac_audio_range(handle: IO[bytes], file_size: int) -> tuple[int, int] | None:
+    """Locate the FLAC audio frame range after all metadata blocks."""
+    handle.seek(0, os.SEEK_SET)
+    if handle.read(4) != b"fLaC":
+        return None
+    pos = 4
+    while pos + 4 <= file_size:
+        hdr = handle.read(4)
+        if len(hdr) != 4:
+            return None
+        block_type = hdr[0] & 0x7F
+        if block_type == 127:
+            return None
+        is_last = bool(hdr[0] & 0x80)
+        length = int.from_bytes(hdr[1:4], "big")
+        pos += 4 + length
+        if pos > file_size:
+            return None
+        handle.seek(pos, os.SEEK_SET)
+        if is_last:
+            return (pos, file_size)
+    return None
+
+
+def _mp3_audio_range(handle: IO[bytes], file_size: int) -> tuple[int, int] | None:
+    """Locate MPEG audio frames excluding leading ID3v2 and trailing ID3v1/APEv2 tags."""
+    pos = 0
+    while pos + 10 <= file_size:
+        handle.seek(pos, os.SEEK_SET)
+        hdr = handle.read(10)
+        if len(hdr) < 10 or hdr[:3] != b"ID3":
+            break
+        major, minor, flags = hdr[3], hdr[4], hdr[5]
+        size_bytes = hdr[6:10]
+        if major == 0xFF or minor == 0xFF or any(b & 0x80 for b in size_bytes):
+            return None
+        tag_size = (
+            ((size_bytes[0] & 0x7F) << 21)
+            | ((size_bytes[1] & 0x7F) << 14)
+            | ((size_bytes[2] & 0x7F) << 7)
+            | (size_bytes[3] & 0x7F)
+        )
+        total = 10 + tag_size + (10 if (flags & 0x10) else 0)
+        if pos + total > file_size:
+            return None
+        pos += total
+
+    if pos + 2 > file_size:
+        return None
+    handle.seek(pos, os.SEEK_SET)
+    sync = handle.read(2)
+    if len(sync) < 2 or not (sync[0] == 0xFF and (sync[1] & 0xE0) == 0xE0):
+        return None
+
+    end = file_size
+    while True:
+        if end - pos >= 128:
+            handle.seek(end - 128, os.SEEK_SET)
+            if handle.read(3) == b"TAG":
+                end -= 128
+                continue
+        if end - pos >= 32:
+            handle.seek(end - 32, os.SEEK_SET)
+            footer = handle.read(32)
+            if len(footer) == 32 and footer[:8] == b"APETAGEX":
+                tag_size = int.from_bytes(footer[12:16], "little")
+                flags = int.from_bytes(footer[20:24], "little")
+                is_header = bool(flags & (1 << 29))
+                has_header = bool(flags & (1 << 31))
+                total_ape = tag_size + (32 if has_header else 0)
+                if not is_header and tag_size >= 32 and end - total_ape >= pos:
+                    end -= total_ape
+                    continue
+        break
+
+    return (pos, end) if end > pos else None
+
+
+def _hash_mp4(handle: IO[bytes], file_size: int) -> str | None:
+    """Hash ``mdat`` box payload bytes from an ISO BMFF (MP4/M4A) container."""
+    hasher = hashlib.blake2b(digest_size=32)
+    hashed = 0
+    pos = 0
+    while pos + 8 <= file_size:
+        handle.seek(pos, os.SEEK_SET)
+        hdr = handle.read(8)
+        if len(hdr) != 8:
+            return None
+        box_size = int.from_bytes(hdr[0:4], "big")
+        box_type = hdr[4:8]
+        if box_size == 1:
+            if pos + 16 > file_size:
+                return None
+            total_size = int.from_bytes(handle.read(8), "big")
+            hdr_len = 16
+            if total_size < 16:
+                return None
+        elif box_size == 0:
+            total_size = file_size - pos
+            hdr_len = 8
+        else:
+            if box_size < 8:
+                return None
+            total_size = box_size
+            hdr_len = 8
+
+        if pos + total_size > file_size:
+            return None
+        payload_start = pos + hdr_len
+        payload_end = pos + total_size
+        if box_type == b"mdat" and payload_end > payload_start:
+            hashed += _feed_range(handle, hasher, payload_start, payload_end)
+        pos += total_size
+    return hasher.hexdigest() if hashed > 0 else None
+
+
+def _hash_wav(handle: IO[bytes], file_size: int) -> str | None:
+    """Hash ``data`` chunk payload bytes from a RIFF/WAVE container."""
+    handle.seek(0, os.SEEK_SET)
+    riff_hdr = handle.read(12)
+    if len(riff_hdr) != 12 or riff_hdr[:4] != b"RIFF" or riff_hdr[8:12] != b"WAVE":
+        return None
+    riff_size = int.from_bytes(riff_hdr[4:8], "little")
+    limit = min(file_size, 8 + riff_size) if riff_size >= 4 else file_size
+    hasher = hashlib.blake2b(digest_size=32)
+    hashed = 0
+    pos = 12
+    while pos + 8 <= limit:
+        handle.seek(pos, os.SEEK_SET)
+        ch = handle.read(8)
+        if len(ch) != 8:
+            return None
+        chunk_id = ch[0:4]
+        chunk_size = int.from_bytes(ch[4:8], "little")
+        payload_start = pos + 8
+        payload_end = payload_start + chunk_size
+        if payload_end > limit:
+            return None
+        if chunk_id == b"data" and chunk_size > 0:
+            hashed += _feed_range(handle, hasher, payload_start, payload_end)
+        pos = payload_end + (chunk_size % 2)
+    return hasher.hexdigest() if hashed > 0 else None
+
+
+def stream_blake2b(path: str | Path) -> str | None:
+    """Compute a read-only BLAKE2b-256 digest of the audio payload, skipping tags/art."""
+    file_path = Path(path)
+    try:
+        file_size = file_path.stat().st_size
+        if file_size <= 0:
+            return None
+        with file_path.open("rb") as handle:
+            head = handle.read(12)
+            if head[:4] == b"fLaC":
+                span = _flac_audio_range(handle, file_size)
+                return _hash_range(handle, span[0], span[1]) if span else None
+            if len(head) >= 12 and head[:4] == b"RIFF" and head[8:12] == b"WAVE":
+                return _hash_wav(handle, file_size)
+            if len(head) >= 8 and head[4:8] == b"ftyp":
+                return _hash_mp4(handle, file_size)
+            if head[:3] == b"ID3" or (
+                file_path.suffix.lower() == ".mp3"
+                and len(head) >= 2
+                and head[0] == 0xFF
+                and (head[1] & 0xE0) == 0xE0
+            ):
+                span = _mp3_audio_range(handle, file_size)
+                return _hash_range(handle, span[0], span[1]) if span else None
+    except OSError:
+        return None
+    return None
+
+
+def compare_digests(row_a: Mapping[str, Any] | None, row_b: Mapping[str, Any] | None) -> AudioMatch:
+    """Compare two rows' Audio Digests strictly within matching digest kinds."""
+    if not row_a or not row_b:
+        return "unknown"
+    digest_a = str(row_a.get("audio_digest") or "").strip().lower()
+    kind_a = str(row_a.get("audio_digest_kind") or "").strip()
+    digest_b = str(row_b.get("audio_digest") or "").strip().lower()
+    kind_b = str(row_b.get("audio_digest_kind") or "").strip()
+    if not digest_a or not kind_a or not digest_b or not kind_b:
+        return "unknown"
+    if kind_a != kind_b:
+        return "unknown"
+    return "identical" if digest_a == digest_b else "different"

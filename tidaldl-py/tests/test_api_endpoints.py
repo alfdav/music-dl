@@ -921,6 +921,22 @@ class TestDuplicatesPreview:
         resp = client.post("/api/duplicates/clean", headers=client._headers)
         assert resp.status_code != 422
 
+    def test_verify_empty_body_is_400(self, client):
+        resp = client.post(
+            "/api/duplicates/verify",
+            headers=client._headers,
+            json={},
+        )
+        assert resp.status_code == 400
+
+    def test_verify_unknown_group_is_404(self, client):
+        resp = client.post(
+            "/api/duplicates/verify",
+            headers=client._headers,
+            json={"group_key": "isrc:MISSING|Nope"},
+        )
+        assert resp.status_code == 404
+
 
 class TestSettings:
     def test_returns_200(self, client):

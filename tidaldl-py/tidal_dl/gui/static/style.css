@@ -5393,6 +5393,28 @@ body {
   display: inline-flex;
 }
 .dup-score-btn { margin-top: 6px; }
+.dup-audio-actions { display: flex; align-items: center; gap: 8px; padding: 4px 0 2px; }
+.dup-verify-btn { margin-top: 2px; }
+.dup-audio-badge {
+  flex-shrink: 0;
+  font-size: 10px;
+  font-weight: 600;
+  border-radius: 999px;
+  padding: 2px 8px;
+  white-space: nowrap;
+}
+.dup-audio-identical {
+  color: rgba(100, 200, 120, 0.95);
+  background: rgba(100, 200, 120, 0.12);
+}
+.dup-audio-different {
+  color: rgba(230, 140, 90, 0.95);
+  background: rgba(230, 140, 90, 0.12);
+}
+.dup-audio-unknown {
+  color: var(--text-secondary);
+  background: rgba(255, 255, 255, 0.06);
+}
 
 /* ---- SETUP WIZARD ---- */
 .setup-wizard {

@@ -1096,6 +1096,58 @@ class ScannedMixin:
         ).fetchone()
         return row["path"] if row else None
 
+    def clear_audio_digest(self, path: str) -> None:
+        """Drop cached Audio Digest for one scanned path."""
+        assert self._conn
+        stored = self._adopt_stored_path(path)
+        self._conn.execute(
+            """UPDATE scanned
+               SET audio_digest = NULL, audio_digest_kind = NULL
+               WHERE path = ?""",
+            (stored,),
+        )
+
+    def set_stream_blake2b(
+        self,
+        path: str,
+        digest: str,
+        *,
+        file_size: int | None = None,
+        file_mtime: int | None = None,
+    ) -> bool:
+        """Cache a ``stream_blake2b`` digest without clobbering a valid ``flac_md5``.
+
+        Returns True when the row was updated. Rows that already hold a non-empty
+        ``flac_md5`` are left untouched so Tier-0 scan captures stay authoritative.
+        """
+        assert self._conn
+        digest = (digest or "").strip().lower()
+        if not digest:
+            return False
+        stored = self._adopt_stored_path(path)
+        cursor = self._conn.execute(
+            """UPDATE scanned
+               SET audio_digest = :digest,
+                   audio_digest_kind = 'stream_blake2b',
+                   file_size = COALESCE(:file_size, file_size),
+                   file_mtime = COALESCE(:file_mtime, file_mtime)
+               WHERE path = :path
+                 AND (
+                   audio_digest IS NULL
+                   OR audio_digest = ''
+                   OR audio_digest_kind IS NULL
+                   OR audio_digest_kind = ''
+                   OR audio_digest_kind = 'stream_blake2b'
+                 )""",
+            {
+                "path": stored,
+                "digest": digest,
+                "file_size": file_size,
+                "file_mtime": file_mtime,
+            },
+        )
+        return cursor.rowcount > 0
+
     def commit(self) -> None:
         assert self._conn
         self._conn.commit()

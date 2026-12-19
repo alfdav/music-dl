@@ -12,6 +12,7 @@ from tidal_dl.gui.services.edition_advice_policy import (
     fingerprint,
     may_auto_act,
 )
+from tidal_dl.helper.audio_digest import compare_digests
 
 _SCORE_WORKERS = 2
 
@@ -43,6 +44,7 @@ def _pair_payload(
     cached: bool,
     result: dict | None = None,
     error: str | None = None,
+    audio_match: str | None = None,
 ) -> dict[str, Any]:
     result = result or {}
     return {
@@ -57,6 +59,7 @@ def _pair_payload(
         "usage": result.get("usage"),
         "error": error or result.get("error"),
         "cached": cached,
+        "audio_match": audio_match or "unknown",
     }
 
 
@@ -120,7 +123,13 @@ def _lookup_pair(
         return None
     if not accept_error and hit.get("error"):
         return None
-    return _pair_payload(path_a=keeper_path, path_b=extra_path, cached=True, result=hit)
+    return _pair_payload(
+        path_a=keeper_path,
+        path_b=extra_path,
+        cached=True,
+        result=hit,
+        audio_match=compare_digests(keeper_row, extra_row),
+    )
 
 
 def preview_group(db, group: dict) -> dict[str, dict[str, Any]]:
@@ -223,6 +232,7 @@ def score_group(db, group: dict, *, force: bool = False) -> dict[str, Any]:
                             path_b=extra_path,
                             cached=False,
                             result=raw,
+                            audio_match=compare_digests(keeper_row, extra_row),
                         )
                     )
                 except edition_advice_adapter.EditionScorerError as exc:
@@ -240,6 +250,7 @@ def score_group(db, group: dict, *, force: bool = False) -> dict[str, Any]:
                             path_b=extra_path,
                             cached=False,
                             error=str(exc),
+                            audio_match=compare_digests(keeper_row, extra_row),
                         )
                     )
 
