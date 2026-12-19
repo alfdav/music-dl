@@ -212,10 +212,33 @@ def stream_blake2b(path: str | Path) -> str | None:
     return None
 
 
+def _stream_digest_value(row: Mapping[str, Any] | None) -> str | None:
+    """Return a tag-stripped stream digest when one is cached on the row."""
+    if not row:
+        return None
+    stream = str(row.get("stream_audio_digest") or "").strip().lower()
+    if stream:
+        return stream
+    # Legacy rows may only have stream_blake2b in the primary digest columns.
+    if str(row.get("audio_digest_kind") or "").strip() == "stream_blake2b":
+        legacy = str(row.get("audio_digest") or "").strip().lower()
+        return legacy or None
+    return None
+
+
 def compare_digests(row_a: Mapping[str, Any] | None, row_b: Mapping[str, Any] | None) -> AudioMatch:
-    """Compare two rows' Audio Digests strictly within matching digest kinds."""
+    """Compare two rows' Audio Digests.
+
+    Prefer cached ``stream_audio_digest`` (kind-independent tag-stripped BLAKE2b)
+    when both sides have one. Otherwise compare primary ``audio_digest`` only
+    when ``audio_digest_kind`` values match.
+    """
     if not row_a or not row_b:
         return "unknown"
+    stream_a = _stream_digest_value(row_a)
+    stream_b = _stream_digest_value(row_b)
+    if stream_a and stream_b:
+        return "identical" if stream_a == stream_b else "different"
     digest_a = str(row_a.get("audio_digest") or "").strip().lower()
     kind_a = str(row_a.get("audio_digest_kind") or "").strip()
     digest_b = str(row_b.get("audio_digest") or "").strip().lower()

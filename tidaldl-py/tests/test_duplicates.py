@@ -1180,6 +1180,7 @@ class TestAudioDigestDuplicates:
         assert {m["audio_match"] for m in payload["matches"]} == {"identical"}
         for path in (keeper, extra):
             row = db.get(path)
+            assert row["stream_audio_digest"]
             assert row["audio_digest_kind"] == "stream_blake2b"
             assert row["audio_digest"]
             assert Path(path).read_bytes() == before[path][0]
@@ -1187,7 +1188,7 @@ class TestAudioDigestDuplicates:
 
         # Stat change invalidates cached digest on next verify
         target = Path(extra)
-        digest_before = db.get(extra)["audio_digest"]
+        digest_before = db.get(extra)["stream_audio_digest"]
         # Bump mtime without changing audio bytes
         os.utime(target, (target.stat().st_atime, target.stat().st_mtime + 5))
         new_mtime = int(target.stat().st_mtime)
@@ -1212,8 +1213,8 @@ class TestAudioDigestDuplicates:
         with patch("tidal_dl.gui.api.duplicates.library_db", return_value=db):
             _verify_sync(group_key=None, paths=[keeper, extra])
         row_after = db.get(extra)
+        assert row_after["stream_audio_digest"] == digest_before
         assert row_after["audio_digest_kind"] == "stream_blake2b"
-        assert row_after["audio_digest"] == digest_before
         assert int(row_after["file_mtime"]) == new_mtime
 
     def test_verify_does_not_clobber_flac_md5_and_compares_via_stream(
@@ -1264,12 +1265,43 @@ class TestAudioDigestDuplicates:
             False,
         )
         db.close = lambda: None
+        before = {
+            path: (Path(path).read_bytes(), Path(path).stat().st_mtime_ns)
+            for path in (keeper, extra)
+        }
         with patch("tidal_dl.gui.api.duplicates.library_db", return_value=db):
             payload = _verify_sync(group_key=None, paths=[keeper, extra])
         assert db.get(keeper)["audio_digest_kind"] == "flac_md5"
         assert db.get(keeper)["audio_digest"] == flac_md5
+        assert db.get(keeper)["stream_audio_digest"]
+        assert db.get(extra)["stream_audio_digest"]
         assert db.get(extra)["audio_digest_kind"] == "stream_blake2b"
         assert {m["audio_match"] for m in payload["matches"]} == {"identical"}
+        for path in (keeper, extra):
+            assert Path(path).read_bytes() == before[path][0]
+            assert Path(path).stat().st_mtime_ns == before[path][1]
+
+        # Fresh preview reload uses cached stream digests — no re-hash.
+        hash_calls: list[str] = []
+        real_blake = stream_blake2b
+
+        def spy_blake(path):
+            hash_calls.append(str(path))
+            return real_blake(path)
+
+        monkeypatch.setattr("tidal_dl.gui.api.duplicates.stream_blake2b", spy_blake)
+        monkeypatch.setattr(
+            "tidal_dl.helper.library_index._scan_directories",
+            lambda: [root],
+        )
+        result = _preview(db, reachable=[root])
+        assert hash_calls == []
+        by_path = {
+            d["path"]: d["audio_match"]
+            for g in result["groups"]
+            for d in g["duplicates"]
+        }
+        assert by_path.get(extra) == "identical"
 
     def test_score_propagates_audio_match(self, db, tmp_path, monkeypatch):
         root = tmp_path / "lib"

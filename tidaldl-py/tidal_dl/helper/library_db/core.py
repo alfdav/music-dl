@@ -98,7 +98,7 @@ def _path_key_or_none(path: object) -> str | None:
 class LibraryDBCore:
     """Thin wrapper around a SQLite scan ledger."""
 
-    _SCHEMA_VERSION = 14
+    _SCHEMA_VERSION = 15
 
     def __init__(self, db_path: pathlib.Path) -> None:
         self._path = db_path
@@ -207,6 +207,7 @@ class LibraryDBCore:
                     release_id TEXT,
                     audio_digest TEXT,
                     audio_digest_kind TEXT,
+                    stream_audio_digest TEXT,
                     scanned_at INTEGER NOT NULL
                 )"""
             )
@@ -581,6 +582,14 @@ class LibraryDBCore:
         ]:
             if col not in cols:
                 self._conn.execute(f"ALTER TABLE scanned ADD COLUMN {col} {coltype}")
+
+        # v14 → v15: additive stream_audio_digest cache so verify can retain
+        # tag-stripped BLAKE2b beside a Tier-0 flac_md5 without clobbering it.
+        cols = {r["name"] for r in self._conn.execute("PRAGMA table_info(scanned)")}
+        if "stream_audio_digest" not in cols:
+            self._conn.execute(
+                "ALTER TABLE scanned ADD COLUMN stream_audio_digest TEXT"
+            )
 
     def check_alive(self) -> bool:
         """Probe the connection without raising; False means reopen."""

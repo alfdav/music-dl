@@ -763,7 +763,8 @@ class TestMigration:
         assert "missing_since" in cols
         assert "audio_digest" in cols
         assert "audio_digest_kind" in cols
-        assert LibraryDB._SCHEMA_VERSION == 14
+        assert "stream_audio_digest" in cols
+        assert LibraryDB._SCHEMA_VERSION == 15
         assert (
             db._conn.execute("PRAGMA user_version").fetchone()[0]
             == LibraryDB._SCHEMA_VERSION
@@ -775,6 +776,7 @@ class TestMigration:
         assert row["metadata_complete"] == 0
         assert row["audio_digest"] is None
         assert row["audio_digest_kind"] is None
+        assert row["stream_audio_digest"] is None
         db.close()
 
     def test_v13_to_v14_migration_is_additive_without_backfill(self, tmp_path):
@@ -812,10 +814,12 @@ class TestMigration:
             cols = {r["name"] for r in db._conn.execute("PRAGMA table_info(scanned)")}
             assert "audio_digest" in cols
             assert "audio_digest_kind" in cols
-            assert db._conn.execute("PRAGMA user_version").fetchone()[0] == 14
+            assert "stream_audio_digest" in cols
+            assert db._conn.execute("PRAGMA user_version").fetchone()[0] == 15
             row = db.get("/nas/Album/01 Track.flac")
             assert row["audio_digest"] is None
             assert row["audio_digest_kind"] is None
+            assert row["stream_audio_digest"] is None
             assert row["metadata_complete"] == 1
         finally:
             db.close()
@@ -824,10 +828,68 @@ class TestMigration:
         db2 = LibraryDB(db_path)
         db2.open()
         try:
-            assert db2._conn.execute("PRAGMA user_version").fetchone()[0] == 14
+            assert db2._conn.execute("PRAGMA user_version").fetchone()[0] == 15
             row2 = db2.get("/nas/Album/01 Track.flac")
             assert row2["audio_digest"] is None
+            assert row2["stream_audio_digest"] is None
             assert row2["metadata_complete"] == 1
+        finally:
+            db2.close()
+
+    def test_v14_to_v15_migration_adds_stream_audio_digest(self, tmp_path):
+        """Upgrading v14 -> v15 adds stream_audio_digest without clearing digests."""
+        db_path = tmp_path / "v14.db"
+        conn = sqlite3.connect(str(db_path))
+        conn.execute("""CREATE TABLE scanned (
+            path TEXT PRIMARY KEY, isrc TEXT, status TEXT NOT NULL,
+            artist TEXT, title TEXT, album TEXT, album_artist TEXT,
+            release_date TEXT, track_number INTEGER, track_total INTEGER,
+            disc_number INTEGER, disc_total INTEGER,
+            musicbrainz_release_id TEXT, musicbrainz_release_group_id TEXT,
+            provider_namespace TEXT, provider_album_id TEXT, barcode TEXT,
+            duration INTEGER, quality TEXT, format TEXT, codec TEXT,
+            metadata_complete INTEGER, play_count INTEGER DEFAULT 0,
+            last_played INTEGER, genre TEXT, waveform TEXT,
+            waveform_hires TEXT, art_available INTEGER, release_id TEXT,
+            file_size INTEGER, file_mtime INTEGER, file_inode INTEGER,
+            file_device INTEGER, missing_since INTEGER, path_key TEXT,
+            audio_digest TEXT, audio_digest_kind TEXT,
+            scanned_at INTEGER NOT NULL)""")
+        conn.execute(
+            """INSERT INTO scanned (
+                   path, isrc, status, artist, title, album, codec,
+                   metadata_complete, file_size, file_mtime,
+                   audio_digest, audio_digest_kind, scanned_at
+               ) VALUES (?, 'US1234567890', 'tagged',
+                         'Artist', 'Track', 'Album', 'flac', 1, 98765, 1700000000,
+                         ?, 'flac_md5', 1000)""",
+            ("/nas/Album/01 Track.flac", "ab" * 16),
+        )
+        conn.execute("PRAGMA user_version = 14")
+        conn.commit()
+        conn.close()
+
+        db = LibraryDB(db_path)
+        db.open()
+        try:
+            cols = {r["name"] for r in db._conn.execute("PRAGMA table_info(scanned)")}
+            assert "stream_audio_digest" in cols
+            assert db._conn.execute("PRAGMA user_version").fetchone()[0] == 15
+            row = db.get("/nas/Album/01 Track.flac")
+            assert row["audio_digest"] == "ab" * 16
+            assert row["audio_digest_kind"] == "flac_md5"
+            assert row["stream_audio_digest"] is None
+            assert row["metadata_complete"] == 1
+        finally:
+            db.close()
+
+        db2 = LibraryDB(db_path)
+        db2.open()
+        try:
+            assert db2._conn.execute("PRAGMA user_version").fetchone()[0] == 15
+            row2 = db2.get("/nas/Album/01 Track.flac")
+            assert row2["audio_digest"] == "ab" * 16
+            assert row2["stream_audio_digest"] is None
         finally:
             db2.close()
 

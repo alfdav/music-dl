@@ -228,6 +228,25 @@ class TestCompareDigests:
         assert compare_digests(a, empty) == "unknown"
         assert compare_digests(empty, empty) == "unknown"
 
+    def test_stream_audio_digest_overrides_cross_kind_primary(self):
+        flac_side = {
+            "audio_digest": "aa" * 16,
+            "audio_digest_kind": "flac_md5",
+            "stream_audio_digest": "11" * 32,
+        }
+        unset_side = {
+            "audio_digest": None,
+            "audio_digest_kind": None,
+            "stream_audio_digest": "11" * 32,
+        }
+        other = {
+            "audio_digest": "bb" * 16,
+            "audio_digest_kind": "flac_md5",
+            "stream_audio_digest": "22" * 32,
+        }
+        assert compare_digests(flac_side, unset_side) == "identical"
+        assert compare_digests(flac_side, other) == "different"
+
 
 class TestSetStreamBlake2bDb:
     def test_set_stream_does_not_clobber_flac_md5(self, tmp_path):
@@ -248,16 +267,18 @@ class TestSetStreamBlake2bDb:
             file_mtime=1,
         )
         db.commit()
-        assert db.set_stream_blake2b(path, "cd" * 32, file_size=10, file_mtime=1) is False
+        assert db.set_stream_blake2b(path, "cd" * 32, file_size=10, file_mtime=1) is True
         row = db.get(path)
         assert row["audio_digest"] == "ab" * 16
         assert row["audio_digest_kind"] == "flac_md5"
+        assert row["stream_audio_digest"] == "cd" * 32
 
         db.clear_audio_digest(path)
         assert db.set_stream_blake2b(path, "ef" * 32, file_size=11, file_mtime=2) is True
         row2 = db.get(path)
         assert row2["audio_digest"] == "ef" * 32
         assert row2["audio_digest_kind"] == "stream_blake2b"
+        assert row2["stream_audio_digest"] == "ef" * 32
         assert row2["file_size"] == 11
         assert row2["file_mtime"] == 2
         db.close()

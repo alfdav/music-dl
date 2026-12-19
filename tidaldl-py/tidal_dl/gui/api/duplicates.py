@@ -20,7 +20,12 @@ from tidal_dl.gui.api.upgrade import _tier_rank_for_quality
 from tidal_dl.gui.services.db import library_db
 from tidal_dl.gui.services.edition_advice import advice_for_posted, preview_group, score_group
 from tidal_dl.gui.services.edition_advice_policy import resolve_delete_paths
-from tidal_dl.helper.audio_digest import AudioMatch, compare_digests, stream_blake2b
+from tidal_dl.helper.audio_digest import (
+    AudioMatch,
+    _stream_digest_value,
+    compare_digests,
+    stream_blake2b,
+)
 from tidal_dl.helper.library_db import LibraryDB
 from tidal_dl.helper.library_scanner import is_skipped_scan_dir
 from tidal_dl.helper.path import path_config_base
@@ -347,18 +352,11 @@ def _row_digest_stale(row: dict, *, file_size: int, file_mtime: int) -> bool:
 def _row_has_usable_digest(row: dict | None) -> bool:
     if not row:
         return False
+    if _stream_digest_value(row):
+        return True
     digest = str(row.get("audio_digest") or "").strip()
     kind = str(row.get("audio_digest_kind") or "").strip()
     return bool(digest and kind)
-
-
-def _row_has_flac_md5(row: dict | None) -> bool:
-    if not row:
-        return False
-    return (
-        str(row.get("audio_digest_kind") or "").strip() == "flac_md5"
-        and bool(str(row.get("audio_digest") or "").strip())
-    )
 
 
 def _stat_file(path: str) -> tuple[int, int] | None:
@@ -406,7 +404,12 @@ def _invalidate_stale_digests(
             row, file_size=stats[0], file_mtime=stats[1]
         ):
             stale_paths.append(path)
-            row = {**row, "audio_digest": None, "audio_digest_kind": None}
+            row = {
+                **row,
+                "audio_digest": None,
+                "audio_digest_kind": None,
+                "stream_audio_digest": None,
+            }
         rows[path] = row
     if stale_paths:
         with db.write_transaction(immediate=True):
@@ -423,8 +426,9 @@ def _compute_and_cache_streams(
 ) -> dict[str, str | None]:
     """Hash audio payloads off any writer lock; optionally cache stream digests.
 
-    Never overwrites a valid ``flac_md5``. File reads happen outside write
-    transactions; persists land in short batched ``write_transaction`` blocks.
+    Always persists to ``stream_audio_digest``; never clobbers a valid
+    ``flac_md5`` primary digest. File reads happen outside write transactions;
+    persists land in short batched ``write_transaction`` blocks.
     """
     stream_by_path: dict[str, str | None] = {}
     persist_batch: list[tuple[str, str, int, int]] = []
@@ -433,9 +437,6 @@ def _compute_and_cache_streams(
         digest = stream_blake2b(path) if stats is not None else None
         stream_by_path[path] = digest
         if not persist or not digest or stats is None:
-            continue
-        row = db.get(path)
-        if _row_has_flac_md5(row):
             continue
         persist_batch.append((path, digest, stats[0], stats[1]))
 
@@ -454,21 +455,17 @@ def _audio_match_with_streams(
     extra: dict,
     stream_by_path: dict[str, str | None],
 ) -> AudioMatch:
-    """Prefer same-kind cached compare; fall back to live stream digests."""
-    cached = compare_digests(keeper, extra)
-    if cached != "unknown":
-        return cached
-    left = stream_by_path.get(keeper["path"])
-    right = stream_by_path.get(extra["path"])
-    if not left or not right:
-        # Live values may already be stream_blake2b on the row.
-        if str(keeper.get("audio_digest_kind") or "") == "stream_blake2b":
-            left = left or str(keeper.get("audio_digest") or "").strip().lower() or None
-        if str(extra.get("audio_digest_kind") or "") == "stream_blake2b":
-            right = right or str(extra.get("audio_digest") or "").strip().lower() or None
-    if not left or not right:
-        return "unknown"
-    return "identical" if left == right else "different"
+    """Prefer cached compare; fall back to live stream digests from this pass."""
+    # Overlay live stream hashes onto row copies so compare_digests can use them.
+    keeper_view = dict(keeper)
+    extra_view = dict(extra)
+    live_k = stream_by_path.get(keeper["path"])
+    live_e = stream_by_path.get(extra["path"])
+    if live_k:
+        keeper_view["stream_audio_digest"] = live_k
+    if live_e:
+        extra_view["stream_audio_digest"] = live_e
+    return compare_digests(keeper_view, extra_view)
 
 
 def _resolve_verify_tracks(
@@ -532,21 +529,21 @@ def _verify_group_tracks(
 
     need_hash: list[str] = []
     for path, row in rows.items():
-        kind = str(row.get("audio_digest_kind") or "").strip()
-        if not _row_has_usable_digest(row):
-            need_hash.append(path)
+        if _stream_digest_value(row):
             continue
-        if kind == "stream_blake2b":
-            continue
-        # flac_md5 (or other): only hash when a peer cannot compare same-kind.
+        # Primary same-kind compare may already settle the pair; still hash when
+        # any peer verdict is unknown so stream digests become durable on both.
         if path == keeper_seed["path"]:
             peers_unknown = any(
                 compare_digests(keeper_seed, extra) == "unknown"
                 for extra in ranked_seed[1:]
             )
-            if peers_unknown:
+            if peers_unknown or not _row_has_usable_digest(row):
                 need_hash.append(path)
-        elif compare_digests(keeper_seed, row) == "unknown":
+        elif (
+            compare_digests(keeper_seed, row) == "unknown"
+            or not _row_has_usable_digest(row)
+        ):
             need_hash.append(path)
 
     stream_by_path = _compute_and_cache_streams(db, need_hash, persist=True)
