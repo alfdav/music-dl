@@ -67,6 +67,8 @@ def register_downloaded_track(file_path: pathlib.Path | str) -> bool:
                 fmt=meta["format"],
                 codec=meta["codec"],
                 metadata_complete=True,
+                audio_digest=meta.get("audio_digest"),
+                audio_digest_kind=meta.get("audio_digest_kind"),
                 **identity,
             )
             db.commit()

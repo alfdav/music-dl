@@ -98,7 +98,7 @@ def _path_key_or_none(path: object) -> str | None:
 class LibraryDBCore:
     """Thin wrapper around a SQLite scan ledger."""
 
-    _SCHEMA_VERSION = 13
+    _SCHEMA_VERSION = 14
 
     def __init__(self, db_path: pathlib.Path) -> None:
         self._path = db_path
@@ -205,6 +205,8 @@ class LibraryDBCore:
                     waveform_hires TEXT,
                     art_available INTEGER,
                     release_id TEXT,
+                    audio_digest TEXT,
+                    audio_digest_kind TEXT,
                     scanned_at INTEGER NOT NULL
                 )"""
             )
@@ -569,6 +571,16 @@ class LibraryDBCore:
                 member_titles_json TEXT NOT NULL DEFAULT '{}'
             )"""
         )
+
+        # v13 → v14: nullable two-tier audio digest columns; never backfill or
+        # reset metadata_complete on existing rows.
+        cols = {r["name"] for r in self._conn.execute("PRAGMA table_info(scanned)")}
+        for col, coltype in [
+            ("audio_digest", "TEXT"),
+            ("audio_digest_kind", "TEXT"),
+        ]:
+            if col not in cols:
+                self._conn.execute(f"ALTER TABLE scanned ADD COLUMN {col} {coltype}")
 
     def check_alive(self) -> bool:
         """Probe the connection without raising; False means reopen."""

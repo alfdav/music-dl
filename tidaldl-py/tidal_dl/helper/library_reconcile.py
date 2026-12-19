@@ -775,6 +775,8 @@ class PathReconciler:
             codec=meta.get("codec") or identity.codec,
             genre=meta.get("genre"),
             metadata_complete=True,
+            audio_digest=meta.get("audio_digest"),
+            audio_digest_kind=meta.get("audio_digest_kind"),
             file_size=identity.size,
             file_mtime=identity.mtime,
             file_inode=identity.inode,
