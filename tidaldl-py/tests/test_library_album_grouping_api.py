@@ -14,10 +14,13 @@ def _cards(db, rows=None, **kwargs):
 
 
 def _seed_pair(db: LibraryDB, *, provider_id: str | None = None) -> None:
-    for album, suffix in (("Album", "a"), ("Album (Live)", "b")):
+    for album, folder in (
+        ("Album", "/music/Artist/Album"),
+        ("Album [FLAC]", "/music/Artist - Album"),
+    ):
         for track in range(1, 5):
             db.record(
-                f"/music/{suffix}{track}.flac",
+                f"{folder}/{track}.flac",
                 status="tagged",
                 artist="Artist",
                 album_artist="Artist",
@@ -46,7 +49,7 @@ def test_direct_identity_returns_one_stable_release_card(tmp_path):
 
     assert len(cards) == 1
     assert cards[0]["id"].startswith("release:")
-    assert cards[0]["members"] == ["Album", "Album (Live)"]
+    assert cards[0]["members"] == ["Album", "Album [FLAC]"]
     assert cards[0]["track_count"] == 4
     assert cards[0]["possible_duplicate"] is False
     db.close()
@@ -70,7 +73,6 @@ def test_review_cards_expose_explainable_assessment(tmp_path):
 
 
 def test_grouping_decision_endpoint_validates_title_and_release_detail(client, tmp_path):
-    from tidal_dl.gui.api import library as library_api
 
     db = LibraryDB(Path(tmp_path) / "library.db")
     db.open()
@@ -661,7 +663,7 @@ def test_all_albums_keeps_review_identity_various_artists_and_query(
     db = LibraryDB(tmp_path / "library.db")
     db.open()
     _seed_pair(db)
-    for album, suffix in (("Identity", "ia"), ("Identity (Deluxe)", "ib")):
+    for album, suffix in (("Identity", "ia"), ("Identity [FLAC]", "ib")):
         for track in range(1, 5):
             db.record(
                 f"/music/{suffix}{track}.flac",
@@ -699,10 +701,10 @@ def test_all_albums_keeps_review_identity_various_artists_and_query(
 
     payload = library_api.all_albums(q="")
     by_name = {album["name"]: album for album in payload["albums"]}
-    review = [album for album in payload["albums"] if album["name"] in {"Album", "Album (Live)"}]
+    review = [album for album in payload["albums"] if album["name"] in {"Album", "Album [FLAC]"}]
     identity = [
         album for album in payload["albums"]
-        if album["name"] in {"Identity", "Identity (Deluxe)"}
+        if album["name"] in {"Identity", "Identity [FLAC]"}
         or "Identity" in album.get("members", [])
     ]
 
@@ -783,8 +785,8 @@ def _seed_pagination_corpus(db: LibraryDB, *, stamp: bool = True) -> None:
             art_available=False,
         )
 
-    # Review duplicate pair (Echoes / Echoes (Remaster)) and grouped/separate pairs.
-    for album, suffix in (("Echoes", "ea"), ("Echoes (Remaster)", "eb")):
+    # Review duplicate pair (Echoes / Echoes [Copy]) and grouped/separate pairs.
+    for album, suffix in (("Echoes", "ea"), ("Echoes [Copy]", "eb")):
         for track in range(1, 4):
             db.record(
                 f"/music/{suffix}/{track}.flac",
@@ -802,7 +804,7 @@ def _seed_pagination_corpus(db: LibraryDB, *, stamp: bool = True) -> None:
                 art_available=False,
             )
 
-    for album, suffix in (("Edition", "ed1"), ("Edition (Deluxe)", "ed2")):
+    for album, suffix in (("Edition", "ed1"), ("Edition [FLAC]", "ed2")):
         for track in range(1, 4):
             db.record(
                 f"/music/{suffix}/{track}.flac",
@@ -820,7 +822,7 @@ def _seed_pagination_corpus(db: LibraryDB, *, stamp: bool = True) -> None:
                 art_available=False,
             )
 
-    for album, suffix in (("Live Cut", "lc1"), ("Live Cut (Acoustic)", "lc2")):
+    for album, suffix in (("Twin Cut", "lc1"), ("Twin Cut [B]", "lc2")):
         for track in range(1, 4):
             db.record(
                 f"/music/{suffix}/{track}.flac",
@@ -856,9 +858,9 @@ def _seed_pagination_corpus(db: LibraryDB, *, stamp: bool = True) -> None:
             edition_pair["left_signature"],
             edition_pair["right_signature"],
             decision="group_together",
-            canonical_title="Edition (Deluxe)",
+            canonical_title="Edition [FLAC]",
         )
-        live_pair = by_name["Live Cut"]["assessments"][0]
+        live_pair = by_name["Twin Cut"]["assessments"][0]
         assert db.set_grouping_decision(
             live_pair["left_signature"],
             live_pair["right_signature"],
@@ -869,7 +871,6 @@ def _seed_pagination_corpus(db: LibraryDB, *, stamp: bool = True) -> None:
 
 
 def test_albums_unpaged_preserves_legacy_response_shape(client, tmp_path):
-    from tidal_dl.gui.api import library as library_api
 
     db = LibraryDB(Path(tmp_path) / "library.db")
     db.open()
@@ -886,7 +887,6 @@ def test_albums_unpaged_preserves_legacy_response_shape(client, tmp_path):
 
 
 def test_albums_paged_concatenation_matches_unpaged_snapshot_exactly(client, tmp_path):
-    from tidal_dl.gui.api import library as library_api
 
     db = LibraryDB(Path(tmp_path) / "library.db")
     db.open()
@@ -918,7 +918,7 @@ def test_albums_paged_concatenation_matches_unpaged_snapshot_exactly(client, tmp
 
     assert collected == snapshot["albums"]
     names = [album["name"] for album in collected]
-    assert "Edition (Deluxe)" in names
+    assert "Edition [FLAC]" in names
     assert "Edition" not in names
     va_hits = [album for album in collected if album["name"] == "Shared Hits"]
     assert len(va_hits) == 1
@@ -932,7 +932,6 @@ def test_albums_paged_concatenation_matches_unpaged_snapshot_exactly(client, tmp
 
 
 def test_albums_paged_search_empty_and_final_pages(client, tmp_path):
-    from tidal_dl.gui.api import library as library_api
 
     db = LibraryDB(Path(tmp_path) / "library.db")
     db.open()
@@ -960,7 +959,7 @@ def test_albums_paged_search_empty_and_final_pages(client, tmp_path):
         headers=client._host_header,
     ).json()
     assert member_match["total"] == 1
-    assert member_match["albums"][0]["name"] == "Edition (Deluxe)"
+    assert member_match["albums"][0]["name"] == "Edition [FLAC]"
 
     past_end = client.get(
         "/api/library/albums?limit=5&offset=999",
@@ -984,7 +983,6 @@ def test_albums_paged_search_empty_and_final_pages(client, tmp_path):
 
 
 def test_albums_paged_cold_unstamped_db_stamps_and_returns_exact_page(client, tmp_path):
-    from tidal_dl.gui.api import library as library_api
 
     db_path = Path(tmp_path) / "library.db"
     db = LibraryDB(db_path)
@@ -1017,7 +1015,6 @@ def test_albums_paged_cold_unstamped_db_stamps_and_returns_exact_page(client, tm
 
 
 def test_albums_paged_validation_rejects_invalid_limit_or_offset(client, tmp_path):
-    from tidal_dl.gui.api import library as library_api
 
     db = LibraryDB(Path(tmp_path) / "library.db")
     db.open()
@@ -1035,12 +1032,12 @@ def _seed_unequal_edition_pair(db: LibraryDB) -> None:
     """One release whose editions hold unequal shares of the track list."""
     for track in range(1, 11):
         db.record(
-            f"/music/expanded/{track}.flac",
+            f"/music/aurora-full/{track}.flac",
             status="tagged",
             artist="Twin Artist",
             album_artist="Twin Artist",
             title=f"Aurora {track}",
-            album="Aurora (Expanded)",
+            album="Aurora [FLAC]",
             duration=200,
             isrc=f"USTWN20{track:05d}",
             track_number=track,
@@ -1071,7 +1068,6 @@ def _seed_unequal_edition_pair(db: LibraryDB) -> None:
 
 
 def test_albums_cold_and_warm_payloads_identical_for_unequal_editions(client, tmp_path):
-    from tidal_dl.gui.api import library as library_api
 
     db = LibraryDB(Path(tmp_path) / "library.db")
     db.open()
@@ -1084,7 +1080,7 @@ def test_albums_cold_and_warm_payloads_identical_for_unequal_editions(client, tm
 
     # The complete edition wins the canonical title, which an alphabetical
     # fallback ("Aurora") gets wrong.
-    assert cold["albums"][0]["name"] == "Aurora (Expanded)"
+    assert cold["albums"][0]["name"] == "Aurora [FLAC]"
     assert cold["albums"][0]["assessments"][0]["coverage"] == 1.0
     assert cold == warm
 
@@ -1126,7 +1122,6 @@ class _ConcurrentWriterLibraryDB(LibraryDB):
 
 
 def test_albums_page_reads_one_snapshot_while_a_release_changes(tmp_path):
-    from tidal_dl.gui.api import library as library_api
 
     db = _ConcurrentWriterLibraryDB(tmp_path / "library.db")
     db.open()
@@ -1152,7 +1147,6 @@ def test_albums_page_reads_one_snapshot_while_a_release_changes(tmp_path):
 
 
 def test_removed_release_stops_contributing_assessments(tmp_path):
-    from tidal_dl.gui.api import library as library_api
 
     db = LibraryDB(tmp_path / "library.db")
     db.open()
@@ -1196,7 +1190,7 @@ def test_release_stamps_without_canonical_names_force_one_regroup(tmp_path):
 
     assert db.release_stamps_complete() is True
     summaries = db.stamped_album_summaries()
-    assert [summary["name"] for summary in summaries] == ["Aurora (Expanded)"]
+    assert [summary["name"] for summary in summaries] == ["Aurora [FLAC]"]
     db.close()
 
 
@@ -1213,8 +1207,8 @@ def test_decide_full_library_regroup_restamps_transitive_releases(tmp_path):
     db.open()
     for album, prefix in (
         ("Album", "a"),
-        ("Album (Live)", "b"),
-        ("Album (Deluxe)", "c"),
+        ("Álbum", "b"),
+        ("Album [FLAC]", "c"),
     ):
         for track in range(1, 5):
             db.record(
@@ -1240,7 +1234,7 @@ def test_decide_full_library_regroup_restamps_transitive_releases(tmp_path):
         group.title: group
         for group in album_grouping.build_local_album_groups(db.all_tracks())
     }
-    assert set(groups) == {"Album", "Album (Live)", "Album (Deluxe)"}
+    assert set(groups) == {"Album", "Álbum", "Album [FLAC]"}
 
     seen_row_args: list[object] = []
     real_regroup = gallery.regroup
@@ -1252,22 +1246,22 @@ def test_decide_full_library_regroup_restamps_transitive_releases(tmp_path):
     gallery.regroup = spy_regroup  # type: ignore[method-assign]
 
     gallery.decide(
-        groups["Album (Live)"].signature,
-        groups["Album (Deluxe)"].signature,
+        groups["Álbum"].signature,
+        groups["Album [FLAC]"].signature,
         "group_together",
-        "Album (Live)",
+        "Álbum",
     )
     gallery.decide(
         groups["Album"].signature,
-        groups["Album (Live)"].signature,
+        groups["Álbum"].signature,
         "group_together",
         "Album",
     )
     # Completing the clique requires the third pair; without a full-library
-    # regroup after each decide, Deluxe keeps a stale B+C stamp while A+B move on.
+    # regroup after each decide, the third group keeps a stale B+C stamp while A+B move on.
     gallery.decide(
         groups["Album"].signature,
-        groups["Album (Deluxe)"].signature,
+        groups["Album [FLAC]"].signature,
         "group_together",
         "Album",
     )
@@ -1300,3 +1294,236 @@ def test_decide_full_library_regroup_restamps_transitive_releases(tmp_path):
     assert set(signature_releases) == {group.signature for group in refreshed}
     assert set(titles) == set(signature_releases)
     db.close()
+
+
+def _seed_track(
+    db: LibraryDB,
+    path: str,
+    *,
+    album: str,
+    track: int,
+    title: str | None = None,
+    disc_number: int = 1,
+    quality: str | None = None,
+    isrc: str | None = None,
+    audio_digest: str | None = None,
+    audio_digest_kind: str | None = None,
+    provider_album_id: str | None = None,
+    track_total: int = 2,
+) -> None:
+    db.record(
+        path,
+        status="tagged",
+        artist="Artist",
+        album_artist="Artist",
+        title=title or f"Song {track}",
+        album=album,
+        duration=180 + track,
+        isrc=isrc,
+        track_number=track,
+        track_total=track_total,
+        disc_number=disc_number,
+        disc_total=1,
+        quality=quality,
+        audio_digest=audio_digest,
+        audio_digest_kind=audio_digest_kind,
+        provider_namespace="tidal" if provider_album_id else None,
+        provider_album_id=provider_album_id,
+        art_available=False,
+    )
+
+
+def test_gallery_keeps_bit_depth_editions_and_mixed_rate_discs_apart(tmp_path):
+    db = LibraryDB(tmp_path / "library.db")
+    db.open()
+    _seed_track(
+        db,
+        "/music/Daft Punk/RAM-16/01.flac",
+        album="Random Access Memories",
+        track=1,
+        quality="44100Hz/16bit",
+        isrc="USRAM2000001",
+        provider_album_id="ram-16",
+        audio_digest="11111111111111111111111111111111",
+        audio_digest_kind="flac_md5",
+    )
+    _seed_track(
+        db,
+        "/music/Daft Punk/RAM-16/02.flac",
+        album="Random Access Memories",
+        track=2,
+        quality="44100Hz/16bit",
+        isrc="USRAM2000002",
+        provider_album_id="ram-16",
+        audio_digest="22222222222222222222222222222222",
+        audio_digest_kind="flac_md5",
+    )
+    _seed_track(
+        db,
+        "/music/Daft Punk/RAM-24/CD 01/01.flac",
+        album="Random Access Memories",
+        track=1,
+        disc_number=1,
+        quality="88200Hz/24bit",
+        isrc="USRAM2000001",
+        provider_album_id="ram-24",
+        audio_digest="33333333333333333333333333333333",
+        audio_digest_kind="flac_md5",
+        track_total=2,
+    )
+    _seed_track(
+        db,
+        "/music/Daft Punk/RAM-24/CD 02/01.flac",
+        album="Random Access Memories",
+        track=1,
+        title="Song 2",
+        disc_number=2,
+        quality="44100Hz/24bit",
+        isrc="USRAM2000002",
+        provider_album_id="ram-24",
+        audio_digest="44444444444444444444444444444444",
+        audio_digest_kind="flac_md5",
+        track_total=2,
+    )
+    db.commit()
+
+    cards = _cards(db)
+
+    assert len(cards) == 2
+    assert all(card["name"] == "Random Access Memories" for card in cards)
+    assert sorted(card["track_count"] for card in cards) == [2, 2]
+    assert len({card["id"] for card in cards}) == 2
+    assessments = [item for card in cards for item in card["assessments"]]
+    assert assessments
+    assert any(
+        "bit_depth_tier_conflict" in {veto["code"] for veto in item["vetoes"]}
+        for item in assessments
+    )
+    assert all(item["outcome"] == "separate" for item in assessments)
+    # Mixed 88.2k/24 and 44.1k/24 stay one Local Album Group / Release card.
+    assert {len(card["members"]) for card in cards} == {1}
+    db.close()
+
+
+def test_gallery_vetoes_edition_tokens_and_positioned_digest_mismatches(tmp_path):
+    db = LibraryDB(tmp_path / "library.db")
+    db.open()
+    for track, isrc in ((1, "USENV2000001"), (2, "USENV2000002")):
+        _seed_track(
+            db,
+            f"/music/Artist/Esto/{track}.flac",
+            album="Esto",
+            track=track,
+            isrc=isrc,
+            provider_album_id="esto-studio",
+            quality="44100Hz/16bit",
+        )
+        _seed_track(
+            db,
+            f"/music/Artist/Esto (En Vivo)/{track}.flac",
+            album="Esto (En Vivo)",
+            track=track,
+            isrc=isrc,
+            provider_album_id="esto-live",
+            quality="44100Hz/16bit",
+        )
+    for track, isrc, digest_a, digest_b in (
+        (1, "USDRUM000001", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"),
+        (2, "USDRUM000002", "cccccccccccccccccccccccccccccccc", "dddddddddddddddddddddddddddddddd"),
+    ):
+        _seed_track(
+            db,
+            f"/music/Daft Punk/RAM/{track}.flac",
+            album="Random Access Memories",
+            track=track,
+            isrc=isrc,
+            provider_album_id="ram-orig",
+            quality="44100Hz/16bit",
+            audio_digest=digest_a,
+            audio_digest_kind="flac_md5",
+        )
+        _seed_track(
+            db,
+            f"/music/Daft Punk/RAM (Drumless Edition)/{track}.flac",
+            album="Random Access Memories",
+            track=track,
+            isrc=isrc,
+            provider_album_id="ram-drumless",
+            quality="44100Hz/16bit",
+            audio_digest=digest_b,
+            audio_digest_kind="flac_md5",
+        )
+    db.commit()
+
+    cards = _cards(db)
+    by_name = {card["name"]: card for card in cards}
+
+    assert "Esto" in by_name and "Esto (En Vivo)" in by_name
+    assert by_name["Esto"]["id"] != by_name["Esto (En Vivo)"]["id"]
+    live_pair = next(
+        item
+        for item in by_name["Esto"]["assessments"] + by_name["Esto (En Vivo)"]["assessments"]
+        if {item["left_title"], item["right_title"]} == {"Esto", "Esto (En Vivo)"}
+    )
+    assert "edition_token_conflict" in {veto["code"] for veto in live_pair["vetoes"]}
+    assert live_pair["outcome"] == "separate"
+
+    drumless_cards = [card for card in cards if card["name"] == "Random Access Memories"]
+    assert len(drumless_cards) == 2
+    drumless_assessments = [item for card in drumless_cards for item in card["assessments"]]
+    assert drumless_assessments
+    codes = {veto["code"] for item in drumless_assessments for veto in item["vetoes"]}
+    assert "edition_token_conflict" in codes
+    assert "positioned_audio_digest_conflict" in codes
+    assert all(item["outcome"] == "separate" for item in drumless_assessments)
+    db.close()
+
+
+def test_gallery_groups_layout_twins_with_matching_or_unverified_digests(tmp_path, client):
+    db = LibraryDB(tmp_path / "library.db")
+    db.open()
+    for track, isrc, digest in (
+        (1, "USTWIN000001", "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"),
+        (2, "USTWIN000002", None),
+    ):
+        _seed_track(
+            db,
+            f"/music/Artist - Album/{track}.flac",
+            album="Album",
+            track=track,
+            isrc=isrc,
+            provider_album_id="twin",
+            quality="44100Hz/16bit",
+            audio_digest=digest,
+            audio_digest_kind="flac_md5" if digest else None,
+        )
+        _seed_track(
+            db,
+            f"/music/Artist/Album/CD 01/{track}.flac",
+            album="Album",
+            track=track,
+            isrc=isrc,
+            provider_album_id="twin",
+            quality="44100Hz/16bit",
+            audio_digest=digest,
+            audio_digest_kind="flac_md5" if digest else None,
+        )
+    db.commit()
+
+    cards = _cards(db)
+    assert len(cards) == 1
+    assert cards[0]["track_count"] == 2
+    assert cards[0]["members"] == ["Album", "Album"]
+    assert cards[0]["possible_duplicate"] is False
+    assessments = cards[0]["assessments"]
+    assert assessments
+    assert all(item["outcome"] == "auto_group" for item in assessments)
+    assert all(not item["vetoes"] for item in assessments)
+
+    db.close()
+    invalidate_library_db()
+
+    payload = client.get("/api/library/albums", headers=client._host_header).json()
+    assert payload["total"] == 1
+    assert payload["albums"][0]["name"] == "Album"
+    assert payload["albums"][0]["track_count"] == 2
