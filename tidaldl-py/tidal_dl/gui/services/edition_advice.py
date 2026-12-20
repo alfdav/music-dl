@@ -278,5 +278,11 @@ def advice_for_posted(db, group_by_path: dict[str, dict], posted_paths: set[str]
         pair = _lookup_pair(
             db, keeper_path, rows[keeper_path], path, rows[path], accept_error=True
         )
-        advice[path] = _advice_for_extra(pair)
+        entry = _advice_for_extra(pair)
+        # Digest match comes from scanned rows, not the optional advice cache hit.
+        audio_match = compare_digests(rows[keeper_path], rows[path])
+        entry["audio_match"] = audio_match
+        if audio_match == "different":
+            entry["default_checked"] = False
+        advice[path] = entry
     return advice

@@ -870,9 +870,12 @@ class TestMigration:
                 album="Some Album",
                 metadata_complete=1,
             )
-            # Simulate ticket-249 lineage: schema 14 with digest cols, no heal run.
+            # Simulate ticket-249 lineage: schema 14 with digests, no stream col, no heal.
             db._conn.execute(
                 "UPDATE scanned SET metadata_source = NULL WHERE path = '/a.flac'"
+            )
+            db._conn.execute(
+                "ALTER TABLE scanned DROP COLUMN stream_audio_digest"
             )
             db._conn.execute("PRAGMA user_version = 14")
             db._conn.commit()

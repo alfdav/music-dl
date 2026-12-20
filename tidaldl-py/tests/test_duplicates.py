@@ -948,6 +948,36 @@ class TestEditionAdvicePreviewAndClean:
         assert keeper.exists()
         assert db.get(e) is not None
 
+    def test_refuses_different_audio_without_edition_advice_row(self, tmp_path, db):
+        """Digest veto must not depend on a cached edition-advice pair row."""
+        keeper, extra = _layout_twin_files(tmp_path, db)
+        k, e = str(keeper), str(extra)
+        for path, digest in ((k, "aaa_keeper_digest"), (e, "bbb_extra_digest")):
+            row = db.get(path)
+            db.record(
+                path,
+                status="tagged",
+                isrc=row["isrc"],
+                artist=row["artist"],
+                title=row["title"],
+                album=row["album"],
+                duration=row["duration"],
+                quality=row["quality"],
+                fmt=row["format"],
+                codec=row["codec"],
+                file_size=row["file_size"],
+                file_mtime=row["file_mtime"],
+                audio_digest=digest,
+                audio_digest_kind="stream_blake2b",
+            )
+        db.commit()
+        assert db.get_edition_advice(k, e) is None
+        result = _run_clean(db, tmp_path, enabled=True, paths=[e])
+        assert result["duplicates_moved"] == 0
+        assert extra.exists()
+        assert keeper.exists()
+        assert db.get(e) is not None
+
     def test_score_missing_group_raises_404(self, db):
         db.close = lambda: None
         with patch("tidal_dl.gui.api.duplicates.library_db", return_value=db), \
