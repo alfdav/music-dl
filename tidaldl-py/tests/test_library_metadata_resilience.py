@@ -17,6 +17,7 @@ from mutagen.id3 import TALB, TIT2, TPE1, TPE2
 from tidal_dl.helper.library_db import LibraryDB
 from tidal_dl.helper.library_reconcile import PathReconciler, canon_path
 from tidal_dl.helper.library_scanner import (
+    _parse_untagged_filename,
     read_metadata,
     resolve_local_metadata,
     resolve_local_metadata_with_source,
@@ -810,3 +811,60 @@ class TestResolveLocalMetadataMatrix:
         assert resolved_plain == expected
         assert resolved == expected
         assert source == expected_source
+
+
+class TestSceneSlugTailRequirement:
+    def test_descriptive_hyphenated_stem_is_not_split_as_scene(self):
+        assert _parse_untagged_filename("01-some_descriptive_title-here") == (
+            "",
+            "some_descriptive_title-here",
+            False,
+        )
+
+    def test_single_hyphen_stem_is_not_split_as_scene(self):
+        assert _parse_untagged_filename("04 song_name-remix") == (
+            "",
+            "song_name-remix",
+            False,
+        )
+
+    def test_resolve_keeps_full_descriptive_title(self, tmp_path):
+        root = tmp_path / "Music"
+        file_path = root / "Folder Artist" / "Folder Album" / "01-some_descriptive_title-here.flac"
+        resolved, source = resolve_local_metadata_with_source(file_path, [root])
+
+        assert resolved == {
+            "name": "some_descriptive_title-here",
+            "artist": "Folder Artist",
+            "album": "Folder Album",
+        }
+        assert source == "inferred"
+
+    def test_resolve_keeps_full_single_hyphen_title(self, tmp_path):
+        root = tmp_path / "Music"
+        file_path = root / "04 song_name-remix.flac"
+        resolved = resolve_local_metadata(file_path, [root])
+
+        assert resolved["name"] == "song_name-remix"
+        assert resolved["artist"] == "Unknown Artist"
+
+    def test_scene_release_tokens_still_split(self):
+        assert _parse_untagged_filename("Artist-Someone_Like_You-WEB-REPACK") == (
+            "Artist",
+            "Someone Like You",
+            True,
+        )
+
+    def test_scene_hex_hash_tail_still_splits(self):
+        assert _parse_untagged_filename("scene_artist-kiss_me-af989c") == (
+            "Scene Artist",
+            "Kiss Me",
+            True,
+        )
+
+    def test_hyphenated_numeric_name_is_not_split_as_scene(self):
+        assert _parse_untagged_filename("Blink-182-1999") == (
+            "",
+            "Blink-182-1999",
+            False,
+        )

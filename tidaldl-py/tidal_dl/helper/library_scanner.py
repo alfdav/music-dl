@@ -514,17 +514,20 @@ def _parse_untagged_filename(stem: str) -> tuple[str, str, bool]:
 
     if not any(ch.isspace() for ch in body) and "_" in body and "-" in body:
         segments = body.split("-")
+        popped_tail = False
         while len(segments) > 1:
             tail = segments[-1].strip()
             if tail.casefold() in _SCENE_RELEASE_TOKENS or _SCENE_HEX_HASH.fullmatch(tail):
                 segments.pop()
+                popped_tail = True
             else:
                 break
-        if len(segments) >= 2:
+        if popped_tail and len(segments) >= 2:
             artist_clean = _clean_scene_segment(segments[0])
             title_clean = _clean_scene_segment("-".join(segments[1:]))
             return artist_clean, title_clean, True
-        return "", _clean_scene_segment(segments[0]), True
+        if popped_tail:
+            return "", _clean_scene_segment(segments[0]), True
 
     for separator in (" - ", " – ", " — "):
         if separator in body:
