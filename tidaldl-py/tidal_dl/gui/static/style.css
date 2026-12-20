@@ -5359,6 +5359,7 @@ body {
 .dup-group-card { background: var(--glass-bg); border-radius: 10px; padding: 10px 14px; }
 .dup-keeper, .dup-duplicate { display: flex; align-items: center; gap: 10px; padding: 4px 0; font-size: 12px; }
 .dup-duplicate { opacity: 0.5; text-decoration: line-through; }
+.dup-duplicate.dup-audio-different-row { opacity: 0.85; text-decoration: none; }
 .dup-keep-badge { font-size: 10px; font-weight: 700; color: rgba(100, 200, 100, 0.9); flex-shrink: 0; width: 60px; }
 .dup-remove-badge { font-size: 10px; font-weight: 700; color: rgba(200, 100, 100, 0.7); flex-shrink: 0; width: 60px; }
 .dup-uncertain-badge { font-size: 10px; font-weight: 700; color: rgba(220, 180, 80, 0.95); flex-shrink: 0; width: 78px; }
@@ -5396,8 +5397,6 @@ body {
 .dup-audio-actions { display: flex; align-items: center; gap: 8px; padding: 4px 0 2px; }
 .dup-verify-btn { margin-top: 2px; }
 .dup-audio-badge {
-  opacity: 1;
-  text-decoration: none;
   flex-shrink: 0;
   font-size: 10px;
   font-weight: 600;

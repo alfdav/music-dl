@@ -4077,6 +4077,7 @@ function _mayAutoActEdition(relation, confidence) {
 
 function _editionAdviceChecked(advice) {
   if (!advice || advice.error) return false;
+  if (advice.audio_match === 'different') return false;
   return _mayAutoActEdition(advice.relation, advice.confidence);
 }
 
@@ -4087,7 +4088,9 @@ function _editionNeverDelete(advice) {
 
 function _editionInitChecked(status, advice) {
   if (_editionAdviceChecked(advice)) return true;
-  if (advice && (advice.error || _editionNeverDelete(advice))) return false;
+  if (advice && (advice.error || _editionNeverDelete(advice) || advice.audio_match === 'different')) {
+    return false;
+  }
   return status === 'auto';
 }
 
@@ -4208,8 +4211,11 @@ async function _showDuplicatePreview(container) {
 
       // Duplicates
       const audioBadgeByPath = {};
+      const dupRowByPath = {};
       (g.duplicates || []).forEach(d => {
         const dupRow = h('div', { className: 'dup-duplicate' });
+        dupRow.classList.toggle('dup-audio-different-row', d.audio_match === 'different');
+        dupRowByPath[d.path] = dupRow;
         if (adviceOn) {
           const cb = h('input', { type: 'checkbox', className: 'dup-extra-check' });
           cb.checked = _editionInitChecked(g.status, d.edition_advice);
@@ -4251,6 +4257,7 @@ async function _showDuplicatePreview(container) {
       const applyAudioMatches = (matches) => {
         const byPath = {};
         (matches || []).forEach(m => { byPath[m.path] = m.audio_match; });
+        let unchecked = false;
         (g.duplicates || []).forEach(d => {
           const match = byPath[d.path] != null ? byPath[d.path] : d.audio_match;
           d.audio_match = match;
@@ -4259,15 +4266,20 @@ async function _showDuplicatePreview(container) {
             badge.textContent = _audioMatchLabel(match);
             badge.className = _audioMatchClass(match);
           }
+          const row = dupRowByPath[d.path];
+          if (row) {
+            row.classList.toggle('dup-audio-different-row', match === 'different');
+          }
           if (match === 'different' && adviceOn) {
             extraChecks.forEach(cb => {
               if (cb._path === d.path && cb._groupKey === g.key) {
+                if (cb.checked) unchecked = true;
                 cb.checked = false;
               }
             });
-            updateCleanLabel();
           }
         });
+        if (unchecked) updateCleanLabel();
       };
 
       const verifyActions = h('div', { className: 'dup-audio-actions' });
