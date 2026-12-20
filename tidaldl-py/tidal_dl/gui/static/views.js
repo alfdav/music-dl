@@ -4255,9 +4255,18 @@ async function _showDuplicatePreview(container) {
           const match = byPath[d.path] != null ? byPath[d.path] : d.audio_match;
           d.audio_match = match;
           const badge = audioBadgeByPath[d.path];
-          if (!badge) return;
-          badge.textContent = _audioMatchLabel(match);
-          badge.className = _audioMatchClass(match);
+          if (badge) {
+            badge.textContent = _audioMatchLabel(match);
+            badge.className = _audioMatchClass(match);
+          }
+          if (match === 'different' && adviceOn) {
+            extraChecks.forEach(cb => {
+              if (cb._path === d.path && cb._groupKey === g.key) {
+                cb.checked = false;
+              }
+            });
+            updateCleanLabel();
+          }
         });
       };
 
