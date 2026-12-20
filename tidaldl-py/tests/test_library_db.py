@@ -840,6 +840,67 @@ class TestMigration:
         finally:
             db2.close()
 
+    def test_v14_ticket249_lineage_runs_metadata_self_heal(self, tmp_path):
+        """v14 DBs that shipped digests without the heal still self-heal on open."""
+        db_path = tmp_path / "v14-ticket249.db"
+        db = LibraryDB(db_path)
+        db.open()
+        try:
+            db.record(
+                "/a.flac",
+                status="tagged",
+                artist="Real Artist",
+                title="Real Title",
+                album="Real Album",
+                metadata_complete=1,
+            )
+            db.record(
+                "/b.flac",
+                status="tagged",
+                artist="Someone",
+                title="Song",
+                album="Unknown Album",
+                metadata_complete=1,
+            )
+            db.record(
+                "/c.flac",
+                status="tagged",
+                artist="Someone",
+                title="Track 3",
+                album="Some Album",
+                metadata_complete=1,
+            )
+            # Simulate ticket-249 lineage: schema 14 with digests, no stream col, no heal.
+            db._conn.execute(
+                "UPDATE scanned SET metadata_source = NULL WHERE path = '/a.flac'"
+            )
+            db._conn.execute(
+                "ALTER TABLE scanned DROP COLUMN stream_audio_digest"
+            )
+            db._conn.execute("PRAGMA user_version = 14")
+            db._conn.commit()
+        finally:
+            db.close()
+
+        db2 = LibraryDB(db_path)
+        db2.open()
+        try:
+            cols = {r["name"] for r in db2._conn.execute("PRAGMA table_info(scanned)")}
+            assert "metadata_source" in cols
+            assert "audio_digest" in cols
+            assert "audio_digest_kind" in cols
+            assert "stream_audio_digest" in cols
+            assert db2._conn.execute("PRAGMA user_version").fetchone()[0] == 15
+            a = db2.get("/a.flac")
+            assert a["metadata_source"] == "embedded"
+            assert a["metadata_complete"] == 1
+            b = db2.get("/b.flac")
+            assert b["metadata_complete"] == 0
+            c = db2.get("/c.flac")
+            assert c["metadata_complete"] == 0
+        finally:
+            db2.close()
+
     def test_v14_to_v15_migration_adds_stream_audio_digest(self, tmp_path):
         """Upgrading v14 -> v15 adds stream_audio_digest without clearing digests."""
         db_path = tmp_path / "v14.db"

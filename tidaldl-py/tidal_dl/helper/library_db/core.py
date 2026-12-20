@@ -576,9 +576,11 @@ class LibraryDBCore:
         )
 
         # v13 → v14: additive metadata_source + two-tier audio digest columns.
-        # metadata_source gets one-time self-heal when prior_version < 14.
+        # metadata_source self-heal: genuine upgrades through v13, plus ticket-249
+        # lineage (shipped as v14 digests without stream_audio_digest / without heal).
         # digest columns stay nullable with no backfill (#249).
         cols = {r["name"] for r in self._conn.execute("PRAGMA table_info(scanned)")}
+        had_stream_audio_digest = "stream_audio_digest" in cols
         for col, coltype in [
             ("metadata_source", "TEXT"),
             ("audio_digest", "TEXT"),
@@ -586,7 +588,10 @@ class LibraryDBCore:
         ]:
             if col not in cols:
                 self._conn.execute(f"ALTER TABLE scanned ADD COLUMN {col} {coltype}")
-        if prior_version < 14:
+        run_metadata_heal = prior_version < 14 or (
+            prior_version == 14 and not had_stream_audio_digest
+        )
+        if run_metadata_heal:
             self._conn.execute(
                 """UPDATE scanned
                    SET metadata_source = 'embedded'
@@ -608,6 +613,7 @@ class LibraryDBCore:
                       OR NULLIF(TRIM(COALESCE(album, '')), '') IS NULL
                       OR lower(TRIM(artist)) = 'unknown artist'
                       OR lower(TRIM(album)) = 'unknown album'
+                      OR lower(TRIM(title)) LIKE 'track %'
                       OR (status = 'unreadable' AND format IS NULL)"""
             )
 

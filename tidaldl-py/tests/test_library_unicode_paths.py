@@ -190,6 +190,8 @@ class TestCollapseExistingTwins:
 
     def test_trusted_path_accepts_nfd_after_collapse(self, tmp_path, monkeypatch):
         import tidal_dl.gui.api.library as library_api
+        from tidal_dl.gui.services import db as shared_db
+        from tidal_dl.helper import library_index
 
         library_dir = tmp_path / "Music"
         nfc, nfd = _hardlink_alizee_pair(library_dir)
@@ -204,11 +206,13 @@ class TestCollapseExistingTwins:
         class FakeSettings:
             data = SimpleNamespace(download_base_path=str(library_dir), scan_paths="")
 
+        # _trusted_library_path uses library_index._scan_directories → Settings,
+        # and library_db() uses shared_db.path_config_base — patch both seams.
         monkeypatch.setattr(library_api, "Settings", FakeSettings)
+        monkeypatch.setattr(library_index, "Settings", FakeSettings)
         monkeypatch.setattr(library_api, "path_config_base", lambda: str(tmp_path))
-        from tidal_dl.gui.services.db import invalidate_library_db
-
-        invalidate_library_db()
+        monkeypatch.setattr(shared_db, "path_config_base", lambda: str(tmp_path))
+        shared_db.invalidate_library_db()
 
         assert library_api._exact_scanned_path(nfd) == nfc
         assert library_api._path_in_library(nfd) is True
