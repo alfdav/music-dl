@@ -87,21 +87,22 @@ def _aggregate(pairs: list[dict]) -> dict[str, Any]:
 
 
 def _advice_for_extra(pair: dict | None) -> dict[str, Any]:
-    if not pair:
-        return {
-            "relation": None,
-            "confidence": None,
-            "error": None,
-            "default_checked": False,
-        }
+    pair = pair or {}
     error = pair.get("error")
     relation = pair.get("relation")
     confidence = pair.get("confidence")
+    audio_match = pair.get("audio_match") or "unknown"
+    checked = (
+        (not error)
+        and audio_match != "different"
+        and may_auto_act(relation, confidence)
+    )
     return {
         "relation": relation,
         "confidence": confidence,
         "error": error,
-        "default_checked": (not error) and may_auto_act(relation, confidence),
+        "audio_match": audio_match,
+        "default_checked": checked,
     }
 
 
