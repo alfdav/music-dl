@@ -935,3 +935,23 @@ class TestDiscFolderAlbumInference:
         root = tmp_path / "Music"
         path = root / "Artist" / "CD1" / "CD2" / "01.flac"
         assert structured_path_metadata(path, [root]) == ("Artist", "")
+
+    def test_disc_separators_underscore_hyphen_dot_are_disc_folders(self, tmp_path):
+        root = tmp_path / "Music"
+        for disc_name in ("Disc_1", "CD-1", "CD.1", "Disk_02", "CD-1."):
+            path = root / "Artist" / "Great Album" / disc_name / "01 track.flac"
+            assert structured_path_metadata(path, [root]) == ("Artist", "Great Album"), disc_name
+
+    def test_self_titled_three_level_keeps_album_name(self, tmp_path):
+        root = tmp_path / "Music"
+        path = root / "Artist" / "Artist" / "01.flac"
+        assert structured_path_metadata(path, [root]) == ("Artist", "Artist")
+        with_disc = root / "Artist" / "Artist" / "CD1" / "01.flac"
+        assert structured_path_metadata(with_disc, [root]) == ("Artist", "Artist")
+
+    def test_disc_only_under_artist_still_empty_album(self, tmp_path):
+        root = tmp_path / "Music"
+        path = root / "Artist" / "Disc_1" / "01.flac"
+        assert structured_path_metadata(path, [root]) == ("Artist", "")
+        path_hyphen = root / "Artist" / "CD-1" / "01.flac"
+        assert structured_path_metadata(path_hyphen, [root]) == ("Artist", "")
