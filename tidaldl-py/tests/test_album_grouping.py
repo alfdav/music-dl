@@ -1,11 +1,17 @@
 """Deterministic local album-release grouping rubric."""
 
+import hashlib
+import json
 from copy import deepcopy
 
 from tests.album_grouping_fixtures import marcos_witt_split_rows
 from tidal_dl.helper.album_grouping import (
     GroupingAssessment,
+    _album_artist,
+    _cluster_slots,
+    _group_signature,
     accepted_components,
+    album_root_folder,
     assess_pair,
     build_local_album_groups,
     canonical_title,
@@ -672,3 +678,204 @@ def test_layout_twins_without_conflicts_still_auto_group():
     assessment = assess_pair(flat, nested)
     assert assessment.vetoes == []
     assert assessment.outcome == "auto_group"
+
+
+def test_positioned_digest_case_and_stream_kinds():
+    left_case, right_case = build_local_album_groups([
+        _row(
+            "/music/Artist/Album-Case-A/01.flac",
+            album="Album",
+            track=1,
+            isrc="USAAA2000001",
+            audio_digest="AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            audio_digest_kind="flac_md5",
+            provider_namespace="tidal",
+            provider_album_id="same",
+        ),
+        _row(
+            "/music/Artist/Album-Case-B/01.flac",
+            album="Album",
+            track=1,
+            isrc="USAAA2000001",
+            audio_digest="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            audio_digest_kind="flac_md5",
+            provider_namespace="tidal",
+            provider_album_id="same",
+        ),
+    ])
+    case_only = assess_pair(left_case, right_case)
+    assert "positioned_audio_digest_conflict" not in {v.code for v in case_only.vetoes}
+
+    left_stream, right_stream = build_local_album_groups([
+        _row(
+            "/music/Artist/Album-Stream-A/01.flac",
+            album="Album",
+            track=1,
+            isrc="USAAA2000001",
+            stream_audio_digest="1111111111111111111111111111111111111111111111111111111111111111",
+            provider_namespace="tidal",
+            provider_album_id="same",
+        ),
+        _row(
+            "/music/Artist/Album-Stream-B/01.flac",
+            album="Album",
+            track=1,
+            isrc="USAAA2000001",
+            stream_audio_digest="2222222222222222222222222222222222222222222222222222222222222222",
+            provider_namespace="tidal",
+            provider_album_id="same",
+        ),
+    ])
+    stream_conflict = assess_pair(left_stream, right_stream)
+    assert "positioned_audio_digest_conflict" in {v.code for v in stream_conflict.vetoes}
+    assert stream_conflict.outcome == "separate"
+
+    left_mixed, right_mixed = build_local_album_groups([
+        _row(
+            "/music/Artist/Album-Mixed-A/01.flac",
+            album="Album",
+            track=1,
+            isrc="USAAA2000001",
+            audio_digest="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            audio_digest_kind="flac_md5",
+            stream_audio_digest="cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            provider_namespace="tidal",
+            provider_album_id="same",
+        ),
+        _row(
+            "/music/Artist/Album-Mixed-B/01.m4a",
+            album="Album",
+            track=1,
+            isrc="USAAA2000001",
+            audio_digest="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            audio_digest_kind="stream_blake2b",
+            stream_audio_digest="cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            provider_namespace="tidal",
+            provider_album_id="same",
+        ),
+    ])
+    mixed = assess_pair(left_mixed, right_mixed)
+    assert "positioned_audio_digest_conflict" not in {v.code for v in mixed.vetoes}
+
+
+def test_missing_disc_normalizes_with_disc_one_for_position_vetoes():
+    left_none, right_one = build_local_album_groups([
+        _row(
+            "/music/Artist/Album-None/01.flac",
+            album="Album",
+            track=1,
+            disc_number=None,
+            isrc="USAAA2000001",
+            provider_namespace="tidal",
+            provider_album_id="same",
+        ),
+        _row(
+            "/music/Artist/Album-One/01.flac",
+            album="Album",
+            track=1,
+            disc_number=1,
+            isrc="USBBB2000001",
+            provider_namespace="tidal",
+            provider_album_id="same",
+        ),
+    ])
+    isrc_veto = assess_pair(left_none, right_one)
+    assert "positioned_recording_conflict" in {v.code for v in isrc_veto.vetoes}
+
+    left_digest, right_digest = build_local_album_groups([
+        _row(
+            "/music/Artist/Album-None-D/01.flac",
+            album="Album",
+            track=1,
+            disc_number=None,
+            isrc="USAAA2000001",
+            audio_digest="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            audio_digest_kind="flac_md5",
+            provider_namespace="tidal",
+            provider_album_id="same",
+        ),
+        _row(
+            "/music/Artist/Album-One-D/01.flac",
+            album="Album",
+            track=1,
+            disc_number=1,
+            isrc="USAAA2000001",
+            audio_digest="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            audio_digest_kind="flac_md5",
+            provider_namespace="tidal",
+            provider_album_id="same",
+        ),
+    ])
+    digest_veto = assess_pair(left_digest, right_digest)
+    assert "positioned_audio_digest_conflict" in {v.code for v in digest_veto.vetoes}
+
+    left_d2, right_d1 = build_local_album_groups([
+        _row(
+            "/music/Artist/Album-D2/01.flac",
+            album="Album",
+            track=1,
+            disc_number=2,
+            isrc="USAAA2000001",
+            audio_digest="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            audio_digest_kind="flac_md5",
+            provider_namespace="tidal",
+            provider_album_id="same",
+        ),
+        _row(
+            "/music/Artist/Album-D1/01.flac",
+            album="Album",
+            track=1,
+            disc_number=1,
+            isrc="USBBB2000001",
+            audio_digest="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            audio_digest_kind="flac_md5",
+            provider_namespace="tidal",
+            provider_album_id="same",
+        ),
+    ])
+    no_false = assess_pair(left_d2, right_d1)
+    assert "positioned_recording_conflict" not in {v.code for v in no_false.vetoes}
+    assert "positioned_audio_digest_conflict" not in {v.code for v in no_false.vetoes}
+
+
+def test_album_root_folder_nested_discs_trailing_punctuation_and_signature_v3():
+    assert album_root_folder("/music/Artist/Album/CD1/Disc 2/01.flac") == "/music/Artist/Album"
+    assert album_root_folder("/music/Artist/Album/Disk2/CD 01/track.flac") == "/music/Artist/Album"
+    assert album_root_folder("/music/Artist/Album /01.flac") == "/music/Artist/Album"
+    assert album_root_folder("/music/Artist/Album./CD1/01.flac") == "/music/Artist/Album"
+    assert album_root_folder("/music/Artist/Album /CD 2/01.flac") == "/music/Artist/Album"
+
+    rows = [
+        _row("/music/Artist/Album /01.flac", album="Punct", track=1),
+        _row("/music/Artist/Album./Disc 1/02.flac", album="Punct", track=2, disc_number=1),
+        _row("/music/Artist/Album/CD1/CD2/03.flac", album="Punct", track=3, disc_number=2),
+    ]
+    groups = build_local_album_groups(rows)
+    assert len(groups) == 1
+    assert groups[0].album_root_folder == "/music/Artist/Album"
+
+    ordered = tuple(sorted(rows, key=lambda row: str(row.get("path") or "")))
+    slots = _cluster_slots(ordered)
+    artist = _album_artist(ordered)
+    sig_v3 = _group_signature("Punct", ordered, slots, artist, "/music/Artist/Album")
+    # Rebuild payload with version 2 must differ
+    fields = (
+        "release_date", "track_total", "disc_total", "musicbrainz_release_id",
+        "musicbrainz_release_group_id", "provider_namespace", "provider_album_id", "barcode",
+    )
+    payload_v2 = {
+        "version": 2,
+        "exact_album": "Punct",
+        "album": normalize_text("Punct"),
+        "album_root_folder": "/music/Artist/Album",
+        "album_artist": artist,
+        "release": {
+            field_name: sorted({str(row[field_name]) for row in ordered if row.get(field_name) not in (None, "")})
+            for field_name in fields
+        },
+        "slots": [list(slot.key) for slot in slots],
+    }
+    encoded = json.dumps(payload_v2, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    sig_v2 = hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+    assert sig_v3 == groups[0].signature
+    assert sig_v3 != sig_v2
