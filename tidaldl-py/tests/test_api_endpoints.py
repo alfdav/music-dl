@@ -937,6 +937,16 @@ class TestDuplicatesPreview:
         )
         assert resp.status_code == 404
 
+    def test_verify_too_many_paths_is_400(self, client):
+        paths = [f"/tmp/music-dl-verify-{i}.flac" for i in range(33)]
+        resp = client.post(
+            "/api/duplicates/verify",
+            headers=client._headers,
+            json={"paths": paths},
+        )
+        assert resp.status_code == 400
+        assert "32" in str(resp.json().get("detail", ""))
+
 
 class TestSettings:
     def test_returns_200(self, client):
