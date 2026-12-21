@@ -418,10 +418,17 @@ _SCENE_RELEASE_TOKENS = frozenset({
     "readnfo",
 })
 _SCENE_HEX_HASH = re.compile(r"(?=.*[0-9])(?=.*[a-f])[0-9a-f]{5,8}")
+_DISC_FOLDER = re.compile(
+    r"(?i)^(?:cd|disc|disk)[\s._-]*\d+$",
+)
 
 
 def _extract_os_error(exc: BaseException) -> OSError | None:
-    """Return an underlying OSError wrapped inside Mutagen or I/O exceptions."""
+    """Return an OSError from *exc*, explicit ``__cause__``, or exception args.
+
+    Does not follow suppressed ``__context__``: a Mutagen parse failure that
+    happens to have an unrelated OSError in context is not treated as transient I/O.
+    """
     seen: set[int] = set()
     stack: list[BaseException] = [exc]
     while stack:
@@ -436,8 +443,6 @@ def _extract_os_error(exc: BaseException) -> OSError | None:
                 stack.append(arg)
         if current.__cause__ is not None:
             stack.append(current.__cause__)
-        if current.__context__ is not None:
-            stack.append(current.__context__)
     return None
 
 
@@ -471,13 +476,28 @@ def structured_path_metadata(
             continue
         if len(relative.parts) >= 3:
             artist = relative.parts[0].strip()
-            album = relative.parts[-2].strip()
-            if (
-                not artist
-                or not album
-                or is_skipped_scan_dir(artist)
-                or is_skipped_scan_dir(album)
-            ):
+            album_part = relative.parts[-2].strip()
+            if _DISC_FOLDER.fullmatch(album_part):
+                if len(relative.parts) >= 4:
+                    candidate = relative.parts[-3].strip()
+                    if (
+                        candidate
+                        and candidate.casefold() != artist.casefold()
+                        and not is_skipped_scan_dir(candidate)
+                    ):
+                        album = candidate
+                    else:
+                        album = ""
+                else:
+                    album = ""
+            else:
+                album = album_part
+            if not artist or is_skipped_scan_dir(artist):
+                return None
+            if album and is_skipped_scan_dir(album):
+                return None
+            # Empty album is intentional for disc-only layouts (Unknown Album later).
+            if not album and not _DISC_FOLDER.fullmatch(album_part):
                 return None
             return artist, album
         if len(relative.parts) == 2:
@@ -497,11 +517,11 @@ def structured_path_metadata(
 
 def _clean_scene_segment(segment: str) -> str:
     spaced = re.sub(r"\s{2,}", " ", segment.replace("_", " ")).strip()
-    if spaced and spaced == spaced.lower():
+    if spaced and (spaced == spaced.lower() or spaced == spaced.upper()):
         return re.sub(
-            r"(^|[\s(\[/\-])([a-z])",
+            r"(^|[\s(\[/\-])([a-zA-Z])",
             lambda match: match.group(1) + match.group(2).upper(),
-            spaced,
+            spaced.lower(),
         )
     return spaced
 
@@ -517,7 +537,9 @@ def _parse_untagged_filename(stem: str) -> tuple[str, str, bool]:
         popped_tail = False
         while len(segments) > 1:
             tail = segments[-1].strip()
-            if tail.casefold() in _SCENE_RELEASE_TOKENS or _SCENE_HEX_HASH.fullmatch(tail):
+            if tail.casefold() in _SCENE_RELEASE_TOKENS or _SCENE_HEX_HASH.fullmatch(
+                tail.casefold()
+            ):
                 segments.pop()
                 popped_tail = True
             else:
@@ -766,7 +788,12 @@ def extract_release_metadata(easy_tags: object, raw_tags: object) -> dict:
 
 
 def read_metadata(file_path: pathlib.Path, scan_dirs: list[pathlib.Path] | None = None) -> dict | None:
-    """Read normalized track, release, and audio-property metadata from *file_path*."""
+    """Read normalized track, release, and audio-property metadata from *file_path*.
+
+    May raise ``OSError`` for transient I/O failures (including Mutagen-wrapped
+    ones). Callers must not settle or persist metadata when that happens.
+    Returns ``None`` for non-transient parse/unreadable failures.
+    """
     # Imported lazily outside try/except to avoid a module-load cycle with library_db.
     from tidal_dl.helper.library_db.utils import local_quality_label
 
@@ -784,7 +811,7 @@ def read_metadata(file_path: pathlib.Path, scan_dirs: list[pathlib.Path] | None 
 
         # ISRC and release identities may require raw MP4 or ID3 tags.
         raw = MutagenFile(file_path)
-        raw_tags = raw.tags if raw else {}
+        raw_tags = raw.tags if raw and raw.tags is not None else {}
         isrc = _tag("isrc")
         if not isrc and raw_tags:
             # MP4: stored as freeform atom or direct key
