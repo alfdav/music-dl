@@ -365,12 +365,30 @@ def _row_has_usable_digest(row: dict | None) -> bool:
     return bool(digest and kind)
 
 
-def _stat_file(path: str) -> tuple[int, int] | None:
-    try:
-        st = os.stat(path, follow_symlinks=True)
-    except OSError:
-        return None
+# Missing-path errors from os.stat — clear cached digests. Other OSError is
+# treated as transient (NAS blip, permission flap) and must not persist a clear.
+_MISSING_STAT_ERRORS = (FileNotFoundError, NotADirectoryError)
+
+
+def _stat_file(path: str) -> tuple[int, int]:
+    """Return ``(size, mtime)`` for *path*.
+
+    Propagates ``FileNotFoundError`` / ``NotADirectoryError`` when the path is
+    gone, and other ``OSError`` subclasses for transient failures (permission,
+    I/O, ESTALE, timeouts). Callers must distinguish missing vs transient.
+    """
+    st = os.stat(path, follow_symlinks=True)
     return (int(st.st_size), int(st.st_mtime))
+
+
+def _mask_digest_fields(row: dict) -> dict:
+    """Return a shallow copy with digest fields nulled (in-memory only)."""
+    return {
+        **row,
+        "audio_digest": None,
+        "audio_digest_kind": None,
+        "stream_audio_digest": None,
+    }
 
 
 def _invalidate_stale_digests(
@@ -384,6 +402,10 @@ def _invalidate_stale_digests(
     Returns path → current DB row (after invalidation). When ``strict`` is True
     (verify endpoint), paths outside configured library roots or missing from
     the index raise 400/404. Soft mode skips unusable paths.
+
+    Missing files (and size/mtime drift) persist a digest clear. Transient
+    ``OSError`` from ``stat`` only masks digests on the returned row so verify
+    reports ``unknown``; cached DB values are left intact for a later pass.
     """
     roots = _configured_library_roots()
     rows: dict[str, dict] = {}
@@ -405,18 +427,25 @@ def _invalidate_stale_digests(
                     status_code=404, detail=f"Path not in library index: {path}"
                 )
             continue
-        stats = _stat_file(path)
-        size_mtime = stats if stats is not None else (None, None)
-        if _row_has_usable_digest(row) and _row_digest_stale(
-            row, file_size=size_mtime[0], file_mtime=size_mtime[1]
+        try:
+            size, mtime = _stat_file(path)
+        except _MISSING_STAT_ERRORS:
+            size, mtime = None, None
+            missing = True
+        except OSError:
+            # Transient: mask digests for this request only; keep DB cache.
+            if _row_has_usable_digest(row):
+                row = _mask_digest_fields(row)
+            rows[path] = row
+            continue
+        else:
+            missing = False
+        if _row_has_usable_digest(row) and (
+            missing
+            or _row_digest_stale(row, file_size=size, file_mtime=mtime)
         ):
             stale_paths.append(path)
-            row = {
-                **row,
-                "audio_digest": None,
-                "audio_digest_kind": None,
-                "stream_audio_digest": None,
-            }
+            row = _mask_digest_fields(row)
         rows[path] = row
     if stale_paths:
         with db.write_transaction(immediate=True):
@@ -436,18 +465,27 @@ def _compute_and_cache_streams(
     Always persists to ``stream_audio_digest``; never clobbers a valid
     ``flac_md5`` primary digest. File reads happen outside write transactions;
     persists land in short batched ``write_transaction`` blocks.
+
+    Missing paths and transient ``stat`` failures both skip persist (no verified
+    digest). Pre/post ``stat`` TOCTOU still gates a successful cache write.
     """
     stream_by_path: dict[str, str | None] = {}
     persist_batch: list[tuple[str, str, int, int]] = []
     for path in dict.fromkeys(paths):
-        pre = _stat_file(path)
-        if pre is None:
+        try:
+            pre = _stat_file(path)
+        except OSError:
+            # Missing or transient — never treat as a verified digest.
             stream_by_path[path] = None
             continue
         digest = stream_blake2b(path)
-        post = _stat_file(path)
+        try:
+            post = _stat_file(path)
+        except OSError:
+            stream_by_path[path] = None
+            continue
         # TOCTOU: only trust + persist when size/mtime were stable across the hash.
-        if not digest or post is None or post != pre:
+        if not digest or post != pre:
             stream_by_path[path] = None
             continue
         stream_by_path[path] = digest
@@ -581,8 +619,20 @@ def _verify_group_tracks(
 
     stream_by_path = _compute_and_cache_streams(db, need_hash, persist=True)
 
-    refreshed = [db.get(path) or rows[path] for path in paths]
-    refreshed = [row for row in refreshed if row]
+    # Prefer invalidate's in-memory view so transient stat masks (and persisted
+    # stale clears) are not overwritten by a fresh db.get of still-cached digests.
+    # Only reload from DB when this pass successfully hashed a stream digest.
+    refreshed: list[dict] = []
+    for path in paths:
+        mem = rows.get(path)
+        if mem is None:
+            continue
+        live = stream_by_path.get(path)
+        if live:
+            db_row = db.get(path)
+            refreshed.append(db_row if db_row is not None else {**mem, "stream_audio_digest": live})
+        else:
+            refreshed.append(mem)
     if len(refreshed) < 2:
         return refreshed, {}
     ranked = sorted(refreshed, key=_keeper_sort_key)

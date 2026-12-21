@@ -418,6 +418,7 @@ _SCENE_RELEASE_TOKENS = frozenset({
     "readnfo",
 })
 _SCENE_HEX_HASH = re.compile(r"(?=.*[0-9])(?=.*[a-f])[0-9a-f]{5,8}")
+# Identical to album_grouping._DISC_SUBFOLDER (duplicated to avoid an import cycle).
 _DISC_FOLDER = re.compile(
     r"(?i)^(?:cd|disc|disk)[\s._-]*\d+$",
 )
@@ -481,17 +482,18 @@ def structured_path_metadata(
             if not artist or is_skipped_scan_dir(artist):
                 return None
             idx = len(dirs) - 1
-            while idx >= 1 and _DISC_FOLDER.fullmatch(dirs[idx].strip()):
+            while idx >= 1 and _DISC_FOLDER.fullmatch(dirs[idx].strip().rstrip(" .")):
                 idx -= 1
             if idx < 1:
+                # Disc-only layout under the artist (no album folder).
                 return artist, ""
             album = dirs[idx].strip()
             if not album:
                 return None
             if is_skipped_scan_dir(album):
                 return None
-            if album.casefold() == artist.casefold():
-                return artist, ""
+            # Keep self-titled 3-level layouts (Artist/Artist/…); blank album only
+            # when every intermediate folder was a disc folder (idx < 1 above).
             return artist, album
         if len(relative.parts) == 2:
             folder = relative.parts[0].strip()
