@@ -765,7 +765,7 @@ class TestMigration:
         assert "audio_digest" in cols
         assert "audio_digest_kind" in cols
         assert "stream_audio_digest" in cols
-        assert LibraryDB._SCHEMA_VERSION == 15
+        assert LibraryDB._SCHEMA_VERSION == 16
         assert (
             db._conn.execute("PRAGMA user_version").fetchone()[0]
             == LibraryDB._SCHEMA_VERSION
@@ -818,7 +818,7 @@ class TestMigration:
             assert "audio_digest" in cols
             assert "audio_digest_kind" in cols
             assert "stream_audio_digest" in cols
-            assert db._conn.execute("PRAGMA user_version").fetchone()[0] == 15
+            assert db._conn.execute("PRAGMA user_version").fetchone()[0] == 16
             row = db.get("/nas/Album/01 Track.flac")
             assert row["metadata_source"] == "embedded"
             assert row["audio_digest"] is None
@@ -832,7 +832,7 @@ class TestMigration:
         db2 = LibraryDB(db_path)
         db2.open()
         try:
-            assert db2._conn.execute("PRAGMA user_version").fetchone()[0] == 15
+            assert db2._conn.execute("PRAGMA user_version").fetchone()[0] == 16
             row2 = db2.get("/nas/Album/01 Track.flac")
             assert row2["audio_digest"] is None
             assert row2["stream_audio_digest"] is None
@@ -890,7 +890,7 @@ class TestMigration:
             assert "audio_digest" in cols
             assert "audio_digest_kind" in cols
             assert "stream_audio_digest" in cols
-            assert db2._conn.execute("PRAGMA user_version").fetchone()[0] == 15
+            assert db2._conn.execute("PRAGMA user_version").fetchone()[0] == 16
             a = db2.get("/a.flac")
             assert a["metadata_source"] == "embedded"
             assert a["metadata_complete"] == 1
@@ -940,7 +940,7 @@ class TestMigration:
             cols = {r["name"] for r in db._conn.execute("PRAGMA table_info(scanned)")}
             assert "metadata_source" in cols
             assert "stream_audio_digest" in cols
-            assert db._conn.execute("PRAGMA user_version").fetchone()[0] == 15
+            assert db._conn.execute("PRAGMA user_version").fetchone()[0] == 16
             row = db.get("/nas/Album/01 Track.flac")
             assert row["audio_digest"] == "ab" * 16
             assert row["audio_digest_kind"] == "flac_md5"
@@ -952,12 +952,118 @@ class TestMigration:
         db2 = LibraryDB(db_path)
         db2.open()
         try:
-            assert db2._conn.execute("PRAGMA user_version").fetchone()[0] == 15
+            assert db2._conn.execute("PRAGMA user_version").fetchone()[0] == 16
             row2 = db2.get("/nas/Album/01 Track.flac")
             assert row2["audio_digest"] == "ab" * 16
             assert row2["stream_audio_digest"] is None
         finally:
             db2.close()
+
+    def test_v15_to_v16_clears_release_stamps_and_release_ids(self, tmp_path):
+        """Signature v3 invalidates warm release cards; migration forces full regroup."""
+        db_path = tmp_path / "v15-stamps.db"
+        db = LibraryDB(db_path)
+        db.open()
+        try:
+            db.record(
+                "/music/a.flac",
+                status="tagged",
+                artist="Artist",
+                title="Song",
+                album="Album",
+            )
+            db.record(
+                "/music/b.m4a",
+                status="tagged",
+                artist="Artist",
+                title="Other",
+                album="Album",
+            )
+            db._conn.execute(
+                """UPDATE scanned
+                   SET release_id = ?,
+                       audio_digest = ?,
+                       audio_digest_kind = ?,
+                       stream_audio_digest = ?
+                   WHERE path = ?""",
+                (
+                    "release:old-v2-id",
+                    "aa" * 16,
+                    "flac_md5",
+                    "bb" * 32,
+                    "/music/a.flac",
+                ),
+            )
+            db._conn.execute(
+                """UPDATE scanned
+                   SET release_id = ?,
+                       audio_digest = ?,
+                       audio_digest_kind = ?,
+                       stream_audio_digest = ?
+                   WHERE path = ?""",
+                (
+                    "release:old-v2-id",
+                    "cc" * 32,
+                    "stream_blake2b",
+                    "dd" * 32,
+                    "/music/b.m4a",
+                ),
+            )
+            db._conn.execute(
+                """INSERT INTO release_stamps (release_id, name, member_titles_json)
+                   VALUES (?, ?, ?)""",
+                ("release:old-v2-id", "Album", "{}"),
+            )
+            db._conn.execute("PRAGMA user_version = 15")
+            db._conn.commit()
+            assert db.get("/music/a.flac")["release_id"] == "release:old-v2-id"
+            assert db._conn.execute("SELECT COUNT(*) FROM release_stamps").fetchone()[0] == 1
+        finally:
+            db.close()
+
+        db2 = LibraryDB(db_path)
+        db2.open()
+        try:
+            assert db2._conn.execute("PRAGMA user_version").fetchone()[0] == 16
+            assert db2._conn.execute("SELECT COUNT(*) FROM release_stamps").fetchone()[0] == 0
+            a = db2.get("/music/a.flac")
+            assert a["release_id"] is None
+            assert a["stream_audio_digest"] is None
+            assert a["audio_digest"] == "aa" * 16
+            assert a["audio_digest_kind"] == "flac_md5"
+            b = db2.get("/music/b.m4a")
+            assert b["release_id"] is None
+            assert b["stream_audio_digest"] is None
+            assert b["audio_digest"] is None
+            assert b["audio_digest_kind"] is None
+        finally:
+            db2.close()
+
+        # Idempotent: a second open must not re-wipe newly written stamps.
+        db3 = LibraryDB(db_path)
+        db3.open()
+        try:
+            db3._conn.execute(
+                "UPDATE scanned SET release_id = ? WHERE path = ?",
+                ("release:new-v3-id", "/music/a.flac"),
+            )
+            db3._conn.execute(
+                """INSERT INTO release_stamps (release_id, name, member_titles_json)
+                   VALUES (?, ?, ?)""",
+                ("release:new-v3-id", "Album", "{}"),
+            )
+            db3._conn.commit()
+        finally:
+            db3.close()
+
+        db4 = LibraryDB(db_path)
+        db4.open()
+        try:
+            assert db4._conn.execute("PRAGMA user_version").fetchone()[0] == 16
+            assert db4.get("/music/a.flac")["release_id"] == "release:new-v3-id"
+            assert db4._conn.execute("SELECT COUNT(*) FROM release_stamps").fetchone()[0] == 1
+        finally:
+            db4.close()
 
     def test_backup_includes_committed_wal_rows(self, tmp_path):
         from tidal_dl.helper.library_index import _backup_library_db

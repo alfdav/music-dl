@@ -98,7 +98,7 @@ def _path_key_or_none(path: object) -> str | None:
 class LibraryDBCore:
     """Thin wrapper around a SQLite scan ledger."""
 
-    _SCHEMA_VERSION = 15
+    _SCHEMA_VERSION = 16
 
     def __init__(self, db_path: pathlib.Path) -> None:
         self._path = db_path
@@ -623,6 +623,21 @@ class LibraryDBCore:
         if "stream_audio_digest" not in cols:
             self._conn.execute(
                 "ALTER TABLE scanned ADD COLUMN stream_audio_digest TEXT"
+            )
+
+        # v15 → v16: album-grouping signature version 3 changes every release id.
+        # Drop warm release stamps and scanned.release_id so the next albums
+        # read performs a one-time full regroup instead of serving stale v2 cards.
+        # Also drop pre-domain-prefix stream digests (and legacy stream_blake2b
+        # primary columns); flac_md5 and other primary kinds stay.
+        if prior_version < 16:
+            self._conn.execute("DELETE FROM release_stamps")
+            self._conn.execute("UPDATE scanned SET release_id = NULL")
+            self._conn.execute("UPDATE scanned SET stream_audio_digest = NULL")
+            self._conn.execute(
+                """UPDATE scanned
+                   SET audio_digest = NULL, audio_digest_kind = NULL
+                   WHERE audio_digest_kind = 'stream_blake2b'"""
             )
 
     def check_alive(self) -> bool:
