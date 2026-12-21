@@ -475,30 +475,23 @@ def structured_path_metadata(
         except ValueError:
             continue
         if len(relative.parts) >= 3:
-            artist = relative.parts[0].strip()
-            album_part = relative.parts[-2].strip()
-            if _DISC_FOLDER.fullmatch(album_part):
-                if len(relative.parts) >= 4:
-                    candidate = relative.parts[-3].strip()
-                    if (
-                        candidate
-                        and candidate.casefold() != artist.casefold()
-                        and not is_skipped_scan_dir(candidate)
-                    ):
-                        album = candidate
-                    else:
-                        album = ""
-                else:
-                    album = ""
-            else:
-                album = album_part
+            # parts: artist / [album /] [disc… /] file — fold all trailing disc folders.
+            dirs = relative.parts[:-1]
+            artist = dirs[0].strip()
             if not artist or is_skipped_scan_dir(artist):
                 return None
-            if album and is_skipped_scan_dir(album):
+            idx = len(dirs) - 1
+            while idx >= 1 and _DISC_FOLDER.fullmatch(dirs[idx].strip()):
+                idx -= 1
+            if idx < 1:
+                return artist, ""
+            album = dirs[idx].strip()
+            if not album:
                 return None
-            # Empty album is intentional for disc-only layouts (Unknown Album later).
-            if not album and not _DISC_FOLDER.fullmatch(album_part):
+            if is_skipped_scan_dir(album):
                 return None
+            if album.casefold() == artist.casefold():
+                return artist, ""
             return artist, album
         if len(relative.parts) == 2:
             folder = relative.parts[0].strip()

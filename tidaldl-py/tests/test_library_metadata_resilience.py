@@ -926,3 +926,12 @@ class TestDiscFolderAlbumInference:
         root = tmp_path / "Music"
         path = root / "Artist - Album" / "01.flac"
         assert structured_path_metadata(path, [root]) == ("Artist", "Album")
+    def test_nested_disc_folders_use_album_parent(self, tmp_path):
+        root = tmp_path / "Music"
+        path = root / "Artist" / "Album" / "CD1" / "CD2" / "01.flac"
+        assert structured_path_metadata(path, [root]) == ("Artist", "Album")
+
+    def test_nested_disc_folders_only_yield_empty_album(self, tmp_path):
+        root = tmp_path / "Music"
+        path = root / "Artist" / "CD1" / "CD2" / "01.flac"
+        assert structured_path_metadata(path, [root]) == ("Artist", "")
