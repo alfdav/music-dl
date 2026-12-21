@@ -282,3 +282,135 @@ class TestSetStreamBlake2bDb:
         assert row2["file_size"] == 11
         assert row2["file_mtime"] == 2
         db.close()
+
+
+class _ShortReadFile:
+    """File wrapper that truncates reads after ``max_total`` payload bytes past open."""
+
+    def __init__(self, inner, max_total: int):
+        self._inner = inner
+        self._max_total = max_total
+        self._read_total = 0
+
+    def seek(self, offset, whence=0):
+        return self._inner.seek(offset, whence)
+
+    def tell(self):
+        return self._inner.tell()
+
+    def read(self, size: int = -1):
+        if self._read_total >= self._max_total:
+            return b""
+        data = self._inner.read(size)
+        if not data:
+            return data
+        remain = self._max_total - self._read_total
+        if len(data) > remain:
+            data = data[:remain]
+        self._read_total += len(data)
+        return data
+
+
+class TestFailClosedShortReads:
+    def test_truncated_file_after_stat_returns_none(self, tmp_path):
+        """FLAC that shrinks below claimed metadata range must not hash a prefix."""
+        track = _ffmpeg_encode(
+            tmp_path / "short.flac", codec_args=["-sample_fmt", "s16", "-c:a", "flac"], freq=440
+        )
+        full = track.read_bytes()
+        assert stream_blake2b(track) is not None
+        # Keep fLaC + STREAMINFO header but chop audio frames
+        track.write_bytes(full[:48])
+        assert stream_blake2b(track) is None
+
+    def test_short_read_wrapper_hash_range_returns_none(self, tmp_path):
+        from tidal_dl.helper import audio_digest as ad
+
+        track = _ffmpeg_encode(
+            tmp_path / "wrap.flac", codec_args=["-sample_fmt", "s16", "-c:a", "flac"], freq=440
+        )
+        size = track.stat().st_size
+        with track.open("rb") as raw:
+            span = ad._flac_audio_range(raw, size, start=0)
+            assert span is not None
+            start, end = span
+            need = end - start
+            assert need > 8
+        # Fresh handle: budget only covers a fraction of the audio range after seek.
+        with track.open("rb") as raw:
+            # Count only bytes returned from read(); seek does not consume budget.
+            # After seek(start), first reads should exhaust before full range.
+            wrapped = _ShortReadFile(raw, max_total=max(1, need // 4))
+            assert ad._hash_range(wrapped, start, end) is None
+        with track.open("rb") as raw:
+            wrapped = _ShortReadFile(raw, max_total=max(1, need // 4))
+            assert ad._feed_range(wrapped, ad._new_stream_hasher(), start, end) is None
+
+
+class TestId3PrefixedFlac:
+    def test_id3v2_before_flac_matches_bare_flac(self, tmp_path):
+        bare = _ffmpeg_encode(
+            tmp_path / "bare.flac", codec_args=["-sample_fmt", "s16", "-c:a", "flac"], freq=440
+        )
+        bare_digest = stream_blake2b(bare)
+        assert bare_digest is not None
+
+        flac_bytes = bare.read_bytes()
+        # Minimal ID3v2.3 tag: 10-byte header, synchsafe size 0 body
+        id3_hdr = b"ID3\x03\x00\x00\x00\x00\x00\x00"
+        prefixed = tmp_path / "id3.flac"
+        prefixed.write_bytes(id3_hdr + flac_bytes)
+        assert stream_blake2b(prefixed) == bare_digest
+
+        # Non-empty ID3 body with TIT2-like padding size
+        body = b"\x00" * 64
+        size = len(body)
+        synch = bytes(
+            [
+                (size >> 21) & 0x7F,
+                (size >> 14) & 0x7F,
+                (size >> 7) & 0x7F,
+                size & 0x7F,
+            ]
+        )
+        id3_big = b"ID3\x03\x00\x00" + synch + body
+        prefixed2 = tmp_path / "id3b.flac"
+        prefixed2.write_bytes(id3_big + flac_bytes)
+        assert stream_blake2b(prefixed2) == bare_digest
+
+
+class TestLeadingApev2Mp3:
+    def test_leading_apev2_matches_bare_mp3(self, tmp_path):
+        mpeg_payload = b"\xff\xfb\x90\x00" + b"\x11\x22\x33\x44" * 64
+        bare = tmp_path / "bare.mp3"
+        bare.write_bytes(mpeg_payload)
+        bare_digest = stream_blake2b(bare)
+        assert bare_digest is not None
+
+        # APEv2 item: key + null + value
+        item_key = b"Title"
+        item_val = b"Leading"
+        item = struct.pack("<I", len(item_val)) + struct.pack("<I", 0) + item_key + b"\x00" + item_val
+        # size field = items + footer (32), excluding header
+        tag_size = len(item) + 32
+        version = struct.pack("<I", 2000)
+        count = struct.pack("<I", 1)
+        # header flags: bit29 header, bit31 has header, bit30 no footer optional
+        flags_hdr = struct.pack("<I", (1 << 29) | (1 << 31) | (1 << 30))
+        flags_ftr = struct.pack("<I", (1 << 31) | (1 << 30))  # footer without header bit29
+        reserved = b"\x00" * 8
+        header = b"APETAGEX" + version + struct.pack("<I", tag_size) + count + flags_hdr + reserved
+        # no footer when bit30 set — total = 32 + tag_size would double-count footer.
+        # With no-footer flag, size still includes the 32-byte terminating structure?
+        # Hydrogenaudio: "size of the tag including footer but not header".
+        # With "tag has no footer", size is just items. Be conservative: include footer.
+        flags_hdr = struct.pack("<I", (1 << 29) | (1 << 31))  # header + has header, has footer
+        flags_ftr = struct.pack("<I", (0 << 29) | (1 << 31))  # footer + has header
+        header = b"APETAGEX" + version + struct.pack("<I", tag_size) + count + flags_hdr + reserved
+        footer = b"APETAGEX" + version + struct.pack("<I", tag_size) + count + flags_ftr + reserved
+        ape = header + item + footer
+        assert len(ape) == 32 + tag_size
+
+        leading = tmp_path / "ape_lead.mp3"
+        leading.write_bytes(ape + mpeg_payload)
+        assert stream_blake2b(leading) == bare_digest
