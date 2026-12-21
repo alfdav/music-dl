@@ -131,9 +131,11 @@ def test_mark_missing_same_size_other_directory_still_marked(tmp_path: Path) -> 
     db.commit()
 
     size = vanished.stat().st_size
-    vanished.unlink()
+    # Create first so a Linux inode reuse after unlink cannot look like a move.
     _write_wav(appeared, frames=8000)
     assert appeared.stat().st_size == size
+    assert appeared.stat().st_ino != vanished.stat().st_ino
+    vanished.unlink()
 
     def fail_appeared(path: Path) -> dict | None:
         if Path(path) == appeared:
@@ -177,10 +179,12 @@ def test_mark_missing_protected_under_failed_directory(tmp_path: Path) -> None:
     db.commit()
 
     sized_bytes = sized.read_bytes()
+    # Create while the old file still exists so Linux cannot reuse its inode;
+    # unlink+create in the same dir often collides and trips the inode ladder.
+    appeared.write_bytes(sized_bytes)
+    assert appeared.stat().st_ino != sized.stat().st_ino
     sized.unlink()
     null_id.unlink()
-    # New file, same size as sized, different inode/basename so match fails.
-    appeared.write_bytes(sized_bytes)
 
     def fail_appeared(path: Path) -> dict | None:
         if Path(path) == appeared:
@@ -212,8 +216,10 @@ def test_mark_missing_none_size_appeared_still_protects_failed_dir(tmp_path: Pat
     PathReconciler(db, [root], read_metadata=lambda p: _metadata_for(p)).reconcile(force=True)
     db.commit()
 
-    vanished.unlink()
+    # Create first so a Linux inode reuse after unlink cannot look like a move.
     _write_wav(appeared, frames=4000)
+    assert appeared.stat().st_ino != vanished.stat().st_ino
+    vanished.unlink()
 
     real_identity = PathReconciler(
         db, [root], read_metadata=lambda p: _metadata_for(p),
