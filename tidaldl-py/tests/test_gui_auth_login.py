@@ -1,6 +1,7 @@
 import threading
 import time
 from types import SimpleNamespace
+from typing import ClassVar
 
 import pytest
 from fastapi import HTTPException
@@ -635,7 +636,7 @@ def test_search_invalid_refresh_token_returns_401_and_keeps_tokens(monkeypatch, 
             return False
 
     class FakeTidal:
-        instances = []
+        instances: ClassVar[list] = []
 
         def __init__(self):
             self.session = Session()
@@ -851,7 +852,6 @@ def test_call_tidal_reloads_user_after_refresh_ok():
 
 def test_list_playlists_does_not_crash_when_user_missing_after_refresh(monkeypatch):
     from tidal_dl.gui.api import playlists as playlists_api
-    from tidal_dl.gui.api import settings as settings_api
 
     playlists_api._playlist_list_cache["data"] = None
     playlists_api._playlist_list_cache["ts"] = 0.0
@@ -887,7 +887,7 @@ def test_list_playlists_does_not_crash_when_user_missing_after_refresh(monkeypat
             return None
 
     monkeypatch.setattr(playlists_api, "get_tidal", lambda: tidal)
-    monkeypatch.setattr(playlists_api, "_get_playlist_db", lambda: _EmptyDB())
+    monkeypatch.setattr(playlists_api, "library_db", lambda: _EmptyDB())
 
     result = playlists_api.list_playlists()
 

@@ -18,6 +18,7 @@ SHORT_LABELS: dict[str, str] = {
 
 _AUTO_ACT_RELATIONS = frozenset({"true_duplicate_candidate", "layout_twin_extra"})
 _NEVER_ACT_RELATIONS = frozenset({"keep_both_editions", "insufficient_evidence"})
+_AUDIO_MATCH_VETOES = frozenset({"different"})
 _AUTO_ACT_MIN_CONFIDENCE = 0.95
 
 
@@ -70,8 +71,11 @@ def resolve_delete_paths(
     """Return posted extras that may be deleted.
 
     When ``honor_uncheck`` is True, never force-add unchecked paths.
-    Strip only keep_both / insufficient_evidence. Unscored, missing, and
-    error advice do not block a posted path (engine auto / manual check).
+    Strip keep_both / insufficient_evidence, and any path whose advice
+    ``audio_match`` is ``different`` (digest veto), regardless of
+    ``honor_uncheck``. Unscored, missing, and error advice do not block a
+    posted path (engine auto / manual check); ``identical`` / ``unknown``
+    audio matches keep current behavior.
     """
     result = set(selected_paths)
     if not honor_uncheck:
@@ -80,5 +84,7 @@ def resolve_delete_paths(
                 result.add(path)
     for path, advice in advice_by_path.items():
         if advice.get("relation") in _NEVER_ACT_RELATIONS:
+            result.discard(path)
+        if advice.get("audio_match") in _AUDIO_MATCH_VETOES:
             result.discard(path)
     return result

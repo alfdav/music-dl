@@ -1,4 +1,4 @@
-"""Shared LibraryDB accessor for GUI API routes."""
+"""Sole GUI access seam for LibraryDB handles."""
 from __future__ import annotations
 
 import logging
@@ -11,10 +11,10 @@ from tidal_dl.helper.path import path_config_base
 
 _logger = logging.getLogger(__name__)
 
-_db: LibraryDB | None = None  # Compatibility alias for tests/debugging.
 _local = threading.local()
 _generation = 0
 _lock = threading.Lock()
+_DB_MAX_AGE = 300
 
 
 def _close_thread_db() -> None:
@@ -29,28 +29,24 @@ def _close_thread_db() -> None:
     _local.generation = -1
 
 
-def invalidate_db_cache() -> None:
+def invalidate_library_db() -> None:
     """Bump the shared DB generation so HTTP routes open fresh handles on next read."""
-    global _db, _generation
+    global _generation
     _close_thread_db()
-    _db = None
     with _lock:
         _generation += 1
 
 
-_invalidate_db_cache = invalidate_db_cache
-
-
-def shutdown_db_cache() -> None:
+def shutdown_library_db() -> None:
     """Best-effort WAL checkpoint and close on app shutdown."""
     db = getattr(_local, "db", None)
-    if db is not None and getattr(db, "_conn", None) is not None:
+    if db is not None and db.check_alive():
         try:
             db.release_transaction()
-            db._conn.execute("PRAGMA wal_checkpoint(PASSIVE)")
+            db.wal_checkpoint()
         except Exception as exc:  # noqa: BLE001
             _logger.debug("Ignoring shutdown WAL checkpoint error: %s", exc)
-    invalidate_db_cache()
+    invalidate_library_db()
 
 
 def get_library_db(
@@ -59,7 +55,7 @@ def get_library_db(
     check_alive: bool = True,
     max_age: float | None = None,
 ) -> LibraryDB:
-    global _db
+    """Return the thread-cached handle. Never purges or mutates rows."""
     now = time.time()
     target_path = db_path or (Path(path_config_base()) / "library.db")
     db = getattr(_local, "db", None)
@@ -67,16 +63,13 @@ def get_library_db(
     generation = getattr(_local, "generation", -1)
 
     expired = max_age is not None and (now - opened_at) > max_age
-    if db is not None and (expired or generation != _generation or db._path != target_path):
+    if db is not None and (expired or generation != _generation or db.path != target_path):
         _close_thread_db()
         db = None
 
-    if db is not None and check_alive:
-        try:
-            db._conn.execute("SELECT 1")
-        except Exception:  # noqa: BLE001
-            _close_thread_db()
-            db = None
+    if db is not None and check_alive and not db.check_alive():
+        _close_thread_db()
+        db = None
 
     if db is None:
         db = LibraryDB(target_path)
@@ -85,9 +78,59 @@ def get_library_db(
         _local.db = db
         _local.opened_at = now
         _local.generation = _generation
-        _db = db
-
-    from tidal_dl.helper.library_scanner import purge_skipped_library_rows
-
-    purge_skipped_library_rows(db)
     return db
+
+
+def library_db() -> LibraryDB:
+    """The GUI request seam. Callers never close the returned handle."""
+    return get_library_db(max_age=_DB_MAX_AGE)
+
+
+def configured_music_roots(settings_cls=None) -> list[Path]:
+    """Configured download and scan roots, even when a volume is unmounted."""
+    if settings_cls is None:
+        from tidal_dl.config import Settings as settings_cls
+
+    settings = settings_cls()
+    roots: list[Path] = []
+    seen: set[str] = set()
+    raw_scan = settings.data.scan_paths or ""
+    for raw in (settings.data.download_base_path, *raw_scan.split(",")):
+        text = (raw or "").strip()
+        if not text:
+            continue
+        path = Path(text).expanduser()
+        key = str(path)
+        if key in seen:
+            continue
+        seen.add(key)
+        roots.append(path)
+    return roots
+
+
+def _root_kept_for_stale_drop(root: Path) -> bool:
+    """Whether *root* stays in the drop_stale prefix set.
+
+    Genuinely missing or non-directory roots are excluded so leftover paths
+    outside configured music can be purged. A transient ``OSError`` from
+    ``is_dir()`` (flaky NAS, permission blip) must keep the root — dropping it
+    would make every row under that volume look unrooted and get deleted.
+    """
+    try:
+        return root.is_dir()
+    except OSError:
+        return True
+
+
+def run_library_maintenance(db: LibraryDB | None = None, *, settings_cls=None) -> None:
+    """Explicit ledger maintenance: skipped-row purge and out-of-root stale drop."""
+    from tidal_dl.helper.library_scanner import drop_stale_library_rows, purge_skipped_library_rows
+
+    handle = db if db is not None else library_db()
+    purge_skipped_library_rows(handle)
+    roots = [
+        root for root in configured_music_roots(settings_cls)
+        if _root_kept_for_stale_drop(root)
+    ]
+    if roots:
+        drop_stale_library_rows(handle, roots)

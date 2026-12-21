@@ -335,7 +335,7 @@ def test_lifespan_does_not_scan_or_group_on_boot(tmp_path, monkeypatch):
         "tidal_dl.gui.services.download_job_service.scan_new_downloads",
         fail_scan,
     )
-    monkeypatch.setattr("tidal_dl.gui.api.library._album_cards", fail_cards)
+    monkeypatch.setattr("tidal_dl.helper.release_gallery.ReleaseGallery.regroup", fail_cards)
 
     app = create_app(port=8765, job_db_path=tmp_path / "jobs.db")
     with TestClient(app) as client:
@@ -345,10 +345,27 @@ def test_lifespan_does_not_scan_or_group_on_boot(tmp_path, monkeypatch):
     assert response.json()["status"] == "ready"
 
 
-def test_lifespan_shutdown_stops_download_worker_before_closing_db_cache(tmp_path):
-    """FastAPI lifespan teardown must stop live workers and clear shared DB cache cleanly."""
+def test_lifespan_shutdown_stops_download_worker_before_closing_db_cache(tmp_path, monkeypatch):
+    """FastAPI lifespan teardown must stop live workers then invalidate the shared DB cache."""
     from tidal_dl.gui.services import db as shared_db
+    from tidal_dl.gui.services.download_job_service import DownloadJobService
 
+    order: list[str] = []
+    real_stop = DownloadJobService.stop_worker
+    real_shutdown = shared_db.shutdown_library_db
+
+    def stop_spy(self, *args, **kwargs):
+        order.append("stop_worker")
+        return real_stop(self, *args, **kwargs)
+
+    def shutdown_spy():
+        order.append("shutdown_library_db")
+        return real_shutdown()
+
+    monkeypatch.setattr(DownloadJobService, "stop_worker", stop_spy)
+    monkeypatch.setattr(shared_db, "shutdown_library_db", shutdown_spy)
+
+    gen_before = shared_db._generation
     app = create_app(port=8765, job_db_path=tmp_path / "jobs.db")
     workers: list[threading.Thread] = []
     with TestClient(app) as client:
@@ -359,8 +376,15 @@ def test_lifespan_shutdown_stops_download_worker_before_closing_db_cache(tmp_pat
         assert any(t.is_alive() for t in workers)
         db = shared_db.get_library_db(tmp_path / "jobs.db")
         assert db._conn is not None
-        assert shared_db._db is not None
+        assert getattr(shared_db._local, "db", None) is db
 
     assert all(not t.is_alive() for t in workers)
     assert app.state.download_jobs.has_live_workers() is False
-    assert shared_db._db is None
+    assert order == ["stop_worker", "shutdown_library_db"]
+    assert shared_db._generation > gen_before
+    # Thread-local handles stay until the owning thread observes the bumped generation.
+    assert getattr(shared_db._local, "generation", -1) != shared_db._generation
+    fresh = shared_db.get_library_db(tmp_path / "jobs.db")
+    assert getattr(shared_db._local, "db", None) is fresh
+    assert getattr(shared_db._local, "generation", -1) == shared_db._generation
+    shared_db.invalidate_library_db()

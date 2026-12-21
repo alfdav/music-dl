@@ -13,18 +13,23 @@ import time
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, Body, HTTPException
+from fastapi import APIRouter, Body, HTTPException, Request
 from pydantic import BaseModel
 
 from tidal_dl.gui.api.upgrade import _tier_rank_for_quality
-from tidal_dl.gui.services.edition_advice_adapter import (
-    preview_chip_from_cache,
-    score_group,
-)
+from tidal_dl.gui.services.db import library_db
+from tidal_dl.gui.services.edition_advice import advice_for_posted, preview_group, score_group
 from tidal_dl.gui.services.edition_advice_policy import resolve_delete_paths
+from tidal_dl.helper.audio_digest import (
+    AudioMatch,
+    _stream_digest_value,
+    compare_digests,
+    stream_blake2b,
+)
 from tidal_dl.helper.library_db import LibraryDB
 from tidal_dl.helper.library_scanner import is_skipped_scan_dir
 from tidal_dl.helper.path import path_config_base
+from tidal_dl.helper.release_identity import edition_tokens, fold
 
 router = APIRouter()
 logger = logging.getLogger("music-dl.duplicates")
@@ -36,36 +41,10 @@ _PREVIEW_GROUP_LIMIT = 80
 _LOSSLESS_CODECS = frozenset({"flac", "alac", "pcm", "wav", "aiff"})
 _LOSSY_CODECS = frozenset({"aac", "mp3", "ogg", "opus", "vorbis"})
 _LOSSLESS_EXTS = frozenset({".flac", ".wav", ".aiff", ".alac"})
-_EDITION_CANON = {
-    "remastered": "remaster",
-    "remasters": "remaster",
-    "remaster": "remaster",
-    "re-mastered": "remaster",
-    "re-master": "remaster",
-    "remasterizado": "remaster",
-    "remasterizada": "remaster",
-    "deluxe": "deluxe",
-    "special": "special",
-    "expanded": "expanded",
-    "expandida": "expanded",
-    "extended": "expanded",
-    "anniversary": "anniversary",
-    "aniversario": "anniversary",
-    "bonus": "bonus",
-    "digitized": "digitized",
-    "digitised": "digitized",
-}
-
+_VERIFY_WRITE_BATCH = 16
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
-
-
-def _get_db() -> LibraryDB:
-    """Open and return a LibraryDB connection."""
-    db = LibraryDB(Path(path_config_base()) / "library.db")
-    db.open()
-    return db
 
 
 def _edition_advice_enabled() -> bool:
@@ -73,7 +52,7 @@ def _edition_advice_enabled() -> bool:
         from tidal_dl.config import Settings
 
         return bool(getattr(Settings().data, "edition_advice_enabled", False))
-    except Exception:
+    except Exception:  # noqa: BLE001
         return False
 
 
@@ -170,27 +149,13 @@ def _path_score(path: str) -> int:
     return score
 
 
-def _normalize(s: str) -> str:
-    """Normalize a string for fuzzy matching."""
-    return " ".join(s.lower().strip().split())
-
-
 def _is_playlist_path(path: str) -> bool:
     lowered = path.lower()
     return "- playlists" in lowered or "/playlists/" in lowered
 
 
-def _edition_tokens(*texts: str) -> frozenset[str]:
-    blob = " ".join(texts).lower()
-    found: set[str] = set()
-    for raw, canon in _EDITION_CANON.items():
-        if re.search(rf"(?<![a-z0-9]){re.escape(raw)}(?![a-z0-9])", blob):
-            found.add(canon)
-    return frozenset(found)
-
-
 def _track_edition_tokens(track: dict) -> frozenset[str]:
-    return _edition_tokens(
+    return edition_tokens(
         track.get("path") or "",
         track.get("title") or "",
         track.get("album") or "",
@@ -225,9 +190,9 @@ def _folder_album_identity(path: str) -> tuple[str, str] | None:
     parent = parts[-2]
     if " - " in parent:
         artist, album = parent.split(" - ", 1)
-        return (_normalize(artist), _normalize(album))
+        return (fold(artist), fold(album))
     if len(parts) >= 3:
-        return (_normalize(parts[-3]), _normalize(parent))
+        return (fold(parts[-3]), fold(parent))
     return None
 
 
@@ -253,10 +218,13 @@ def _is_auto_extra(keeper: dict, extra: dict) -> bool:
 
     Edition tokens are compared as sets. Matching remaster/deluxe twins can
     still be auto extras; a token on only one side is a different edition.
+    Comparable Audio Digests that disagree always block auto cleanup.
     """
+    if compare_digests(keeper, extra) == "different":
+        return False
     if _is_playlist_path(keeper["path"]) or _is_playlist_path(extra["path"]):
         return False
-    if _normalize(keeper.get("album") or "") != _normalize(extra.get("album") or ""):
+    if fold(keeper.get("album") or "") != fold(extra.get("album") or ""):
         return False
     if _track_edition_tokens(keeper) != _track_edition_tokens(extra):
         return False
@@ -277,28 +245,50 @@ def _keeper_sort_key(track: dict) -> tuple:
     )
 
 
-def _serialize_member(track: dict) -> dict:
+def _serialize_member(track: dict, *, audio_match: AudioMatch | None = None) -> dict:
     rank = _tier_rank_for_quality(
         track.get("quality"), track.get("format"), track.get("codec")
     )
-    return {
+    payload = {
         "path": track["path"],
         "quality": track.get("quality"),
         "format": track.get("format"),
         "tier": _TIER_NAMES.get(rank, "Common"),
     }
+    if audio_match is not None:
+        payload["audio_match"] = audio_match
+    return payload
 
 
-def _serialize_group(key: str, keeper: dict, extras: list[dict], status: str) -> dict:
+def _serialize_group(
+    key: str,
+    keeper: dict,
+    extras: list[dict],
+    status: str,
+    *,
+    match_by_path: dict[str, AudioMatch] | None = None,
+) -> dict:
+    matches = match_by_path or {}
     return {
         "key": key,
         "status": status,
         "keeper": _serialize_member(keeper),
-        "duplicates": [_serialize_member(track) for track in extras],
+        "duplicates": [
+            _serialize_member(
+                track,
+                audio_match=matches.get(track["path"], compare_digests(keeper, track)),
+            )
+            for track in extras
+        ],
     }
 
 
-def _groups_from_tracks(key: str, tracks: list[dict]) -> list[dict]:
+def _groups_from_tracks(
+    key: str,
+    tracks: list[dict],
+    *,
+    match_by_path: dict[str, AudioMatch] | None = None,
+) -> list[dict]:
     if len(tracks) < 2:
         return []
     ranked = sorted(tracks, key=_keeper_sort_key)
@@ -312,9 +302,15 @@ def _groups_from_tracks(key: str, tracks: list[dict]) -> list[dict]:
             uncertain.append(extra)
     groups: list[dict] = []
     if auto:
-        groups.append(_serialize_group(key, keeper, auto, "auto"))
+        groups.append(
+            _serialize_group(key, keeper, auto, "auto", match_by_path=match_by_path)
+        )
     if uncertain:
-        groups.append(_serialize_group(key, keeper, uncertain, "uncertain"))
+        groups.append(
+            _serialize_group(
+                key, keeper, uncertain, "uncertain", match_by_path=match_by_path
+            )
+        )
     return groups
 
 
@@ -327,22 +323,250 @@ def _count_cleanable_duplicates(groups: list[dict]) -> int:
 
 
 def _reachable_scan_dirs() -> list[Path]:
-    from tidal_dl.gui.api.library import _scan_directories
+    from tidal_dl.helper.library_index import _scan_directories
 
     return [d for d in _scan_directories() if d.exists()]
+
+
+def _configured_library_roots() -> list[Path]:
+    from tidal_dl.helper.library_index import _scan_directories
+
+    return list(_scan_directories())
+
+
+def _path_under_library_roots(path: str, roots: list[Path]) -> bool:
+    from tidal_dl.helper.library_reconcile import _is_under
+
+    return _is_under(path, (str(root) for root in roots))
+
+
+def _row_digest_stale(row: dict, *, file_size: int, file_mtime: int) -> bool:
+    """True when cached digest stats no longer match the on-disk file."""
+    row_size = row.get("file_size")
+    row_mtime = row.get("file_mtime")
+    size_mismatch = row_size is not None and int(row_size) != int(file_size)
+    mtime_mismatch = row_mtime is not None and int(row_mtime) != int(file_mtime)
+    return size_mismatch or mtime_mismatch
+
+
+def _row_has_usable_digest(row: dict | None) -> bool:
+    if not row:
+        return False
+    if _stream_digest_value(row):
+        return True
+    digest = str(row.get("audio_digest") or "").strip()
+    kind = str(row.get("audio_digest_kind") or "").strip()
+    return bool(digest and kind)
+
+
+def _stat_file(path: str) -> tuple[int, int] | None:
+    try:
+        st = os.stat(path, follow_symlinks=True)
+    except OSError:
+        return None
+    return (int(st.st_size), int(st.st_mtime))
+
+
+def _invalidate_stale_digests(
+    db: LibraryDB,
+    paths: list[str],
+    *,
+    strict: bool = True,
+) -> dict[str, dict]:
+    """Clear cached digests whose file_size/file_mtime no longer match disk.
+
+    Returns path → current DB row (after invalidation). When ``strict`` is True
+    (verify endpoint), paths outside configured library roots or missing from
+    the index raise 400/404. Soft mode skips unusable paths.
+    """
+    roots = _configured_library_roots()
+    rows: dict[str, dict] = {}
+    stale_paths: list[str] = []
+    for path in dict.fromkeys(paths):
+        if not _path_under_library_roots(path, roots):
+            if strict:
+                raise HTTPException(
+                    status_code=400, detail=f"Path outside library roots: {path}"
+                )
+            row = db.get(path)
+            if row:
+                rows[path] = row
+            continue
+        row = db.get(path)
+        if not row:
+            if strict:
+                raise HTTPException(
+                    status_code=404, detail=f"Path not in library index: {path}"
+                )
+            continue
+        stats = _stat_file(path)
+        if stats is not None and _row_has_usable_digest(row) and _row_digest_stale(
+            row, file_size=stats[0], file_mtime=stats[1]
+        ):
+            stale_paths.append(path)
+            row = {
+                **row,
+                "audio_digest": None,
+                "audio_digest_kind": None,
+                "stream_audio_digest": None,
+            }
+        rows[path] = row
+    if stale_paths:
+        with db.write_transaction(immediate=True):
+            for path in stale_paths:
+                db.clear_audio_digest(path)
+    return rows
+
+
+def _compute_and_cache_streams(
+    db: LibraryDB,
+    paths: list[str],
+    *,
+    persist: bool = True,
+) -> dict[str, str | None]:
+    """Hash audio payloads off any writer lock; optionally cache stream digests.
+
+    Always persists to ``stream_audio_digest``; never clobbers a valid
+    ``flac_md5`` primary digest. File reads happen outside write transactions;
+    persists land in short batched ``write_transaction`` blocks.
+    """
+    stream_by_path: dict[str, str | None] = {}
+    persist_batch: list[tuple[str, str, int, int]] = []
+    for path in dict.fromkeys(paths):
+        stats = _stat_file(path)
+        digest = stream_blake2b(path) if stats is not None else None
+        stream_by_path[path] = digest
+        if not persist or not digest or stats is None:
+            continue
+        persist_batch.append((path, digest, stats[0], stats[1]))
+
+    for start in range(0, len(persist_batch), _VERIFY_WRITE_BATCH):
+        chunk = persist_batch[start : start + _VERIFY_WRITE_BATCH]
+        with db.write_transaction(immediate=True):
+            for path, digest, file_size, file_mtime in chunk:
+                db.set_stream_blake2b(
+                    path, digest, file_size=file_size, file_mtime=file_mtime
+                )
+    return stream_by_path
+
+
+def _audio_match_with_streams(
+    keeper: dict,
+    extra: dict,
+    stream_by_path: dict[str, str | None],
+) -> AudioMatch:
+    """Prefer cached compare; fall back to live stream digests from this pass."""
+    # Overlay live stream hashes onto row copies so compare_digests can use them.
+    keeper_view = dict(keeper)
+    extra_view = dict(extra)
+    live_k = stream_by_path.get(keeper["path"])
+    live_e = stream_by_path.get(extra["path"])
+    if live_k:
+        keeper_view["stream_audio_digest"] = live_k
+    if live_e:
+        extra_view["stream_audio_digest"] = live_e
+    return compare_digests(keeper_view, extra_view)
+
+
+def _resolve_verify_tracks(
+    db: LibraryDB,
+    *,
+    group_key: str | None,
+    paths: list[str] | None,
+) -> tuple[str, list[dict]]:
+    """Return (group_key, full track rows) for a verify request."""
+    groups = _find_duplicate_groups(db, skip_recycle=True)
+    if group_key:
+        matched = [g for g in groups if g.get("key") == group_key]
+        if not matched:
+            raise HTTPException(status_code=404, detail="Duplicate group not found")
+        member_paths: set[str] = set()
+        for group in matched:
+            member_paths.add(group["keeper"]["path"])
+            for dup in group.get("duplicates") or []:
+                member_paths.add(dup["path"])
+        tracks = [row for path in member_paths if (row := db.get(path))]
+        if len(tracks) < 2:
+            raise HTTPException(status_code=404, detail="Duplicate group not found")
+        return group_key, tracks
+
+    if not paths:
+        raise HTTPException(status_code=400, detail="group_key or paths required")
+    unique = list(dict.fromkeys(paths))
+    if len(unique) < 2:
+        raise HTTPException(status_code=400, detail="At least two paths required")
+    tracks = []
+    for path in unique:
+        row = db.get(path)
+        if not row:
+            raise HTTPException(status_code=404, detail=f"Path not in library index: {path}")
+        tracks.append(row)
+    path_set = {t["path"] for t in tracks}
+    for group in groups:
+        members = {group["keeper"]["path"]} | {
+            d["path"] for d in group.get("duplicates") or []
+        }
+        if path_set <= members:
+            return str(group["key"]), tracks
+    key = "verify:" + "|".join(sorted(path_set))
+    return key, tracks
+
+
+def _verify_group_tracks(
+    db: LibraryDB,
+    tracks: list[dict],
+    *,
+    strict: bool = True,
+) -> tuple[list[dict], dict[str, AudioMatch]]:
+    """Hash missing digests for *tracks* and return refreshed rows + match map."""
+    paths = [t["path"] for t in tracks]
+    rows = _invalidate_stale_digests(db, paths, strict=strict)
+
+    ranked_seed = sorted(rows.values(), key=_keeper_sort_key)
+    if len(ranked_seed) < 2:
+        return ranked_seed, {}
+    keeper_seed = ranked_seed[0]
+
+    need_hash: list[str] = []
+    for path, row in rows.items():
+        if _stream_digest_value(row):
+            continue
+        # Primary same-kind compare may already settle the pair; still hash when
+        # any peer verdict is unknown so stream digests become durable on both.
+        if path == keeper_seed["path"]:
+            peers_unknown = any(
+                compare_digests(keeper_seed, extra) == "unknown"
+                for extra in ranked_seed[1:]
+            )
+            if peers_unknown or not _row_has_usable_digest(row):
+                need_hash.append(path)
+        elif (
+            compare_digests(keeper_seed, row) == "unknown"
+            or not _row_has_usable_digest(row)
+        ):
+            need_hash.append(path)
+
+    stream_by_path = _compute_and_cache_streams(db, need_hash, persist=True)
+
+    refreshed = [db.get(path) or rows[path] for path in paths]
+    refreshed = [row for row in refreshed if row]
+    if len(refreshed) < 2:
+        return refreshed, {}
+    ranked = sorted(refreshed, key=_keeper_sort_key)
+    keeper = ranked[0]
+    match_by_path: dict[str, AudioMatch] = {
+        extra["path"]: _audio_match_with_streams(keeper, extra, stream_by_path)
+        for extra in ranked[1:]
+    }
+    return refreshed, match_by_path
 
 
 def _prune_stale(db: LibraryDB, reachable_dirs: list[Path]) -> int:
     """Remove DB entries for files that no longer exist on disk."""
     if not reachable_dirs:
         return 0
-    assert db._conn
-    rows = db._conn.execute(
-        "SELECT path FROM scanned WHERE status != 'unreadable'"
-    ).fetchall()
     pruned = 0
-    for row in rows:
-        p = row["path"]
+    for p in db.non_unreadable_paths():
         under_reachable = any(
             p.startswith((str(d) + "/", str(d) + os.sep))
             for d in reachable_dirs
@@ -365,25 +589,12 @@ def _find_duplicate_groups(
     ``skip_recycle`` drops ``#recycle`` path-component rows before grouping so
     preview can return live extras without changing Clean Up's default groups.
     """
-    assert db._conn
     groups: list[dict] = []
     seen_paths: set[str] = set()
 
     # Phase 1: ISRC + album grouping
-    isrc_groups = db._conn.execute(
-        """SELECT isrc, COALESCE(album, '') as album_key, COUNT(*) as cnt
-           FROM scanned
-           WHERE isrc IS NOT NULL AND isrc != '' AND status != 'unreadable'
-           GROUP BY isrc, album_key HAVING cnt > 1"""
-    ).fetchall()
-
-    for g in isrc_groups:
-        rows = db._conn.execute(
-            """SELECT * FROM scanned
-               WHERE isrc = ? AND COALESCE(album, '') = ? AND status != 'unreadable'""",
-            (g["isrc"], g["album_key"]),
-        ).fetchall()
-        tracks = [dict(r) for r in rows]
+    for g in db.isrc_album_group_keys():
+        tracks = db.tracks_by_isrc_album(g["isrc"], g["album_key"])
         if skip_recycle:
             tracks = [t for t in tracks if not _is_recycle_path(t["path"])]
         if len(tracks) < 2:
@@ -394,21 +605,15 @@ def _find_duplicate_groups(
             seen_paths.add(t["path"])
 
     # Phase 2: title+artist fallback for ISRC-less tracks
-    no_isrc_rows = db._conn.execute(
-        """SELECT * FROM scanned
-           WHERE (isrc IS NULL OR isrc = '') AND status != 'unreadable'"""
-    ).fetchall()
-
     # Group by normalized (title, artist)
     meta_groups: dict[tuple[str, str], list[dict]] = {}
-    for r in no_isrc_rows:
-        d = dict(r)
+    for d in db.tracks_without_isrc():
         if skip_recycle and _is_recycle_path(d["path"]):
             continue
         if d["path"] in seen_paths:
             continue
-        title = _normalize(d.get("title") or "")
-        artist = _normalize(d.get("artist") or "")
+        title = fold(d.get("title") or "")
+        artist = fold(d.get("artist") or "")
         if not title:
             continue
         key = (title, artist)
@@ -473,46 +678,54 @@ def _cleanup_old_staging() -> None:
 # ---------------------------------------------------------------------------
 
 
-def _preview_sync() -> dict:
-    """Scan library for duplicate tracks and return grouped results."""
-    from tidal_dl.gui.api.library import _scan_running
+def _index_for(request: Request | None = None):
+    from tidal_dl.helper.library_index import default_index
 
-    if _scan_running:
+    if request is None:
+        return default_index
+    app = getattr(request, "app", None)
+    index = getattr(getattr(app, "state", None), "library_index", None) if app else None
+    return index or default_index
+
+
+def _preview_sync(request: Request | None = None) -> dict:
+    """Scan library for duplicate tracks and return grouped results."""
+    if _index_for(request).writer_busy():
         raise HTTPException(status_code=409, detail="Library scan in progress")
     if _is_cleanup_running():
         raise HTTPException(status_code=409, detail="Cleanup already in progress")
 
-    db = _get_db()
-    try:
-        # Preview is a UI read. Do not exists() the library (NAS timeout)
-        # and do not feed #recycle path-component rows into grouping.
-        # Cleanable count still follows PR 161 edition-safe law.
-        groups = _find_duplicate_groups(db, skip_recycle=True)
-        total_duplicates = _count_cleanable_duplicates(groups)
-        truncated = len(groups) > _PREVIEW_GROUP_LIMIT
-        shown = groups[:_PREVIEW_GROUP_LIMIT]
-        if _edition_advice_enabled():
-            for group in shown:
-                group["edition_chip"] = preview_chip_from_cache(db, group)
+    db = library_db()
+    # Preview is a UI read. Do not exists() the library (NAS timeout)
+    # and do not feed #recycle path-component rows into grouping.
+    # Cleanable count still follows PR 161 edition-safe law.
+    groups = _find_duplicate_groups(db, skip_recycle=True)
+    total_duplicates = _count_cleanable_duplicates(groups)
+    truncated = len(groups) > _PREVIEW_GROUP_LIMIT
+    shown = groups[:_PREVIEW_GROUP_LIMIT]
+    if _edition_advice_enabled():
+        for group in shown:
+            preview = preview_group(db, group)
+            group["edition_chip"] = preview["chip"]
+            for extra in group.get("duplicates") or []:
+                extra["edition_advice"] = preview["advice"][extra["path"]]
 
-        # Check if there's an active undo manifest (from this or a previous run)
-        active_manifest = _find_active_manifest()
+    # Check if there's an active undo manifest (from this or a previous run)
+    active_manifest = _find_active_manifest()
 
-        return {
-            "stale_count": 0,
-            "groups": shown,
-            "total_groups": len(groups),
-            "total_duplicates": total_duplicates,
-            "truncated": truncated,
-            "undo_available": active_manifest is not None,
-        }
-    finally:
-        db.close()
+    return {
+        "stale_count": 0,
+        "groups": shown,
+        "total_groups": len(groups),
+        "total_duplicates": total_duplicates,
+        "truncated": truncated,
+        "undo_available": active_manifest is not None,
+    }
 
 
 @router.get("/duplicates/preview")
-async def preview_duplicates() -> dict:
-    return await asyncio.to_thread(_preview_sync)
+async def preview_duplicates(request: Request) -> dict:
+    return await asyncio.to_thread(_preview_sync, request)
 
 
 def _extra_paths_by_group(groups: list[dict]) -> tuple[set[str], dict[str, dict]]:
@@ -541,28 +754,21 @@ def _delete_targets(
         }
     posted = set(selected_paths) - keepers
     posted &= set(extras)
-    advice_by_path: dict[str, dict] = {}
-    for path in posted:
-        group = extras[path]
-        row = db.get_edition_advice(group["keeper"]["path"], path)
-        if row:
-            advice_by_path[path] = row
+    advice_by_path = advice_for_posted(db, extras, posted)
     return resolve_delete_paths(
         selected_paths=posted, advice_by_path=advice_by_path, honor_uncheck=True
     )
 
 
-def _clean_sync(selected_paths: list[str] | None = None) -> dict:
+def _clean_sync(selected_paths: list[str] | None = None, request: Request | None = None) -> dict:
     """Move duplicate files to staging and remove from DB."""
-    from tidal_dl.gui.api.library import _scan_running
-
-    if _scan_running:
+    if _index_for(request).writer_busy():
         raise HTTPException(status_code=409, detail="Library scan in progress")
     if _is_cleanup_running():
         raise HTTPException(status_code=409, detail="Cleanup already in progress")
 
     _acquire_lock()
-    db = _get_db()
+    db = library_db()
     try:
         _cleanup_old_staging()
 
@@ -627,7 +833,6 @@ def _clean_sync(selected_paths: list[str] | None = None) -> dict:
         }
     finally:
         _release_lock()
-        db.close()
 
 
 class CleanRequest(BaseModel):
@@ -639,41 +844,115 @@ class ScoreRequest(BaseModel):
     force: bool = False
 
 
-def _score_sync(group_key: str, force: bool = False) -> dict:
-    from tidal_dl.gui.api.library import _scan_running
+class VerifyRequest(BaseModel):
+    group_key: str | None = None
+    paths: list[str] | None = None
 
-    if _scan_running:
+
+def _verify_sync(
+    group_key: str | None = None,
+    paths: list[str] | None = None,
+    request: Request | None = None,
+) -> dict:
+    if _index_for(request).writer_busy():
         raise HTTPException(status_code=409, detail="Library scan in progress")
-    db = _get_db()
-    try:
-        groups = _find_duplicate_groups(db, skip_recycle=True)
-        matched = [group for group in groups if group.get("key") == group_key]
-        if not matched:
-            raise HTTPException(status_code=404, detail="Duplicate group not found")
-        merged = {
-            "key": group_key,
-            "status": matched[0].get("status"),
-            "keeper": matched[0]["keeper"],
-            "duplicates": [
-                dup for group in matched for dup in group.get("duplicates") or []
-            ],
+    db = library_db()
+    key, tracks = _resolve_verify_tracks(db, group_key=group_key, paths=paths)
+    refreshed, match_by_path = _verify_group_tracks(db, tracks)
+    groups = _groups_from_tracks(key, refreshed, match_by_path=match_by_path)
+    if not groups:
+        # Still return a single synthetic group so the UI can update badges.
+        ranked = sorted(refreshed, key=_keeper_sort_key)
+        groups = [
+            _serialize_group(
+                key,
+                ranked[0],
+                ranked[1:],
+                "uncertain",
+                match_by_path=match_by_path,
+            )
+        ]
+    return {
+        "group_key": key,
+        "groups": groups,
+        "matches": [
+            {"path": path, "audio_match": match}
+            for path, match in sorted(match_by_path.items())
+        ],
+    }
+
+
+def _score_sync(group_key: str, force: bool = False, request: Request | None = None) -> dict:
+    if _index_for(request).writer_busy():
+        raise HTTPException(status_code=409, detail="Library scan in progress")
+    db = library_db()
+    groups = _find_duplicate_groups(db, skip_recycle=True)
+    matched = [group for group in groups if group.get("key") == group_key]
+    if not matched:
+        raise HTTPException(status_code=404, detail="Duplicate group not found")
+    member_paths = {matched[0]["keeper"]["path"]}
+    for group in matched:
+        member_paths.add(group["keeper"]["path"])
+        for dup in group.get("duplicates") or []:
+            member_paths.add(dup["path"])
+    tracks = [row for path in member_paths if (row := db.get(path))]
+    refreshed, match_by_path = _verify_group_tracks(db, tracks, strict=False)
+    if len(refreshed) < 2:
+        # Soft verify could not resolve members; fall back to preview rows.
+        refreshed = tracks
+        match_by_path = {
+            extra["path"]: compare_digests(tracks[0], extra)
+            for extra in tracks[1:]
         }
-        return score_group(db, merged, force=force)
-    finally:
-        db.close()
+    ranked = sorted(refreshed, key=_keeper_sort_key)
+    keeper = ranked[0]
+    extras = ranked[1:]
+    # Rebuild status after digest verification so different audio stays uncertain.
+    rebuilt = _groups_from_tracks(group_key, refreshed, match_by_path=match_by_path)
+    status = rebuilt[0].get("status") if rebuilt else matched[0].get("status")
+    merged = {
+        "key": group_key,
+        "status": status,
+        "keeper": _serialize_member(keeper),
+        "duplicates": [
+            _serialize_member(
+                extra,
+                audio_match=match_by_path.get(
+                    extra["path"], compare_digests(keeper, extra)
+                ),
+            )
+            for extra in extras
+        ],
+    }
+    result = score_group(db, merged, force=force)
+    for pair in result.get("pairs") or []:
+        path_b = pair.get("path_b")
+        if path_b in match_by_path:
+            pair["audio_match"] = match_by_path[path_b]
+        else:
+            extra_row = db.get(path_b) if path_b else None
+            pair["audio_match"] = compare_digests(keeper, extra_row)
+    return result
+
+
+@router.post("/duplicates/verify")
+async def verify_duplicates(req: VerifyRequest, request: Request) -> dict:
+    return await asyncio.to_thread(_verify_sync, req.group_key, req.paths, request)
 
 
 @router.post("/duplicates/score")
-async def score_duplicates(req: ScoreRequest) -> dict:
+async def score_duplicates(req: ScoreRequest, request: Request) -> dict:
     if not _edition_advice_enabled():
         raise HTTPException(status_code=404, detail="Edition advice disabled")
-    return await asyncio.to_thread(_score_sync, req.group_key, req.force)
+    return await asyncio.to_thread(_score_sync, req.group_key, req.force, request)
 
 
 @router.post("/duplicates/clean")
-async def clean_duplicates(req: CleanRequest | None = Body(default=None)) -> dict:
+async def clean_duplicates(
+    request: Request, req: CleanRequest | None = Body(default=None)  # noqa: B008
+) -> dict:
     paths = None if req is None else req.paths
-    return await asyncio.to_thread(_clean_sync, paths)
+    return await asyncio.to_thread(_clean_sync, paths, request)
 
 
 @router.post("/duplicates/undo")
@@ -685,46 +964,44 @@ def undo_cleanup() -> dict:
     if not manifest.get("moved_files"):
         raise HTTPException(status_code=404, detail="Nothing to undo")
 
-    db = _get_db()
-    try:
-        restored = 0
-        failed = 0
-        errors: list[str] = []
+    db = library_db()
+    restored = 0
+    failed = 0
+    errors: list[str] = []
 
-        for entry in manifest["moved_files"]:
-            original_path = entry["original"]
-            staged_path = entry["staged"]
-            row = entry["db_row"]
+    for entry in manifest["moved_files"]:
+        original_path = entry["original"]
+        staged_path = entry["staged"]
+        row = entry["db_row"]
 
-            try:
-                os.makedirs(os.path.dirname(original_path), exist_ok=True)
-                shutil.move(staged_path, original_path)
-                db.record(
-                    path=row["path"],
-                    status=row["status"],
-                    isrc=row.get("isrc"),
-                    artist=row.get("artist"),
-                    title=row.get("title"),
-                    album=row.get("album"),
-                    duration=row.get("duration"),
-                    quality=row.get("quality"),
-                    fmt=row.get("format"),
-                    codec=row.get("codec"),
-                    metadata_complete=row.get("metadata_complete"),
-                    genre=row.get("genre"),
-                )
-                restored += 1
-            except Exception as exc:  # noqa: BLE001
-                failed += 1
-                errors.append(f"{original_path}: {exc}")
+        try:
+            os.makedirs(os.path.dirname(original_path), exist_ok=True)
+            shutil.move(staged_path, original_path)
+            db.record(
+                path=row["path"],
+                status=row["status"],
+                isrc=row.get("isrc"),
+                artist=row.get("artist"),
+                title=row.get("title"),
+                album=row.get("album"),
+                duration=row.get("duration"),
+                quality=row.get("quality"),
+                fmt=row.get("format"),
+                codec=row.get("codec"),
+                metadata_complete=row.get("metadata_complete"),
+                genre=row.get("genre"),
+            )
+            restored += 1
+        except Exception:
+            failed += 1
+            logger.exception("Failed to restore %s", original_path)
+            errors.append(f"{original_path}: restore failed")
 
-        db.commit()
+    db.commit()
 
-        # Remove the staging dir now that files are restored
-        staging_path = manifest.get("staging_path")
-        if staging_path:
-            shutil.rmtree(staging_path, ignore_errors=True)
+    # Remove the staging dir now that files are restored
+    staging_path = manifest.get("staging_path")
+    if staging_path:
+        shutil.rmtree(staging_path, ignore_errors=True)
 
-        return {"restored": restored, "failed": failed, "errors": errors}
-    finally:
-        db.close()
+    return {"restored": restored, "failed": failed, "errors": errors}

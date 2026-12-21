@@ -21,6 +21,27 @@ class PlaybackMixin:
             (now, nfc, nfd, stored),
         )
 
+    def latest_played_at(self, paths: list[str]) -> float | None:
+        """Most recent play timestamp across path spellings, or None."""
+        assert self._conn
+        if not paths:
+            return None
+        placeholders = ", ".join("?" * len(paths))
+        row = self._conn.execute(
+            f"SELECT MAX(played_at) FROM play_events WHERE path IN ({placeholders})",
+            paths,
+        ).fetchone()
+        return row[0] if row and row[0] else None
+
+    def set_waveform(self, path: str, display_json: str, hires_json: str) -> None:
+        """Cache extracted waveform peaks for one stored path."""
+        assert self._conn
+        self._conn.execute(
+            "UPDATE scanned SET waveform = ?, waveform_hires = ? WHERE path = ?",
+            (display_json, hires_json, path),
+        )
+        self.commit()
+
     def log_play_event(
         self,
         path: str | None = None,

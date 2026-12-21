@@ -337,10 +337,10 @@ def test_graceful_shutdown_helpers_cancel_scan_and_close_db_cache(tmp_path, monk
             upgrade._scan_state["cancel"] = prev_cancel
 
     monkeypatch.setattr(shared_db, "path_config_base", lambda: str(tmp_path))
-    shared_db._invalidate_db_cache()
+    shared_db.invalidate_library_db()
     db = shared_db.get_library_db()
     assert db._conn is not None
-    shared_db.shutdown_db_cache()
+    shared_db.shutdown_library_db()
     assert db._conn is None
 
 
@@ -350,11 +350,11 @@ def test_library_and_home_share_thread_local_db_instance(tmp_path, monkeypatch):
     from tidal_dl.gui.services import db as shared_db
 
     monkeypatch.setattr(library_api, "path_config_base", lambda: str(tmp_path))
-    monkeypatch.setattr(home_api, "path_config_base", lambda: str(tmp_path))
-    shared_db._invalidate_db_cache()
+    monkeypatch.setattr(shared_db, "path_config_base", lambda: str(tmp_path))
+    shared_db.invalidate_library_db()
     try:
-        lib_db = library_api._get_db()
-        home_db = home_api._get_db()
+        lib_db = library_api.library_db()
+        home_db = home_api.library_db()
         assert lib_db is home_db
     finally:
-        shared_db._invalidate_db_cache()
+        shared_db.invalidate_library_db()

@@ -16,6 +16,76 @@ from tidal_dl.helper.library_db import LibraryDB
 
 DURATIONS: dict[str, int] = {}
 
+_INDEX_ATTRS = frozenset({
+    "_scan_lock",
+    "_scan_running",
+    "_scan_progress",
+    "_reconcile_running",
+    "_reconcile_last_at",
+    "_reconcile_progress",
+    "_update_scan_progress",
+    "_update_reconcile_progress",
+    "_background_scan",
+    "_background_path_reconcile",
+    "_finish_album_scan",
+    "_reconcile_library_rows",
+    "scan_status",
+    "reconcile_status",
+    "request_scan",
+    "request_heal",
+    "writer_busy",
+    "run_scan_blocking",
+    "run_heal_blocking",
+})
+
+
+class LibraryIndexTestHandle:
+    """Expose the default LibraryIndex state plus module helpers as one fixture object."""
+
+    def __init__(self) -> None:
+        from tidal_dl.helper import library_index as module
+
+        object.__setattr__(self, "_module", module)
+        object.__setattr__(self, "_index", module.default_index)
+
+    def __getattr__(self, name: str):
+        index = object.__getattribute__(self, "_index")
+        if name in _INDEX_ATTRS or hasattr(index, name):
+            return getattr(index, name)
+        from tidal_dl.helper import release_enrichment
+
+        if hasattr(release_enrichment, name):
+            return getattr(release_enrichment, name)
+        module = object.__getattribute__(self, "_module")
+        if hasattr(module, name):
+            return getattr(module, name)
+        from tidal_dl.gui.api import library as library_api
+
+        return getattr(library_api, name)
+
+    def __setattr__(self, name: str, value) -> None:
+        if name in _INDEX_ATTRS:
+            setattr(object.__getattribute__(self, "_index"), name, value)
+            return
+        from tidal_dl.helper import release_enrichment
+
+        if name in {"schedule_album_enrichment", "background_album_enrichment", "enrich_candidates"}:
+            setattr(release_enrichment, name, value)
+            return
+        module = object.__getattribute__(self, "_module")
+        from tidal_dl.gui.api import library as library_api
+
+        if hasattr(module, name):
+            setattr(module, name, value)
+        if hasattr(library_api, name):
+            setattr(library_api, name, value)
+        if not hasattr(module, name) and not hasattr(library_api, name):
+            setattr(module, name, value)
+
+
+def index_test_handle() -> LibraryIndexTestHandle:
+    return LibraryIndexTestHandle()
+
 _SKIP_CHMOD = sys.platform == "win32" or getattr(os, "geteuid", lambda: 1)() == 0
 
 skip_unless_chmod_blocks = pytest.mark.skipif(

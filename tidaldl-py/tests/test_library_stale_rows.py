@@ -158,10 +158,10 @@ def test_library_search_and_recents_drop_unrooted_without_sync(tmp_path: Path, m
 
     monkeypatch.setattr(library_api, "Settings", FakeSettings)
     monkeypatch.setattr(library_api, "path_config_base", lambda: str(tmp_path))
-    monkeypatch.setattr(home_api, "path_config_base", lambda: str(tmp_path))
-    library_api._stale_purge_key = None
-    library_api._close_thread_db()
-    home_api._close_thread_db()
+    from tidal_dl.gui.services.db import invalidate_library_db, run_library_maintenance
+
+    invalidate_library_db()
+    run_library_maintenance(settings_cls=FakeSettings)
 
     recents = home_api.recent_plays(limit=20)
     recent_paths = {track["path"] for track in recents["tracks"]}
@@ -287,8 +287,9 @@ def test_library_search_survives_root_isdir_oserror(tmp_path: Path, monkeypatch)
     monkeypatch.setattr(library_api, "Settings", FakeSettings)
     monkeypatch.setattr(library_api, "path_config_base", lambda: str(tmp_path))
     monkeypatch.setattr(Path, "is_dir", boom)
-    library_api._stale_purge_key = None
-    library_api._close_thread_db()
+    from tidal_dl.gui.services.db import invalidate_library_db
+
+    invalidate_library_db()
 
     search = library_api.library_search(q="Keep", type="tracks", limit=20)
     titles = {track["name"] for track in search["tracks"]}
@@ -337,9 +338,15 @@ def test_scan_drops_outside_root_without_a_successful_walk(tmp_path: Path, monke
     class FakeSettings:
         data = SimpleNamespace(download_base_path=str(music), scan_paths="")
 
+    from tests.library_scan_support import index_test_handle
+
+    library_api = index_test_handle()
     monkeypatch.setattr(library_api, "Settings", FakeSettings)
     monkeypatch.setattr(library_api, "path_config_base", lambda: str(tmp_path))
-    monkeypatch.setattr(library_api, "_schedule_album_enrichment", lambda: None)
+    monkeypatch.setattr(
+        "tidal_dl.helper.release_enrichment.schedule_album_enrichment",
+        lambda: None,
+    )
 
     def explode_walk(*args, **kwargs):
         raise RuntimeError("scan interrupted")
@@ -365,3 +372,53 @@ def test_drop_stale_and_library_api_have_no_check_missing() -> None:
     library = Path(__file__).resolve().parents[1] / "tidal_dl" / "gui" / "api" / "library.py"
     assert "check_missing" not in scanner.read_text()
     assert "check_missing" not in library.read_text()
+
+
+def test_run_library_maintenance_skips_root_when_is_dir_raises(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Flaky is_dir() must not abort cleanup or purge rows under that root."""
+    import os
+
+    music = tmp_path / "music"
+    flaky = tmp_path / "Volumes" / "FlakyNAS"
+    keep = music / "Artist" / "Album" / "keep.flac"
+    flaky_keep = flaky / "NAS Artist" / "Album" / "nas-keep.flac"
+    leftover = tmp_path / "qa-cache" / "Sting" / "Night Watch.flac"
+    music.mkdir()
+    flaky.mkdir(parents=True)
+    _write_wav(keep)
+    _write_wav(flaky_keep)
+
+    db = LibraryDB(tmp_path / "library.db")
+    db.open()
+    _seed(db, keep, artist="Artist", title="Keep")
+    _seed(db, flaky_keep, artist="NAS Artist", title="NAS Keep")
+    _seed(db, leftover, artist="Sting", title="Night Watch")
+    db.commit()
+
+    class FakeSettings:
+        data = SimpleNamespace(
+            download_base_path=str(music),
+            scan_paths=str(flaky),
+        )
+
+    original = Path.is_dir
+    flaky_key = os.path.normpath(str(flaky))
+
+    def selective_is_dir(self) -> bool:
+        if os.path.normpath(os.path.expanduser(str(self))) == flaky_key:
+            raise OSError("nas flaked")
+        return original(self)
+
+    monkeypatch.setattr(Path, "is_dir", selective_is_dir)
+    from tidal_dl.gui.services.db import run_library_maintenance
+
+    run_library_maintenance(db, settings_cls=FakeSettings)
+
+    paths = db.known_paths()
+    db.close()
+
+    assert str(keep) in paths
+    assert str(flaky_keep) in paths
+    assert str(leftover) not in paths

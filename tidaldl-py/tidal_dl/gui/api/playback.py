@@ -304,8 +304,7 @@ def get_waveform(path: str = Query(..., description="Absolute path to audio file
     """
     from tidal_dl.gui.api.library import _path_in_library, _trusted_library_path
     from tidal_dl.gui.security import resolve_local_audio_path
-    from tidal_dl.helper.library_db import LibraryDB
-    from tidal_dl.helper.path import path_config_base
+    from tidal_dl.gui.services.db import library_db
     from tidal_dl.helper.waveform import extract_both, peaks_from_json, peaks_to_json
 
     allowed = get_download_paths()
@@ -321,8 +320,7 @@ def get_waveform(path: str = Query(..., description="Absolute path to audio file
             raise HTTPException(status_code=400, detail="Invalid path")
         validated_path = resolution.path
 
-    db = LibraryDB(Path(path_config_base()) / "library.db")
-    db.open()
+    db = library_db()
     try:
         row = db.get(path) or db.get(str(validated_path))
         stored_path = row["path"] if row and row.get("path") else str(validated_path)
@@ -336,13 +334,9 @@ def get_waveform(path: str = Query(..., description="Absolute path to audio file
         # Not cached — extract on demand (single ffmpeg decode) and store
         both = extract_both(validated_path)
         if both:
-            db._conn.execute(
-                "UPDATE scanned SET waveform = ?, waveform_hires = ? WHERE path = ?",
-                (peaks_to_json(both[0]), peaks_to_json(both[1]), stored_path),
-            )
-            db.commit()
+            db.set_waveform(stored_path, peaks_to_json(both[0]), peaks_to_json(both[1]))
     finally:
-        db.close()
+        db.release_transaction()
 
     if not both:
         raise HTTPException(status_code=404, detail="Could not extract waveform")

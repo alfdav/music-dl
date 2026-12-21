@@ -8,7 +8,9 @@ import wave
 from pathlib import Path
 from types import SimpleNamespace
 
+from tests.library_scan_support import index_test_handle
 from tidal_dl.helper.library_db import LibraryDB
+from tidal_dl.helper.library_index import default_index
 
 
 def _write_wav(path: Path, *, frames: int = 44100, extra: bytes = b"") -> Path:
@@ -516,7 +518,7 @@ class TestUnreadableDirectory:
 
 class TestScanFingerprintRegression:
     def test_background_scan_does_not_skip_nested_move(self, tmp_path, monkeypatch):
-        import tidal_dl.gui.api.library as library_api
+        library_api = index_test_handle()
 
         root = tmp_path / "Music"
         src = root / "deep" / "nested" / "album" / "track.wav"
@@ -528,8 +530,8 @@ class TestScanFingerprintRegression:
 
         monkeypatch.setattr(library_api, "Settings", FakeSettings)
         monkeypatch.setattr(library_api, "path_config_base", lambda: str(tmp_path))
-        monkeypatch.setattr(library_api, "_schedule_album_enrichment", lambda: None)
-        monkeypatch.setattr(library_api, "_album_cards", lambda db, *args, **kwargs: [])
+        monkeypatch.setattr(library_api, "schedule_album_enrichment", lambda: None)
+        monkeypatch.setattr("tidal_dl.helper.release_gallery.ReleaseGallery.regroup", lambda *args, **kwargs: ())
         monkeypatch.setattr("tidal_dl.helper.waveform.extract_both", lambda path: None)
         monkeypatch.setattr(library_api, "_has_local_art", lambda path: False)
         monkeypatch.setattr(
@@ -577,7 +579,7 @@ class TestPlaybackBackstop:
     def _playback_client(self, tmp_path, monkeypatch, root):
         from fastapi.testclient import TestClient
 
-        import tidal_dl.gui.api.library as library_api
+        library_api = index_test_handle()
         import tidal_dl.gui.api.playback as playback_api
         from tidal_dl.gui import create_app
 
@@ -595,7 +597,7 @@ class TestPlaybackBackstop:
 
         monkeypatch.setattr(threading.Thread, "__init__", patched_thread_init)
         monkeypatch.setattr(playback_api, "get_download_paths", lambda: [str(root)])
-        monkeypatch.setattr(library_api, "_schedule_album_enrichment", lambda: None)
+        monkeypatch.setattr(library_api, "schedule_album_enrichment", lambda: None)
         monkeypatch.setattr("tidal_dl.helper.waveform.extract_both", lambda path: None)
         monkeypatch.setattr(library_api, "_has_local_art", lambda path: False)
         monkeypatch.setattr(
@@ -696,7 +698,7 @@ class TestPlaybackBackstop:
                 walk_calls += 1
                 raise AssertionError("GET playback must not sync-reconcile")
 
-        monkeypatch.setattr(library_api, "request_path_reconcile", boom)
+        monkeypatch.setattr(library_api, "request_heal", boom)
         monkeypatch.setattr(library_api, "_path_reconciler", lambda db, scan_dirs: SpyReconciler())
         with client:
             resp = client.get(
@@ -726,7 +728,7 @@ class TestPlaybackBackstop:
             reconcile_calls.append(kwargs)
             return {"status": "started"}
 
-        monkeypatch.setattr(library_api, "request_path_reconcile", track_reconcile)
+        monkeypatch.setattr(library_api, "request_heal", track_reconcile)
         with client:
             resp = client.get(
                 "/api/playback/local",
@@ -755,7 +757,7 @@ class TestPlaybackBackstop:
                 walk_calls += 1
                 raise AssertionError("walk should not run")
 
-        monkeypatch.setattr(library_api, "request_path_reconcile", boom)
+        monkeypatch.setattr(library_api, "request_heal", boom)
         monkeypatch.setattr(library_api, "_path_reconciler", lambda db, scan_dirs: SpyReconciler())
         with client:
             for _ in range(5):
@@ -792,7 +794,7 @@ class TestPlaybackBackstop:
             reconcile_calls += 1
             return {"status": "started"}
 
-        monkeypatch.setattr(library_api, "request_path_reconcile", boom)
+        monkeypatch.setattr(library_api, "request_heal", boom)
         attacks = [
             str(root / ".." / "secret.flac"),
             str(root) + "/%2e%2e/secret.flac",
@@ -829,7 +831,7 @@ class TestPlaybackBackstop:
         orig_init = threading.Thread.__init__
 
         def patched_thread_init(self, *args, **kwargs):
-            if kwargs.get("target") is library_api._background_path_reconcile:
+            if getattr(kwargs.get("target"), "__name__", "") == "_background_path_reconcile":
                 kwargs = dict(kwargs, target=lambda: None)
             if kwargs.get("name") == "library-path-reconcile":
                 kwargs = dict(kwargs, target=lambda: None)
@@ -866,7 +868,7 @@ class TestReconcileApi:
         assert "phase" in data
 
     def test_manual_refresh_forces_reconcile(self, monkeypatch):
-        import tidal_dl.gui.api.library as library_api
+        library_api = index_test_handle()
 
         calls = []
 
@@ -874,12 +876,15 @@ class TestReconcileApi:
             calls.append(force)
             return {"status": "started"}
 
-        monkeypatch.setattr(library_api, "request_path_reconcile", capture)
-        assert library_api.reconcile_library_paths(force=True) == {"status": "started"}
+        monkeypatch.setattr(library_api, "request_heal", capture)
+        request = SimpleNamespace(
+            app=SimpleNamespace(state=SimpleNamespace(library_index=default_index))
+        )
+        assert library_api.reconcile_library_paths(request, force=True) == {"status": "started"}
         assert calls == [True]
 
     def test_focus_and_unforced_post_keep_debounce(self, monkeypatch):
-        import tidal_dl.gui.api.library as library_api
+        library_api = index_test_handle()
 
         calls = []
 
@@ -887,13 +892,16 @@ class TestReconcileApi:
             calls.append(force)
             return {"status": "debounced"}
 
-        monkeypatch.setattr(library_api, "request_path_reconcile", capture)
-        assert library_api.reconcile_library_paths() == {"status": "debounced"}
-        assert library_api.reconcile_library_paths(force=False) == {"status": "debounced"}
+        monkeypatch.setattr(library_api, "request_heal", capture)
+        request = SimpleNamespace(
+            app=SimpleNamespace(state=SimpleNamespace(library_index=default_index))
+        )
+        assert library_api.reconcile_library_paths(request) == {"status": "debounced"}
+        assert library_api.reconcile_library_paths(request, force=False) == {"status": "debounced"}
         assert calls == [False, False]
 
     def test_http_refresh_query_forces_focus_does_not(self, client, monkeypatch):
-        import tidal_dl.gui.api.library as library_api
+        library_api = index_test_handle()
 
         calls = []
 
@@ -901,7 +909,7 @@ class TestReconcileApi:
             calls.append(force)
             return {"status": "started"}
 
-        monkeypatch.setattr(library_api, "request_path_reconcile", capture)
+        monkeypatch.setattr(library_api, "request_heal", capture)
         unforced = client.post("/api/library/reconcile", headers=client._headers)
         forced = client.post("/api/library/reconcile?force=true", headers=client._headers)
         assert unforced.status_code == 200
@@ -915,10 +923,10 @@ class TestReconcileApi:
         assert "api('/library/reconcile?force=true', { method: 'POST' })" in source
         assert source.count("api('/library/reconcile', { method: 'POST' })") >= 2
         gui_init = Path(__file__).resolve().parents[1] / "tidal_dl" / "gui" / "__init__.py"
-        assert "request_path_reconcile()" in gui_init.read_text()
-        assert "request_path_reconcile(force=False)" in Path(
-            library_api.__file__
-        ).read_text()
+        assert "request_heal()" in gui_init.read_text()
+        from tidal_dl.helper import library_index as index_module
+
+        assert "def request_heal" in Path(index_module.__file__).read_text()
 
 
 def _album_identities(old_dir: str, new_dir: str, names: list[str], *, size: int = 1000):
@@ -1236,7 +1244,7 @@ class TestRemountAndRestoreGuards:
 
     def test_reconcile_and_scan_do_not_delete_vanished_in_root_rows(self):
         rec = Path(__file__).resolve().parents[1] / "tidal_dl" / "helper" / "library_reconcile.py"
-        scan = Path(__file__).resolve().parents[1] / "tidal_dl" / "gui" / "api" / "library.py"
+        scan = Path(__file__).resolve().parents[1] / "tidal_dl" / "helper" / "library_index.py"
         rec_src = rec.read_text()
         scan_src = scan.read_text()
         assert "db.remove(" not in rec_src
@@ -1247,7 +1255,7 @@ class TestRemountAndRestoreGuards:
         assert "db.mark_missing" in scan_src
 
     def test_scan_clears_missing_when_file_returns(self, tmp_path, monkeypatch):
-        import tidal_dl.gui.api.library as library_api
+        library_api = index_test_handle()
 
         root = tmp_path / "Music"
         path = root / "A" / "song.wav"
@@ -1268,8 +1276,8 @@ class TestRemountAndRestoreGuards:
 
         monkeypatch.setattr(library_api, "Settings", FakeSettings)
         monkeypatch.setattr(library_api, "path_config_base", lambda: str(tmp_path))
-        monkeypatch.setattr(library_api, "_schedule_album_enrichment", lambda: None)
-        monkeypatch.setattr(library_api, "_album_cards", lambda db, *args, **kwargs: [])
+        monkeypatch.setattr(library_api, "schedule_album_enrichment", lambda: None)
+        monkeypatch.setattr("tidal_dl.helper.release_gallery.ReleaseGallery.regroup", lambda *args, **kwargs: ())
         monkeypatch.setattr("tidal_dl.helper.waveform.extract_both", lambda path: None)
         monkeypatch.setattr(library_api, "_has_local_art", lambda path: False)
         monkeypatch.setattr(
@@ -1300,7 +1308,7 @@ class TestRemountAndRestoreGuards:
         db.close()
 
     def test_scan_migrate_populates_playback_cache(self, tmp_path, monkeypatch):
-        import tidal_dl.gui.api.library as library_api
+        library_api = index_test_handle()
 
         root = tmp_path / "Music"
         src = root / "A" / "song.wav"
@@ -1321,8 +1329,8 @@ class TestRemountAndRestoreGuards:
 
         monkeypatch.setattr(library_api, "Settings", FakeSettings)
         monkeypatch.setattr(library_api, "path_config_base", lambda: str(tmp_path))
-        monkeypatch.setattr(library_api, "_schedule_album_enrichment", lambda: None)
-        monkeypatch.setattr(library_api, "_album_cards", lambda db, *args, **kwargs: [])
+        monkeypatch.setattr(library_api, "schedule_album_enrichment", lambda: None)
+        monkeypatch.setattr("tidal_dl.helper.release_gallery.ReleaseGallery.regroup", lambda *args, **kwargs: ())
         monkeypatch.setattr("tidal_dl.helper.waveform.extract_both", lambda path: None)
         monkeypatch.setattr(library_api, "_has_local_art", lambda path: False)
         monkeypatch.setattr(
@@ -1674,7 +1682,7 @@ class TestArtistAlbumLayoutHeal:
 
 class TestPlayabilityHonesty:
     def test_dead_index_path_is_not_presented_as_playable_local(self, tmp_path, monkeypatch):
-        import tidal_dl.gui.api.library as library_api
+        library_api = index_test_handle()
 
         root = tmp_path / "Music"
         dead = root / "Artist One" / "First Album" / "01 - Song.wav"
@@ -1692,8 +1700,7 @@ class TestPlayabilityHonesty:
 
         monkeypatch.setattr(library_api, "Settings", FakeSettings)
         monkeypatch.setattr(library_api, "path_config_base", lambda: str(tmp_path))
-        monkeypatch.setattr(library_api, "_library_db", lambda: db)
-        monkeypatch.setattr(library_api, "_get_db", lambda: db)
+        monkeypatch.setattr(library_api, "library_db", lambda: db)
 
         track = library_api._db_row_to_track(dict(db.get(str(dead))))
         assert track["is_local"] is False
@@ -1715,7 +1722,7 @@ class TestPlayabilityHonesty:
         db.close()
 
     def test_live_file_does_not_emit_leftover_missing_since(self, tmp_path, monkeypatch):
-        import tidal_dl.gui.api.library as library_api
+        library_api = index_test_handle()
 
         root = tmp_path / "Music"
         live = root / "Artist One" / "First Album" / "01 - Song.wav"
@@ -1737,8 +1744,7 @@ class TestPlayabilityHonesty:
 
         monkeypatch.setattr(library_api, "Settings", FakeSettings)
         monkeypatch.setattr(library_api, "path_config_base", lambda: str(tmp_path))
-        monkeypatch.setattr(library_api, "_library_db", lambda: db)
-        monkeypatch.setattr(library_api, "_get_db", lambda: db)
+        monkeypatch.setattr(library_api, "library_db", lambda: db)
 
         track = library_api._db_row_to_track(dict(db.get(str(live))))
         assert track["is_local"] is True
@@ -1747,7 +1753,7 @@ class TestPlayabilityHonesty:
         db.close()
 
     def test_library_surfaces_heal_then_serve_nested_layout(self, tmp_path, monkeypatch):
-        import tidal_dl.gui.api.library as library_api
+        library_api = index_test_handle()
 
         root = tmp_path / "Music"
         old = root / "Artist One" / "Artist One - First Album" / "01 - Song.wav"
@@ -1766,8 +1772,7 @@ class TestPlayabilityHonesty:
 
         monkeypatch.setattr(library_api, "Settings", FakeSettings)
         monkeypatch.setattr(library_api, "path_config_base", lambda: str(tmp_path))
-        monkeypatch.setattr(library_api, "_library_db", lambda: db)
-        monkeypatch.setattr(library_api, "_get_db", lambda: db)
+        monkeypatch.setattr(library_api, "library_db", lambda: db)
 
         track = library_api._db_row_to_track(db.get(str(old)))
         search = library_api.library_search(q="Song", type="tracks", limit=20)
@@ -1787,7 +1792,7 @@ class TestPlayabilityHonesty:
         db.close()
 
     def test_playback_cheap_layout_heal_serves_without_full_reconcile(self, tmp_path, monkeypatch):
-        import tidal_dl.gui.api.library as library_api
+        library_api = index_test_handle()
 
         root = tmp_path / "Music"
         old = root / "Artist One" / "Artist One - First Album" / "01 - Song.wav"
@@ -1808,7 +1813,7 @@ class TestPlayabilityHonesty:
             reconcile_calls += 1
             return {"status": "started"}
 
-        monkeypatch.setattr(library_api, "request_path_reconcile", boom)
+        monkeypatch.setattr(library_api, "request_heal", boom)
         with client:
             resp = client.get(
                 "/api/playback/local",
@@ -1825,7 +1830,7 @@ class TestPlayabilityHonesty:
 
     def test_playback_serves_when_request_heal_returns_healed(self, tmp_path, monkeypatch):
         """Cheap heal inside request_playback_path_heal must serve, not 403."""
-        import tidal_dl.gui.api.library as library_api
+        library_api = index_test_handle()
         import tidal_dl.helper.library_reconcile as reconcile
 
         root = tmp_path / "Music"
@@ -1858,7 +1863,7 @@ class TestPlayabilityHonesty:
         self, tmp_path, monkeypatch,
     ):
         """Any heal success with a live dest must serve, not only status=healed."""
-        import tidal_dl.gui.api.library as library_api
+        library_api = index_test_handle()
         import tidal_dl.helper.library_reconcile as reconcile
 
         root = tmp_path / "Music"
@@ -1889,7 +1894,7 @@ class TestPlayabilityHonesty:
 
     def test_home_recent_does_not_stamp_local_when_file_is_missing(self, tmp_path, monkeypatch):
         import tidal_dl.gui.api.home as home_api
-        import tidal_dl.gui.api.library as library_api
+        library_api = index_test_handle()
 
         root = tmp_path / "Music"
         dead = root / "Artist One" / "First Album" / "01 - Song.wav"
@@ -1904,10 +1909,8 @@ class TestPlayabilityHonesty:
 
         monkeypatch.setattr(library_api, "Settings", FakeSettings)
         monkeypatch.setattr(library_api, "path_config_base", lambda: str(tmp_path))
-        monkeypatch.setattr(library_api, "_library_db", lambda: db)
-        monkeypatch.setattr(library_api, "_get_db", lambda: db)
-        monkeypatch.setattr(home_api, "path_config_base", lambda: str(tmp_path))
-        monkeypatch.setattr(home_api, "_get_db", lambda: db)
+        monkeypatch.setattr(library_api, "library_db", lambda: db)
+        monkeypatch.setattr(home_api, "library_db", lambda: db)
 
         recent = home_api.recent_plays(limit=10)
         track = recent["tracks"][0]
@@ -1929,7 +1932,7 @@ class TestPlayabilityHonesty:
             duration=1, with_identity=False, isrc="ISRCHEAL1",
         )
 
-        monkeypatch.setattr(search_api, "_get_library_db", lambda: db)
+        monkeypatch.setattr(search_api, "library_db", lambda: db)
 
         result = search_api._serialize_track(SimpleNamespace(
             id=7,

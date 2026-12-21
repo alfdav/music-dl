@@ -40,21 +40,7 @@ def _seed_library_db(base_dir: Path) -> None:
 
 
 def _reset_db_cache(module) -> None:
-    invalidate = getattr(module, "_invalidate_db_cache", None)
-    if callable(invalidate):
-        invalidate()
-        return
-
-    if hasattr(module, "_db"):
-        db = getattr(module, "_db")
-        if db is not None:
-            try:
-                db.close()
-            except Exception:
-                pass
-        module._db = None
-    if hasattr(module, "_db_opened_at"):
-        module._db_opened_at = 0
+    shared_db_service.invalidate_library_db()
 
 
 def _concurrent_get_db_error(module, query, attempts: int = 12):
@@ -66,7 +52,7 @@ def _concurrent_get_db_error(module, query, attempts: int = 12):
         def worker() -> None:
             try:
                 barrier.wait(timeout=5)
-                getter = getattr(module, "_get_db", None) or module.get_library_db
+                getter = getattr(module, "library_db", None) or module.get_library_db
                 db = getter()
                 query(db)
             except BaseException as exc:  # pragma: no cover - failure path only
@@ -86,7 +72,7 @@ def _concurrent_get_db_error(module, query, attempts: int = 12):
 
 
 def test_library_api_get_db_is_thread_safe(tmp_path, monkeypatch):
-    monkeypatch.setattr(library_api, "path_config_base", lambda: str(tmp_path))
+    monkeypatch.setattr(shared_db_service, "path_config_base", lambda: str(tmp_path))
     _seed_library_db(tmp_path)
 
     error = _concurrent_get_db_error(
@@ -98,7 +84,7 @@ def test_library_api_get_db_is_thread_safe(tmp_path, monkeypatch):
 
 
 def test_home_api_get_db_is_thread_safe(tmp_path, monkeypatch):
-    monkeypatch.setattr(home_api, "path_config_base", lambda: str(tmp_path))
+    monkeypatch.setattr(shared_db_service, "path_config_base", lambda: str(tmp_path))
     _seed_library_db(tmp_path)
 
     error = _concurrent_get_db_error(home_api, lambda db: db.all_tracks())
@@ -119,16 +105,16 @@ def test_shared_gui_db_service_is_thread_safe(tmp_path, monkeypatch):
 
 
 def test_library_api_invalidation_reopens_other_threads_on_next_access(tmp_path, monkeypatch):
-    monkeypatch.setattr(library_api, "path_config_base", lambda: str(tmp_path))
+    monkeypatch.setattr(shared_db_service, "path_config_base", lambda: str(tmp_path))
     _seed_library_db(tmp_path)
     _reset_db_cache(library_api)
 
-    first = library_api._get_db()
+    first = library_api.library_db()
 
     invalidated = threading.Event()
 
     def invalidate_from_other_thread() -> None:
-        library_api._invalidate_db_cache()
+        shared_db_service.invalidate_library_db()
         invalidated.set()
 
     worker = threading.Thread(target=invalidate_from_other_thread)
@@ -137,7 +123,7 @@ def test_library_api_invalidation_reopens_other_threads_on_next_access(tmp_path,
 
     assert invalidated.is_set()
 
-    second = library_api._get_db()
+    second = library_api.library_db()
 
     assert second is not first
     assert first._conn is None

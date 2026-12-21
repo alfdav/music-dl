@@ -19,9 +19,9 @@ from tidal_dl.helper.local_identity import (
     finish_stamp,
     fold_identity,
     match_local_row,
-    recording_title,
     stamp_track,
 )
+from tidal_dl.helper.release_identity import base_title, edition_tokens, fold, recording_title
 
 # Generic accent pairs (not one live album). Catalog/Tidal form vs tag/DB form.
 _ACCENT_ARTIST_PAIRS = (
@@ -82,11 +82,11 @@ def _tidal_album(album_id: int, name: str, artist: str, tracks: list):
 
 
 def _patch_search_db(monkeypatch, db: LibraryDB) -> None:
-    monkeypatch.setattr(search_api, "_get_library_db", lambda: db)
+    monkeypatch.setattr(search_api, "library_db", lambda: db)
 
 
 def _patch_album_lookup(monkeypatch, db: LibraryDB, tidal_album) -> None:
-    monkeypatch.setattr(albums_api, "_get_library_db", lambda: db)
+    monkeypatch.setattr(albums_api, "library_db", lambda: db)
     fake_session = SimpleNamespace(
         check_login=lambda: True,
         search=lambda query, models=None, limit=20: {"albums": [tidal_album]},
@@ -1669,3 +1669,24 @@ def test_album_lookup_joined_album_artist_does_not_steal_greatest_hits_isrc(tmp_
     assert by_name["Static"]["is_local"] is False
     assert by_name["Static"].get("local_path") in (None, "")
     db.close()
+
+
+def test_edition_tokens_canonicalizes_new_mixes_and_preserves_existing():
+    """Expanded edition lexicon normalizes alternate mixes, live/acoustic, spatial, and clean/explicit."""
+    assert edition_tokens("Album (Drumless)") == frozenset({"drumless"})
+    assert edition_tokens("Concierto (En Vivo)") == frozenset({"live"})
+    assert edition_tokens("MTV Unplugged") == frozenset({"acoustic"})
+    assert edition_tokens("Album (Atmos)") == frozenset({"spatial"})
+    assert edition_tokens("Album [Spatial Audio]") == frozenset({"spatial"})
+    assert edition_tokens("Album (Dolby Atmos)") == frozenset({"spatial"})
+    assert edition_tokens("Track (Clean)") == frozenset({"clean"})
+    assert edition_tokens("Track [Explicit]") == frozenset({"explicit"})
+
+    # Backward compatibility: existing synonyms, phrases, 4-digit years, and word boundaries.
+    assert edition_tokens("25 Aniversario (Remasterizado 2024) [Radio Edit]") == frozenset(
+        {"anniversary", "remaster", "2024", "radio edit"}
+    )
+    assert edition_tokens("Atmosphere") == frozenset()
+    assert edition_tokens("Cleaners") == frozenset()
+    assert fold("Canción—VIVA") == "cancion viva"
+    assert base_title("Album (En Vivo) [Remaster]") == "album"

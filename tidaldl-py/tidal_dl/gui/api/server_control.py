@@ -72,29 +72,28 @@ def _worker_section(jobs) -> dict | None:
         return None
 
 
-def _scan_sections() -> tuple[dict | None, dict | None]:
+def _scan_sections(index=None) -> tuple[dict | None, dict | None]:
     try:
-        from tidal_dl.gui.api import library as library_api
+        if index is None:
+            from tidal_dl.helper.library_index import default_index
 
-        with library_api._scan_lock:
-            running = library_api._scan_running
-            progress = dict(library_api._scan_progress)
-            reconciling = library_api._reconcile_running
-            reconcile_progress = dict(library_api._reconcile_progress)
+            index = default_index
+        scan_state = index.scan_status()
+        reconcile_state = index.reconcile_status()
     except Exception:  # noqa: BLE001
         return None, None
     scan = {
-        "running": bool(running),
-        "phase": progress.get("phase"),
-        "scanned": int(progress.get("scanned") or 0),
-        "total": int(progress.get("total") or 0),
-        "error": bool(progress.get("error")),
+        "running": bool(scan_state.get("scanning")),
+        "phase": scan_state.get("phase"),
+        "scanned": int(scan_state.get("scanned") or 0),
+        "total": int(scan_state.get("total") or 0),
+        "error": bool(scan_state.get("error")),
         "last_success_at": None,
     }
     reconcile = {
-        "running": bool(reconciling),
-        "phase": reconcile_progress.get("phase"),
-        "error": bool(reconcile_progress.get("error")),
+        "running": bool(reconcile_state.get("reconciling")),
+        "phase": reconcile_state.get("phase"),
+        "error": bool(reconcile_state.get("error")),
         "last_success_at": None,
     }
     return scan, reconcile
@@ -153,7 +152,7 @@ def _safe_diagnostics(request: Request) -> dict:
     db_exists = library_db_path.is_file()
     jobs = getattr(request.app.state, "download_jobs", None)
     workers = _worker_section(jobs)
-    scan, reconcile = _scan_sections()
+    scan, reconcile = _scan_sections(getattr(request.app.state, "library_index", None))
 
     # The worker may keep its queue in a database other than the library one.
     job_db_path = Path(getattr(jobs, "_db_path", library_db_path))

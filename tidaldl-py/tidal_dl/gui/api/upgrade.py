@@ -9,7 +9,6 @@ import os
 import re
 import threading
 import time
-from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query, Request
@@ -17,11 +16,10 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
 from tidal_dl.constants import TIER_RANK
+from tidal_dl.gui.services.db import library_db
 from tidal_dl.gui.services.job_models import UpgradeJobInput
 from tidal_dl.gui.services.upgrade_jobs import tier_rank_for_quality as _tier_rank_for_quality
-from tidal_dl.helper.library_db import LibraryDB
 from tidal_dl.helper.library_db.utils import local_quality_label
-from tidal_dl.helper.path import path_config_base
 
 
 def _norm(s: str) -> str:
@@ -171,13 +169,6 @@ def _scan_broadcast(event: dict) -> None:
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
-
-
-def _get_db() -> LibraryDB:
-    """Open and return a LibraryDB connection."""
-    db = LibraryDB(Path(path_config_base()) / "library.db")
-    db.open()
-    return db
 
 
 def _probe_tidal_isrc(
@@ -352,7 +343,7 @@ def probe_isrcs(req: ProbeRequest) -> dict:
     tidal = Tidal()
     session = tidal.session
 
-    db = _get_db()
+    db = library_db()
     try:
         # Check cache for all ISRCs unless caller explicitly forces a refresh
         cached = {} if req.force else db.get_probes_batch(req.isrcs)
@@ -366,12 +357,7 @@ def probe_isrcs(req: ProbeRequest) -> dict:
         # Look up title/artist for cache misses from scanned table
         isrc_meta: dict[str, tuple[str, str]] = {}
         if misses:
-            assert db._conn
-            ph = ",".join("?" for _ in misses)
-            rows = db._conn.execute(
-                f"SELECT isrc, title, artist FROM scanned WHERE isrc IN ({ph})", misses
-            ).fetchall()
-            for r in rows:
+            for r in db.tracks_by_isrcs(misses):
                 isrc_meta[r["isrc"]] = (r["title"] or "", r["artist"] or "")
 
         # Reads are done. Network probes must not run inside a SQLite transaction:
@@ -440,7 +426,7 @@ def probe_isrcs(req: ProbeRequest) -> dict:
 
         return {"results": results}
     finally:
-        db.close()
+        db.release_transaction()
 
 
 @router.post("/upgrade/probe-by-meta")
@@ -456,7 +442,7 @@ def probe_by_meta(req: ProbeByMetaRequest) -> dict:
     tidal = Tidal()
     session = tidal.session
 
-    db = _get_db()
+    db = library_db()
     try:
         durations: list[int] = []
         for item in req.tracks:
@@ -496,25 +482,16 @@ def probe_by_meta(req: ProbeByMetaRequest) -> dict:
             with db.write_transaction(immediate=True):
                 for isrc, tidal_track_id, max_quality in pending:
                     db.set_probe(isrc, tidal_track_id, max_quality)
+        return {"results": results}
     finally:
-        db.close()
-
-    return {"results": results}
+        db.release_transaction()
 
 
 @router.delete("/upgrade/probes")
 def purge_probes() -> dict:
     """Clear all cached Tidal quality probes so the next scan re-probes fresh."""
-    db = LibraryDB(Path(path_config_base()) / "library.db")
-    db.open()
-    try:
-        assert db._conn
-        cur = db._conn.execute("DELETE FROM quality_probes")
-        deleted = cur.rowcount
-        db.commit()
-    finally:
-        db.close()
-    return {"deleted": deleted}
+    db = library_db()
+    return {"deleted": db.clear_probes()}
 
 
 @router.post("/upgrade/start")
@@ -535,7 +512,7 @@ def start_upgrade(req: UpgradeStartRequest, request: Request) -> dict:
     settings = Settings()
     target_quality = getattr(settings.data, "upgrade_target_quality", "HI_RES_LOSSLESS")
 
-    db = _get_db()
+    db = library_db()
     try:
         track_ids: list[int] = []
         upgrade_map: dict[int, str] = {}  # tidal_track_id -> old_path
@@ -606,7 +583,7 @@ def start_upgrade(req: UpgradeStartRequest, request: Request) -> dict:
                 upgrade_map[tid] = path
                 request_quality[tid] = _request_upgrade_quality(probe["max_quality"], target_quality)
     finally:
-        db.close()
+        db.release_transaction()
 
     if track_ids:
         items = [
@@ -699,7 +676,7 @@ def _start_bulk_scan(cancel_event: threading.Event) -> None:
 
     db = None
     try:
-        db = _get_db()
+        db = library_db()
         settings = Settings()
         target_quality = getattr(settings.data, "upgrade_target_quality", "HI_RES_LOSSLESS")
         target_rank = TIER_RANK.get(target_quality, 4)
@@ -881,7 +858,7 @@ def _start_bulk_scan(cancel_event: threading.Event) -> None:
             _scan_state["running"] = False
             _scan_state["cancel"] = None
         if db:
-            db.close()
+            db.release_transaction()
 
 
 def _rebuild_results_from_db() -> list[dict]:
@@ -890,7 +867,7 @@ def _rebuild_results_from_db() -> list[dict]:
     Called when _scan_state is idle (e.g. after server restart) to avoid
     forcing the user to re-scan. Returns the same structure as a live scan.
     """
-    db = _get_db()
+    db = library_db()
     try:
         all_tracks = db.upgradeable_tracks()
         all_isrcs = [t["isrc"] for t in all_tracks if t.get("isrc")]
@@ -927,7 +904,7 @@ def _rebuild_results_from_db() -> list[dict]:
                 })
         return results
     finally:
-        db.close()
+        db.release_transaction()
 
 
 @router.get("/upgrade/scan/status")
@@ -1006,7 +983,7 @@ def upgrade_status(isrcs: str = Query("", description="Comma-separated ISRCs, ma
     if len(isrc_list) > 100:
         raise HTTPException(status_code=400, detail="Maximum 100 ISRCs")
 
-    db = _get_db()
+    db = library_db()
     try:
         cached = db.get_probes_batch(isrc_list)
         local_rows: list[dict] = []
@@ -1037,4 +1014,4 @@ def upgrade_status(isrcs: str = Query("", description="Comma-separated ISRCs, ma
                 })
         return {"results": results}
     finally:
-        db.close()
+        db.release_transaction()

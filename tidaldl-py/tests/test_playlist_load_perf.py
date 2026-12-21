@@ -692,7 +692,7 @@ def test_first_page_stamp_stays_fast_on_a_large_library(monkeypatch, clear_singl
     playlist = SlowTidalPlaylist(_make_tracks(50), latency=0.0)
     session = SlowTidalSession(playlist, latency=0.0)
     monkeypatch.setattr(playlists_api, "get_tidal", lambda: _tidal_wrapper(session))
-    monkeypatch.setattr(playlists_api, "_get_playlist_db", lambda: db)
+    _patch_playlist_library_db(monkeypatch, playlists_api, db)
     playlists_api._playlist_tracks_cache.clear()
 
     t0 = time.perf_counter()

@@ -41,11 +41,34 @@ class BrowseMixin:
                 FROM scanned s
                 WHERE {where}
                 GROUP BY artist
-                ORDER BY artist COLLATE NOCASE ASC
+                ORDER BY CASE
+                    WHEN artist IS NULL OR trim(artist) = '' OR lower(trim(artist)) = 'unknown artist'
+                    THEN 1 ELSE 0
+                END ASC, artist COLLATE NOCASE ASC
                 LIMIT ? OFFSET ?""",
             params + [limit, offset],
         ).fetchall()
         return [dict(r) for r in rows], total
+
+    def artist_search_counts(self, query: str, limit: int) -> list[dict]:
+        """Artist rows matching a substring, with track/album counts and a cover."""
+        assert self._conn
+        like = f"%{query.strip()}%"
+        rows = self._conn.execute(
+            f"""SELECT s.artist, COUNT(*) as track_count, COUNT(DISTINCT album) as album_count,
+                      MIN(s.path) as cover_path,
+                      (SELECT s2.art_available FROM scanned s2
+                       WHERE s2.artist = s.artist AND s2.status != 'unreadable'
+                         AND s2.missing_since IS NULL
+                         AND {visible_scanned_path_sql("s2.path")}
+                       ORDER BY s2.path ASC LIMIT 1) as cover_art_available
+               FROM scanned s
+               WHERE artist LIKE ? AND status != 'unreadable' AND missing_since IS NULL
+                 AND {visible_scanned_path_sql("s.path")}
+               GROUP BY artist ORDER BY track_count DESC LIMIT ?""",
+            (like, limit),
+        ).fetchall()
+        return [dict(row) for row in rows]
 
     def stamped_album_summaries(self) -> list[dict]:
         """Return lightweight release summaries for stage-1 gallery filtering and sorting."""
