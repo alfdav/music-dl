@@ -42,6 +42,8 @@ _LOSSLESS_CODECS = frozenset({"flac", "alac", "pcm", "wav", "aiff"})
 _LOSSY_CODECS = frozenset({"aac", "mp3", "ogg", "opus", "vorbis"})
 _LOSSLESS_EXTS = frozenset({".flac", ".wav", ".aiff", ".alac"})
 _VERIFY_WRITE_BATCH = 16
+_VERIFY_PATHS_MAX = 32
+_VERIFY_GROUP_MEMBERS_MAX = 256
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
@@ -340,13 +342,17 @@ def _path_under_library_roots(path: str, roots: list[Path]) -> bool:
     return _is_under(path, (str(root) for root in roots))
 
 
-def _row_digest_stale(row: dict, *, file_size: int, file_mtime: int) -> bool:
-    """True when cached digest stats no longer match the on-disk file."""
+def _row_digest_stale(
+    row: dict, *, file_size: int | None, file_mtime: int | None
+) -> bool:
+    """True when cached digest is unbound or no longer matches on-disk stats."""
     row_size = row.get("file_size")
     row_mtime = row.get("file_mtime")
-    size_mismatch = row_size is not None and int(row_size) != int(file_size)
-    mtime_mismatch = row_mtime is not None and int(row_mtime) != int(file_mtime)
-    return size_mismatch or mtime_mismatch
+    if row_size is None or row_mtime is None:
+        return True
+    if file_size is None or file_mtime is None:
+        return True
+    return int(row_size) != int(file_size) or int(row_mtime) != int(file_mtime)
 
 
 def _row_has_usable_digest(row: dict | None) -> bool:
@@ -400,8 +406,9 @@ def _invalidate_stale_digests(
                 )
             continue
         stats = _stat_file(path)
-        if stats is not None and _row_has_usable_digest(row) and _row_digest_stale(
-            row, file_size=stats[0], file_mtime=stats[1]
+        size_mtime = stats if stats is not None else (None, None)
+        if _row_has_usable_digest(row) and _row_digest_stale(
+            row, file_size=size_mtime[0], file_mtime=size_mtime[1]
         ):
             stale_paths.append(path)
             row = {
@@ -433,12 +440,19 @@ def _compute_and_cache_streams(
     stream_by_path: dict[str, str | None] = {}
     persist_batch: list[tuple[str, str, int, int]] = []
     for path in dict.fromkeys(paths):
-        stats = _stat_file(path)
-        digest = stream_blake2b(path) if stats is not None else None
-        stream_by_path[path] = digest
-        if not persist or not digest or stats is None:
+        pre = _stat_file(path)
+        if pre is None:
+            stream_by_path[path] = None
             continue
-        persist_batch.append((path, digest, stats[0], stats[1]))
+        digest = stream_blake2b(path)
+        post = _stat_file(path)
+        # TOCTOU: only trust + persist when size/mtime were stable across the hash.
+        if not digest or post is None or post != pre:
+            stream_by_path[path] = None
+            continue
+        stream_by_path[path] = digest
+        if persist:
+            persist_batch.append((path, digest, pre[0], pre[1]))
 
     for start in range(0, len(persist_batch), _VERIFY_WRITE_BATCH):
         chunk = persist_batch[start : start + _VERIFY_WRITE_BATCH]
@@ -474,9 +488,14 @@ def _resolve_verify_tracks(
     group_key: str | None,
     paths: list[str] | None,
 ) -> tuple[str, list[dict]]:
-    """Return (group_key, full track rows) for a verify request."""
-    groups = _find_duplicate_groups(db, skip_recycle=True)
+    """Return (group_key, full track rows) for a verify request.
+
+    Path mode resolves posted rows directly (roots + DB membership) and never
+    rebuilds the duplicate index. Group-key mode is the only caller of
+    ``_find_duplicate_groups``.
+    """
     if group_key:
+        groups = _find_duplicate_groups(db, skip_recycle=True)
         matched = [g for g in groups if g.get("key") == group_key]
         if not matched:
             raise HTTPException(status_code=404, detail="Duplicate group not found")
@@ -485,6 +504,14 @@ def _resolve_verify_tracks(
             member_paths.add(group["keeper"]["path"])
             for dup in group.get("duplicates") or []:
                 member_paths.add(dup["path"])
+        if len(member_paths) > _VERIFY_GROUP_MEMBERS_MAX:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"Group has too many members "
+                    f"({len(member_paths)} > {_VERIFY_GROUP_MEMBERS_MAX})"
+                ),
+            )
         tracks = [row for path in member_paths if (row := db.get(path))]
         if len(tracks) < 2:
             raise HTTPException(status_code=404, detail="Duplicate group not found")
@@ -495,19 +522,25 @@ def _resolve_verify_tracks(
     unique = list(dict.fromkeys(paths))
     if len(unique) < 2:
         raise HTTPException(status_code=400, detail="At least two paths required")
-    tracks = []
+    if len(unique) > _VERIFY_PATHS_MAX:
+        raise HTTPException(
+            status_code=400,
+            detail=f"At most {_VERIFY_PATHS_MAX} paths allowed per verify request",
+        )
+    roots = _configured_library_roots()
+    tracks: list[dict] = []
     for path in unique:
+        if not _path_under_library_roots(path, roots):
+            raise HTTPException(
+                status_code=400, detail=f"Path outside library roots: {path}"
+            )
         row = db.get(path)
         if not row:
-            raise HTTPException(status_code=404, detail=f"Path not in library index: {path}")
+            raise HTTPException(
+                status_code=404, detail=f"Path not in library index: {path}"
+            )
         tracks.append(row)
     path_set = {t["path"] for t in tracks}
-    for group in groups:
-        members = {group["keeper"]["path"]} | {
-            d["path"] for d in group.get("duplicates") or []
-        }
-        if path_set <= members:
-            return str(group["key"]), tracks
     key = "verify:" + "|".join(sorted(path_set))
     return key, tracks
 
@@ -856,6 +889,8 @@ def _verify_sync(
 ) -> dict:
     if _index_for(request).writer_busy():
         raise HTTPException(status_code=409, detail="Library scan in progress")
+    if _is_cleanup_running():
+        raise HTTPException(status_code=409, detail="Cleanup already in progress")
     db = library_db()
     key, tracks = _resolve_verify_tracks(db, group_key=group_key, paths=paths)
     refreshed, match_by_path = _verify_group_tracks(db, tracks)
@@ -900,16 +935,26 @@ def _score_sync(group_key: str, force: bool = False, request: Request | None = N
     if len(refreshed) < 2:
         # Soft verify could not resolve members; fall back to preview rows.
         refreshed = tracks
+        ranked_fallback = sorted(tracks, key=_keeper_sort_key)
+        keeper_fallback = ranked_fallback[0]
         match_by_path = {
-            extra["path"]: compare_digests(tracks[0], extra)
-            for extra in tracks[1:]
+            extra["path"]: compare_digests(keeper_fallback, extra)
+            for extra in ranked_fallback[1:]
         }
     ranked = sorted(refreshed, key=_keeper_sort_key)
     keeper = ranked[0]
     extras = ranked[1:]
     # Rebuild status after digest verification so different audio stays uncertain.
     rebuilt = _groups_from_tracks(group_key, refreshed, match_by_path=match_by_path)
-    status = rebuilt[0].get("status") if rebuilt else matched[0].get("status")
+    if rebuilt:
+        # Most cautious rebuilt status wins (uncertain > auto).
+        status = (
+            "uncertain"
+            if any(g.get("status") == "uncertain" for g in rebuilt)
+            else "auto"
+        )
+    else:
+        status = matched[0].get("status")
     merged = {
         "key": group_key,
         "status": status,
@@ -925,6 +970,7 @@ def _score_sync(group_key: str, force: bool = False, request: Request | None = N
         ],
     }
     result = score_group(db, merged, force=force)
+    result["status"] = status
     for pair in result.get("pairs") or []:
         path_b = pair.get("path_b")
         if path_b in match_by_path:
