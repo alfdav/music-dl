@@ -16,7 +16,8 @@ from tidal_dl.helper.release_identity import base_title, compatible_title, editi
 from tidal_dl.helper.release_identity import fold as normalize_text
 
 _ISRC = re.compile(r"^[A-Z]{2}[A-Z0-9]{3}[0-9]{7}$")
-_DISC_SUBFOLDER = re.compile(r"^(?:cd|dis[ck])\s*\d+$", re.IGNORECASE)
+# Identical to library_scanner._DISC_FOLDER (duplicated to avoid an import cycle).
+_DISC_SUBFOLDER = re.compile(r"^(?:cd|disc|disk)[\s._-]*\d+$", re.IGNORECASE)
 _QUALITY_BIT_DEPTH = re.compile(r"(?i)(\d+)\s*Hz\s*/\s*(\d+)\s*bit")
 
 
@@ -532,30 +533,40 @@ def _vetoes(left: LocalAlbumGroup, right: LocalAlbumGroup) -> tuple[list[Veto], 
            for other_namespace, other_id in right_providers):
         vetoes.append(Veto("provider_release_conflict", "Confirmed provider album identities disagree"))
 
-    left_positions = {
-        position: slot
-        for slot in left.slots
-        if (position := _slot_position(slot)) is not None
-    }
-    right_positions = {
-        position: slot
-        for slot in right.slots
-        if (position := _slot_position(slot)) is not None
-    }
+    left_positions: dict[tuple[int, int], list[RecordingSlot]] = defaultdict(list)
+    right_positions: dict[tuple[int, int], list[RecordingSlot]] = defaultdict(list)
+    for slot in left.slots:
+        position = _slot_position(slot)
+        if position is not None:
+            left_positions[position].append(slot)
+    for slot in right.slots:
+        position = _slot_position(slot)
+        if position is not None:
+            right_positions[position].append(slot)
     shared_positions = sorted(left_positions.keys() & right_positions.keys())
     for position in shared_positions:
-        left_isrc, right_isrc = left_positions[position].isrc, right_positions[position].isrc
-        if left_isrc and right_isrc and left_isrc != right_isrc:
+        isrcs = {
+            isrc
+            for slot in (*left_positions[position], *right_positions[position])
+            if (isrc := slot.isrc)
+        }
+        if len(isrcs) > 1:
             vetoes.append(Veto(
                 "positioned_recording_conflict",
                 f"Disc/track {position} has different verified ISRCs",
             ))
             break
     for position in shared_positions:
-        left_digests = _slot_audio_digests(left_positions[position])
-        right_digests = _slot_audio_digests(right_positions[position])
-        shared_kinds = left_digests.keys() & right_digests.keys()
-        if any(left_digests[kind] != right_digests[kind] for kind in shared_kinds):
+        left_by_kind: dict[str, set[str]] = defaultdict(set)
+        right_by_kind: dict[str, set[str]] = defaultdict(set)
+        for slot in left_positions[position]:
+            for kind, value in _slot_audio_digests(slot).items():
+                left_by_kind[kind].add(value)
+        for slot in right_positions[position]:
+            for kind, value in _slot_audio_digests(slot).items():
+                right_by_kind[kind].add(value)
+        shared_kinds = sorted(left_by_kind.keys() & right_by_kind.keys())
+        if any(len(left_by_kind[kind] | right_by_kind[kind]) > 1 for kind in shared_kinds):
             vetoes.append(Veto(
                 "positioned_audio_digest_conflict",
                 f"Disc/track {position} has different comparable audio digests",

@@ -838,6 +838,159 @@ def test_missing_disc_normalizes_with_disc_one_for_position_vetoes():
     assert "positioned_audio_digest_conflict" not in {v.code for v in no_false.vetoes}
 
 
+def test_album_root_folder_folds_underscore_hyphen_and_dot_disc_separators():
+    """Disc_1 / CD-1 / CD.1 must fold like CD1 / Disc 1 (aligned with scanner)."""
+    assert album_root_folder("/music/Artist/Album/Disc_1/01.flac") == "/music/Artist/Album"
+    assert album_root_folder("/music/Artist/Album/CD-1/01.flac") == "/music/Artist/Album"
+    assert album_root_folder("/music/Artist/Album/CD.1/01.flac") == "/music/Artist/Album"
+    assert album_root_folder("/music/Artist/Album/Disk_02/track.flac") == "/music/Artist/Album"
+    assert album_root_folder("/music/Artist/Album/CD-1/Disc_2/01.flac") == "/music/Artist/Album"
+    assert album_root_folder("/music/Artist/Album/CD.1./01.flac") == "/music/Artist/Album"
+
+    rows = [
+        _row("/music/Artist/Album/Disc_1/01.flac", album="Album", track=1, disc_number=1),
+        _row("/music/Artist/Album/CD-1/02.flac", album="Album", track=2, disc_number=1),
+        _row("/music/Artist/Album/CD.1/03.flac", album="Album", track=3, disc_number=1),
+    ]
+    groups = build_local_album_groups(rows)
+    assert len(groups) == 1
+    assert groups[0].album_root_folder == "/music/Artist/Album"
+
+
+def test_mixed_none_and_disc_one_slots_at_same_position_union_isrcs_and_digests():
+    """A group with both (None, N) and (1, N) slots must not drop either when vetoing."""
+    # Left keeps two slots at position (1, 1): disc missing + disc 1, conflicting ISRCs.
+    left_conflict, right_conflict = build_local_album_groups([
+        _row(
+            "/music/Artist/Left-Mixed/a.flac",
+            album="Album",
+            title="Song",
+            track=1,
+            disc_number=None,
+            isrc="USAAA2000001",
+            provider_namespace="tidal",
+            provider_album_id="same",
+        ),
+        _row(
+            "/music/Artist/Left-Mixed/b.flac",
+            album="Album",
+            title="Song",
+            track=1,
+            disc_number=1,
+            isrc="USBBB2000001",
+            provider_namespace="tidal",
+            provider_album_id="same",
+        ),
+        _row(
+            "/music/Artist/Right-Mixed/c.flac",
+            album="Album",
+            title="Song",
+            track=1,
+            disc_number=1,
+            isrc="USBBB2000001",
+            provider_namespace="tidal",
+            provider_album_id="same",
+        ),
+    ])
+    # build_local_album_groups partitions by album_root_folder; force two groups via folders.
+    assert left_conflict.album_root_folder != right_conflict.album_root_folder
+    # Ensure left really holds both disc-normalized positions (overwrite bug would keep one).
+    assert len(left_conflict.slots) == 2
+    isrc_veto = assess_pair(left_conflict, right_conflict)
+    assert "positioned_recording_conflict" in {v.code for v in isrc_veto.vetoes}
+
+    left_digest, right_digest = build_local_album_groups([
+        _row(
+            "/music/Artist/Left-Dig/a.flac",
+            album="Album",
+            title="Song",
+            track=1,
+            disc_number=None,
+            isrc="USAAA2000001",
+            audio_digest="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            audio_digest_kind="flac_md5",
+            stream_audio_digest="streamaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            provider_namespace="tidal",
+            provider_album_id="same",
+        ),
+        _row(
+            "/music/Artist/Left-Dig/b.flac",
+            album="Album",
+            title="Song",
+            track=1,
+            disc_number=1,
+            isrc="USAAA2000001",
+            audio_digest="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            audio_digest_kind="flac_md5",
+            stream_audio_digest="streambbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            provider_namespace="tidal",
+            provider_album_id="same",
+        ),
+        _row(
+            "/music/Artist/Right-Dig/c.flac",
+            album="Album",
+            title="Song",
+            track=1,
+            disc_number=1,
+            isrc="USAAA2000001",
+            audio_digest="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            audio_digest_kind="flac_md5",
+            stream_audio_digest="streambbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            provider_namespace="tidal",
+            provider_album_id="same",
+        ),
+    ])
+    assert len(left_digest.slots) == 2
+    digest_veto = assess_pair(left_digest, right_digest)
+    assert "positioned_audio_digest_conflict" in {v.code for v in digest_veto.vetoes}
+
+    left_ok, right_ok = build_local_album_groups([
+        _row(
+            "/music/Artist/Left-Ok/a.flac",
+            album="Album",
+            title="Song",
+            track=1,
+            disc_number=None,
+            isrc="USAAA2000001",
+            audio_digest="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            audio_digest_kind="flac_md5",
+            stream_audio_digest="streamaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            provider_namespace="tidal",
+            provider_album_id="same",
+        ),
+        _row(
+            "/music/Artist/Left-Ok/b.flac",
+            album="Album",
+            title="Song",
+            track=1,
+            disc_number=1,
+            isrc="USAAA2000001",
+            audio_digest="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            audio_digest_kind="flac_md5",
+            stream_audio_digest="streamaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            provider_namespace="tidal",
+            provider_album_id="same",
+        ),
+        _row(
+            "/music/Artist/Right-Ok/c.flac",
+            album="Album",
+            title="Song",
+            track=1,
+            disc_number=1,
+            isrc="USAAA2000001",
+            audio_digest="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            audio_digest_kind="flac_md5",
+            stream_audio_digest="streamaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            provider_namespace="tidal",
+            provider_album_id="same",
+        ),
+    ])
+    assert len(left_ok.slots) == 2
+    no_veto = assess_pair(left_ok, right_ok)
+    assert "positioned_recording_conflict" not in {v.code for v in no_veto.vetoes}
+    assert "positioned_audio_digest_conflict" not in {v.code for v in no_veto.vetoes}
+
+
 def test_album_root_folder_nested_discs_trailing_punctuation_and_signature_v3():
     assert album_root_folder("/music/Artist/Album/CD1/Disc 2/01.flac") == "/music/Artist/Album"
     assert album_root_folder("/music/Artist/Album/Disk2/CD 01/track.flac") == "/music/Artist/Album"
