@@ -4,7 +4,7 @@ import inspect
 
 
 def test_source_eligibility_is_independent_and_retries_failures_after_24_hours():
-    from tidal_dl.gui.api.library import _catalog_source_eligible
+    from tidal_dl.helper.release_enrichment import catalog_source_eligible as _catalog_source_eligible
 
     stored = {
         "user_decision": None,
@@ -21,7 +21,7 @@ def test_source_eligibility_is_independent_and_retries_failures_after_24_hours()
 
 
 def test_source_eligibility_skips_user_choice_veto_and_direct_identity():
-    from tidal_dl.gui.api.library import _catalog_source_eligible
+    from tidal_dl.helper.release_enrichment import catalog_source_eligible as _catalog_source_eligible
 
     assert _catalog_source_eligible({"user_decision": "keep_separate"}, "tidal", now=1) is False
     assert _catalog_source_eligible({"vetoes": [{"code": "conflict"}]}, "tidal", now=1) is False
@@ -29,7 +29,9 @@ def test_source_eligibility_skips_user_choice_veto_and_direct_identity():
 
 
 def test_musicbrainz_transport_identifies_client_and_waits_one_second():
-    from tidal_dl.gui.api.library import _musicbrainz_json
+    from tidal_dl.helper import release_enrichment
+
+    _musicbrainz_json = release_enrichment.musicbrainz_json
 
     calls = []
     sleeps = []
@@ -46,7 +48,7 @@ def test_musicbrainz_transport_identifies_client_and_waits_one_second():
         return Response()
 
     times = iter((10.25, 11.0))
-    _musicbrainz_json._last_request = 10.0
+    release_enrichment._musicbrainz_last_request = 10.0
     result = _musicbrainz_json(
         "https://musicbrainz.org/ws/2/release/",
         request_get=request_get,
@@ -61,7 +63,7 @@ def test_musicbrainz_transport_identifies_client_and_waits_one_second():
 
 
 def test_catalog_track_coverage_requires_90_percent_and_three_slots():
-    from tidal_dl.gui.api.library import _catalog_group_matches
+    from tidal_dl.helper.release_enrichment import catalog_group_matches as _catalog_group_matches
     from tidal_dl.helper.album_grouping import build_local_album_groups
 
     rows = [
@@ -80,7 +82,7 @@ def test_catalog_track_coverage_requires_90_percent_and_three_slots():
 
 
 def test_catalog_failures_become_cached_unavailable_evidence():
-    from tidal_dl.gui.api.library import _safe_catalog_lookup
+    from tidal_dl.helper.release_enrichment import safe_catalog_lookup as _safe_catalog_lookup
 
     def offline():
         raise TimeoutError("offline")
@@ -89,21 +91,24 @@ def test_catalog_failures_become_cached_unavailable_evidence():
 
 
 def test_enrichment_is_coalesced_after_scan_and_absent_from_rendering():
-    from tidal_dl.gui.api.library import (
-        _album_cards,
-        _album_enrichment_lock,
-        _background_album_enrichment,
-        _background_scan,
-        _finish_album_scan,
-    )
+    from tidal_dl.helper import library_index, release_enrichment
+    from tidal_dl.helper.release_gallery import ReleaseGallery
+
+    _album_enrichment_lock = release_enrichment._album_enrichment_lock
+    _background_album_enrichment = release_enrichment.background_album_enrichment
+    _background_scan = library_index.default_index._background_scan
+    _finish_album_scan = library_index.default_index._finish_album_scan
 
     scan_source = inspect.getsource(_background_scan)
     finish_source = inspect.getsource(_finish_album_scan)
-    render_source = inspect.getsource(_album_cards)
+    render_source = inspect.getsource(ReleaseGallery._build_cards)
     assert scan_source.count("_finish_album_scan(db)") == 2
-    assert finish_source.index("db.close()") < finish_source.index("_schedule_album_enrichment()")
-    assert "_musicbrainz_catalog_lookup" not in render_source
-    assert "_tidal_catalog_lookup" not in render_source
+    assert (
+        finish_source.index("invalidate_library_db()")
+        < finish_source.index("schedule_album_enrichment()")
+    )
+    assert "musicbrainz_catalog_lookup" not in render_source
+    assert "tidal_catalog_lookup" not in render_source
 
     assert _album_enrichment_lock.acquire(blocking=False)
     try:

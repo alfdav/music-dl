@@ -69,7 +69,7 @@ class TestLibraryTracks:
             codec="flac",
         )
         db.commit()
-        monkeypatch.setattr(library_api, "_get_db", lambda: db)
+        monkeypatch.setattr(library_api, "library_db", lambda: db)
 
         try:
             for query in ("Fria", "gota fria"):
@@ -96,7 +96,7 @@ class TestLibraryTracks:
 
 class TestLocalMetadataResolution:
     def test_meaningful_embedded_tags_win_over_folder_names(self, tmp_path):
-        from tidal_dl.gui.api.library import _resolve_local_metadata
+        from tidal_dl.helper.library_scanner import resolve_local_metadata as _resolve_local_metadata
 
         root = tmp_path / "music"
         track = root / "Wrong Artist" / "Wrong Artist - Wrong Album" / "wrong.wav"
@@ -116,7 +116,7 @@ class TestLocalMetadataResolution:
         }
 
     def test_structured_path_repairs_generic_title_and_missing_artist(self, tmp_path):
-        from tidal_dl.gui.api.library import _resolve_local_metadata
+        from tidal_dl.helper.library_scanner import resolve_local_metadata as _resolve_local_metadata
 
         root = tmp_path / "music"
         track = root / "Los Hermanos" / "Los Hermanos - Ya llego" / "Con Cristo.m4a"
@@ -136,7 +136,7 @@ class TestLocalMetadataResolution:
         }
 
     def test_shallow_path_does_not_invent_artist_or_album(self, tmp_path):
-        from tidal_dl.gui.api.library import _resolve_local_metadata
+        from tidal_dl.helper.library_scanner import resolve_local_metadata as _resolve_local_metadata
 
         root = tmp_path / "music"
 
@@ -149,7 +149,7 @@ class TestLocalMetadataResolution:
         }
 
     def test_legacy_row_is_repaired_once_without_touching_audio(self, tmp_path):
-        from tidal_dl.gui.api.library import _reconcile_library_rows
+        from tidal_dl.helper.library_index import default_index
 
         root = tmp_path / "music"
         track = root / "Los Hermanos" / "Los Hermanos - Ya llego" / "Con Cristo.wav"
@@ -172,7 +172,7 @@ class TestLocalMetadataResolution:
         db.commit()
         before = (track.read_bytes(), track.stat().st_mtime_ns)
 
-        assert _reconcile_library_rows(db, scan_dirs=[root]) == 1
+        assert default_index._reconcile_library_rows(db, scan_dirs=[root]) == 1
         row = db.get(str(track))
         assert row["title"] == "Con Cristo"
         assert row["artist"] == "Los Hermanos"
@@ -184,7 +184,7 @@ class TestLocalMetadataResolution:
         db.close()
 
     def test_codec_family_distinguishes_aac_and_alac(self):
-        from tidal_dl.gui.api.library import _codec_family
+        from tidal_dl.helper.library_scanner import codec_family as _codec_family
 
         assert _codec_family(SimpleNamespace(codec="mp4a.40.2", codec_description="AAC LC")) == "aac"
         assert _codec_family(SimpleNamespace(codec="alac", codec_description="Apple Lossless")) == "alac"
@@ -264,7 +264,7 @@ class TestLocalArtworkAvailability:
 
         monkeypatch.setattr(library_api, "Settings", FakeSettings)
         monkeypatch.setattr(library_api, "path_config_base", lambda: str(tmp_path))
-        monkeypatch.setattr(library_api, "_get_db", lambda: db)
+        monkeypatch.setattr(library_api, "library_db", lambda: db)
         cache_file = tmp_path / "art_cache" / library_api._art_cache_key(str(audio_path))
         cache_file.parent.mkdir()
         cache_file.write_bytes(b"cached-legacy-artwork")
@@ -299,7 +299,7 @@ class TestLocalArtworkAvailability:
 
         monkeypatch.setattr(library_api, "Settings", FakeSettings)
         monkeypatch.setattr(library_api, "path_config_base", lambda: str(tmp_path))
-        monkeypatch.setattr(library_api, "MutagenFile", lambda *args, **kwargs: None)
+        monkeypatch.setattr("tidal_dl.helper.release_gallery.MutagenFile", lambda *args, **kwargs: None)
         monkeypatch.setattr(shutil, "copystat", reject_metadata_copy)
 
         response = client.get(
@@ -322,10 +322,13 @@ class TestLocalArtworkAvailability:
         class FakeSettings:
             data = SimpleNamespace(download_base_path=str(library_dir), scan_paths="")
 
-        monkeypatch.setattr(library_api, "Settings", FakeSettings)
+        from tidal_dl.helper import library_index
+
+        monkeypatch.setattr(library_index, "Settings", FakeSettings)
+        monkeypatch.setattr(library_index, "path_config_base", lambda: str(tmp_path))
         monkeypatch.setattr(library_api, "path_config_base", lambda: str(tmp_path))
         monkeypatch.setattr(
-            library_api,
+            library_index,
             "_read_metadata",
             lambda path, scan_dirs=None: {
                 "path": str(path), "name": "Coverless", "artist": "Artist",
@@ -335,11 +338,12 @@ class TestLocalArtworkAvailability:
             },
         )
         monkeypatch.setattr("tidal_dl.helper.waveform.extract_both", lambda path: None)
+        monkeypatch.setattr(library_index, "_has_local_art", lambda path: False)
 
-        library_api._background_scan(rescan=False)
+        library_index.default_index._background_scan(rescan=False)
         db = LibraryDB(tmp_path / "library.db")
         db.open()
-        monkeypatch.setattr(library_api, "_get_db", lambda: db)
+        monkeypatch.setattr(library_api, "library_db", lambda: db)
 
         response = library_api.library(sort="recent", limit=50, offset=0, q="")
 
@@ -375,8 +379,8 @@ class TestLocalArtworkAvailability:
         db.log_play_event(path=path, artist="Artist", duration=180, played_at=100)
         db.commit()
 
-        monkeypatch.setattr(library_api, "_get_db", lambda: db)
-        monkeypatch.setattr(home_api, "_get_db", lambda: db)
+        monkeypatch.setattr(library_api, "library_db", lambda: db)
+        monkeypatch.setattr(home_api, "library_db", lambda: db)
         monkeypatch.setattr(home_api, "_volume_available_cached", lambda: True)
 
         responses = [
@@ -419,7 +423,7 @@ class TestLocalArtworkAvailability:
         path = str(audio)
         db.record(path, status="tagged", artist="Artist", title="With Art", art_available=True)
         db.commit()
-        monkeypatch.setattr(library_api, "_get_db", lambda: db)
+        monkeypatch.setattr(library_api, "library_db", lambda: db)
 
         response = library_api.library(sort="recent", limit=50, offset=0, q="")
 
@@ -438,13 +442,13 @@ class TestLocalArtworkAvailability:
         db.open()
         db.record(str(audio_path), status="tagged", artist="Artist", title="Legacy")
         db.commit()
-        monkeypatch.setattr(library_api, "_get_db", lambda: db)
+        monkeypatch.setattr(library_api, "library_db", lambda: db)
         monkeypatch.setattr(
             security,
             "resolve_local_audio_path",
             lambda *args, **kwargs: SimpleNamespace(kind="ok", path=audio_path),
         )
-        monkeypatch.setattr(library_api, "MutagenFile", lambda *args, **kwargs: None)
+        monkeypatch.setattr("tidal_dl.helper.release_gallery.MutagenFile", lambda *args, **kwargs: None)
 
         initial = library_api._db_row_to_track(db.get(str(audio_path)))
         response = library_api.library_art(str(audio_path))
@@ -536,7 +540,7 @@ class TestLibraryFavorites:
             "scanned_art_available": 0,
             "favorited_at": 1,
         }
-        monkeypatch.setattr(library_api, "_get_db", lambda: SimpleNamespace(all_favorites=lambda: [favorite]))
+        monkeypatch.setattr(library_api, "library_db", lambda: SimpleNamespace(all_favorites=lambda: [favorite]))
 
         payload = library_api.get_favorites()
 
@@ -709,11 +713,11 @@ class TestUpgradeStart:
             def get(self, path):
                 return {"path": path}
 
-            def close(self):
+            def release_transaction(self):
                 pass
 
         monkeypatch.setattr("tidal_dl.config.Settings", FakeSettings)
-        monkeypatch.setattr("tidal_dl.gui.api.upgrade._get_db", lambda: FakeDB())
+        monkeypatch.setattr("tidal_dl.gui.api.upgrade.library_db", lambda: FakeDB())
         client.app.state.download_jobs.pause()
 
         resp = client.post(
@@ -757,7 +761,7 @@ class TestUpgradeStart:
             def get_probe(self, isrc):
                 return {"tidal_track_id": 58990486, "max_quality": "LOSSLESS"}
 
-            def close(self):
+            def release_transaction(self):
                 pass
 
         def fake_enqueue(items):
@@ -765,7 +769,7 @@ class TestUpgradeStart:
             return {"status": "queued", "count": len(items), "skipped": 0}
 
         monkeypatch.setattr("tidal_dl.config.Settings", FakeSettings)
-        monkeypatch.setattr("tidal_dl.gui.api.upgrade._get_db", lambda: FakeDB())
+        monkeypatch.setattr("tidal_dl.gui.api.upgrade.library_db", lambda: FakeDB())
         monkeypatch.setattr(client.app.state.download_jobs, "enqueue_upgrade", fake_enqueue)
 
         resp = client.post(
@@ -787,11 +791,11 @@ class TestUpgradeStart:
             def get(self, path):
                 return None
 
-            def close(self):
+            def release_transaction(self):
                 pass
 
         monkeypatch.setattr("tidal_dl.config.Settings", FakeSettings)
-        monkeypatch.setattr("tidal_dl.gui.api.upgrade._get_db", lambda: FakeDB())
+        monkeypatch.setattr("tidal_dl.gui.api.upgrade.library_db", lambda: FakeDB())
         client.app.state.download_jobs.pause()
 
         resp = client.post(
@@ -916,6 +920,22 @@ class TestDuplicatesPreview:
     def test_clean_empty_body_not_422(self, client):
         resp = client.post("/api/duplicates/clean", headers=client._headers)
         assert resp.status_code != 422
+
+    def test_verify_empty_body_is_400(self, client):
+        resp = client.post(
+            "/api/duplicates/verify",
+            headers=client._headers,
+            json={},
+        )
+        assert resp.status_code == 400
+
+    def test_verify_unknown_group_is_404(self, client):
+        resp = client.post(
+            "/api/duplicates/verify",
+            headers=client._headers,
+            json={"group_key": "isrc:MISSING|Nope"},
+        )
+        assert resp.status_code == 404
 
 
 class TestSettings:

@@ -6,44 +6,18 @@ import hashlib
 import json
 import math
 import re
-import unicodedata
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from itertools import combinations
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+
+from tidal_dl.helper.release_identity import base_title, compatible_title, edition_tokens
+from tidal_dl.helper.release_identity import fold as normalize_text
 
 _ISRC = re.compile(r"^[A-Z]{2}[A-Z0-9]{3}[0-9]{7}$")
-_TRAILING_MARKER = re.compile(r"\s*(?:\([^()] *\)|\[[^\[\]]*\])\s*$".replace(" ", ""))
-
-
-def normalize_text(value: object | None) -> str:
-    decomposed = unicodedata.normalize("NFKD", str(value or ""))
-    plain = "".join(character for character in decomposed if not unicodedata.combining(character))
-    words: list[str] = []
-    current: list[str] = []
-    for character in plain.casefold():
-        if character.isalnum():
-            current.append(character)
-        elif current:
-            words.append("".join(current))
-            current = []
-    if current:
-        words.append("".join(current))
-    return " ".join(words)
-
-
-def base_title(value: object | None) -> str:
-    title = str(value or "").strip()
-    while True:
-        stripped = _TRAILING_MARKER.sub("", title).strip()
-        if stripped == title:
-            return normalize_text(title)
-        title = stripped
-
-
-def compatible_title(left: str, right: str) -> bool:
-    return normalize_text(left) == normalize_text(right) or base_title(left) == base_title(right)
+_DISC_SUBFOLDER = re.compile(r"^(?:cd|dis[ck])\s*\d+$", re.IGNORECASE)
+_QUALITY_BIT_DEPTH = re.compile(r"(?i)(\d+)\s*Hz\s*/\s*(\d+)\s*bit")
 
 
 def valid_isrc(value: object | None) -> str | None:
@@ -83,6 +57,7 @@ class LocalAlbumGroup:
     slots: tuple[RecordingSlot, ...]
     album_artist: str | None
     signature: str
+    album_root_folder: str = ""
 
     def values(self, field_name: str) -> set[object]:
         return {
@@ -212,15 +187,33 @@ def _canonical_json_hash(payload: object) -> str:
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
 
-def _group_signature(title: str, rows: tuple[dict, ...], slots: tuple[RecordingSlot, ...], album_artist: str | None) -> str:
+def album_root_folder(path: str | None) -> str:
+    """Return the album's root folder, folding trailing multi-disc subfolders."""
+    raw = str(path or "").strip()
+    if not raw:
+        return ""
+    parent = PurePosixPath(raw.replace("\\", "/")).parent
+    if _DISC_SUBFOLDER.fullmatch(parent.name.strip()):
+        parent = parent.parent
+    return str(parent)
+
+
+def _group_signature(
+    title: str,
+    rows: tuple[dict, ...],
+    slots: tuple[RecordingSlot, ...],
+    album_artist: str | None,
+    root_folder: str = "",
+) -> str:
     fields = (
         "release_date", "track_total", "disc_total", "musicbrainz_release_id",
         "musicbrainz_release_group_id", "provider_namespace", "provider_album_id", "barcode",
     )
     payload = {
-        "version": 1,
+        "version": 2,
         "exact_album": title,
         "album": normalize_text(title),
+        "album_root_folder": root_folder,
         "album_artist": album_artist,
         "release": {
             field_name: sorted({str(row[field_name]) for row in rows if row.get(field_name) not in (None, "")})
@@ -232,13 +225,13 @@ def _group_signature(title: str, rows: tuple[dict, ...], slots: tuple[RecordingS
 
 
 def build_local_album_groups(rows: Iterable[dict]) -> list[LocalAlbumGroup]:
-    exact: dict[str, list[dict]] = defaultdict(list)
+    exact: dict[tuple[str, str], list[dict]] = defaultdict(list)
     for row in rows:
         album = str(row.get("album") or "").strip()
         if album:
-            exact[album].append(dict(row))
+            exact[(album, album_root_folder(row.get("path")))].append(dict(row))
     groups: list[LocalAlbumGroup] = []
-    for title, members in sorted(exact.items()):
+    for (title, root_folder), members in sorted(exact.items()):
         ordered = tuple(sorted(members, key=lambda row: str(row.get("path") or "")))
         slots = _cluster_slots(ordered)
         album_artist = _album_artist(ordered)
@@ -247,7 +240,8 @@ def build_local_album_groups(rows: Iterable[dict]) -> list[LocalAlbumGroup]:
             rows=ordered,
             slots=slots,
             album_artist=album_artist,
-            signature=_group_signature(title, ordered, slots, album_artist),
+            album_root_folder=root_folder,
+            signature=_group_signature(title, ordered, slots, album_artist, root_folder),
         ))
     return groups
 
@@ -268,8 +262,15 @@ def _provider_values(group: LocalAlbumGroup, *, confirmed: bool = False) -> set[
     }
 
 
+def _is_placeholder_album(title: str | None) -> bool:
+    cleaned = (title or "").strip().casefold()
+    return not cleaned or cleaned == "unknown album"
+
+
 def _candidate_bucket_keys(group: LocalAlbumGroup) -> Iterator[tuple[object, ...]]:
     """Yield the keys whose sharing is a necessary condition of a candidate pair."""
+    if _is_placeholder_album(group.title):
+        return
     for value in group.values("musicbrainz_release_id"):
         yield ("musicbrainz", value)
     for namespace, album_id in _provider_values(group):
@@ -286,6 +287,8 @@ def _candidate_bucket_keys(group: LocalAlbumGroup) -> Iterator[tuple[object, ...
 
 def _is_candidate(left: LocalAlbumGroup, right: LocalAlbumGroup) -> bool:
     """The grouping rules. Frozen: candidate semantics must not change here."""
+    if _is_placeholder_album(left.title) or _is_placeholder_album(right.title):
+        return False
     same_mb = bool(left.values("musicbrainz_release_id") & right.values("musicbrainz_release_id"))
     same_provider = bool(_provider_values(left) & _provider_values(right))
     same_artist = bool(left.album_artist and left.album_artist == right.album_artist)
@@ -394,9 +397,66 @@ def _conflict(
     return observed, confirmed
 
 
+def _group_edition_tokens(group: LocalAlbumGroup) -> frozenset[str]:
+    folders = (
+        [group.album_root_folder]
+        if group.album_root_folder
+        else [album_root_folder(row.get("path")) for row in group.rows if row.get("path")]
+    )
+    folder_names = {
+        PurePosixPath(folder.replace("\\", "/")).name
+        for folder in folders
+        if folder
+    }
+    return edition_tokens(group.title, *sorted(folder_names))
+
+
+def _lossless_bit_depth_tier(group: LocalAlbumGroup) -> int | None:
+    """Return the group's confirmed lossless bit-depth tier, or None if ambiguous."""
+    tiers: set[int] = set()
+    for row in group.rows:
+        match = _QUALITY_BIT_DEPTH.search(str(row.get("quality") or ""))
+        if not match:
+            continue
+        depth = int(match.group(2))
+        if depth >= 24:
+            tiers.add(24)
+        elif depth >= 16:
+            tiers.add(16)
+    if len(tiers) == 1:
+        return next(iter(tiers))
+    return None
+
+
+def _slot_single_audio_digest(slot: RecordingSlot) -> tuple[str, str] | None:
+    """Return (kind, digest) when the slot carries exactly one comparable digest."""
+    found: set[tuple[str, str]] = set()
+    for row in slot.rows:
+        digest = row.get("audio_digest")
+        kind = row.get("audio_digest_kind")
+        if digest in (None, "") or kind in (None, ""):
+            continue
+        found.add((str(kind), str(digest)))
+    if len(found) == 1:
+        return next(iter(found))
+    return None
+
+
 def _vetoes(left: LocalAlbumGroup, right: LocalAlbumGroup) -> tuple[list[Veto], list[str]]:
     vetoes: list[Veto] = []
     contradictions: list[str] = []
+    if _group_edition_tokens(left) != _group_edition_tokens(right):
+        vetoes.append(Veto(
+            "edition_token_conflict",
+            "Album titles or root folders carry conflicting edition tokens",
+        ))
+    left_tier = _lossless_bit_depth_tier(left)
+    right_tier = _lossless_bit_depth_tier(right)
+    if left_tier is not None and right_tier is not None and left_tier != right_tier:
+        vetoes.append(Veto(
+            "bit_depth_tier_conflict",
+            "Confirmed lossless bit-depth tiers disagree",
+        ))
     for field_name, code in (
         ("musicbrainz_release_id", "musicbrainz_release_conflict"),
         ("barcode", "barcode_conflict"),
@@ -417,12 +477,26 @@ def _vetoes(left: LocalAlbumGroup, right: LocalAlbumGroup) -> tuple[list[Veto], 
 
     left_positions = {(slot.key[2], slot.key[3]): slot for slot in left.slots if slot.key[3] is not None}
     right_positions = {(slot.key[2], slot.key[3]): slot for slot in right.slots if slot.key[3] is not None}
-    for position in sorted(left_positions.keys() & right_positions.keys(), key=str):
+    shared_positions = sorted(left_positions.keys() & right_positions.keys(), key=str)
+    for position in shared_positions:
         left_isrc, right_isrc = left_positions[position].isrc, right_positions[position].isrc
         if left_isrc and right_isrc and left_isrc != right_isrc:
             vetoes.append(Veto(
                 "positioned_recording_conflict",
                 f"Disc/track {position} has different verified ISRCs",
+            ))
+            break
+    for position in shared_positions:
+        left_digest = _slot_single_audio_digest(left_positions[position])
+        right_digest = _slot_single_audio_digest(right_positions[position])
+        if not left_digest or not right_digest:
+            continue
+        left_kind, left_value = left_digest
+        right_kind, right_value = right_digest
+        if left_kind == right_kind and left_value != right_value:
+            vetoes.append(Veto(
+                "positioned_audio_digest_conflict",
+                f"Disc/track {position} has different comparable audio digests",
             ))
             break
     return vetoes, contradictions

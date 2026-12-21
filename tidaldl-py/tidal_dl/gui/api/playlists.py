@@ -6,12 +6,12 @@ import logging
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
 from typing import Annotated, Any
 
 from fastapi import APIRouter, HTTPException, Query, Request
 
 from tidal_dl.config import Tidal
+from tidal_dl.gui.services.db import library_db
 from tidal_dl.helper.library_db import LibraryDB
 from tidal_dl.helper.local_identity import (
     candidate_rows_for_track,
@@ -20,7 +20,6 @@ from tidal_dl.helper.local_identity import (
     match_local_row,
     stamp_track,
 )
-from tidal_dl.helper.path import path_config_base
 
 router = APIRouter()
 log = logging.getLogger(__name__)
@@ -52,12 +51,6 @@ def get_tidal_session():
     tidal = get_tidal()
     ensure_tidal_logged_in(tidal)
     return tidal.session
-
-
-def _get_playlist_db() -> LibraryDB:
-    db = LibraryDB(Path(path_config_base()) / "library.db")
-    db.open()
-    return db
 
 
 def _normalize(value: str | None) -> str:
@@ -558,11 +551,11 @@ def _playlist_page_payload(
     page = catalog[slice_start : slice_start + limit]
     total = int(entry.get("total") or (offset + len(page)))
     t_stamp = time.perf_counter()
-    db = _get_playlist_db()
+    db = library_db()
     try:
         tracks = _stamp_honest(page, db) if honest else _stamp_sql_only(page, db)
     finally:
-        db.close()
+        db.release_transaction()
     _mark("stamp_ms", t_stamp)
     _mark("total_ms", t0)
     log.info(
@@ -652,11 +645,11 @@ def _playlist_full_payload(
 
     catalog = _flatten_pages(entry.get("pages") or {}, int(entry.get("total") or 0))
     t_stamp = time.perf_counter()
-    db = _get_playlist_db()
+    db = library_db()
     try:
         tracks = _stamp_honest(catalog, db) if honest else _stamp_sql_only(catalog, db)
     finally:
-        db.close()
+        db.release_transaction()
     _mark("stamp_ms", t_stamp)
     _mark("total_ms", t0)
     log.info(
@@ -698,25 +691,22 @@ def list_playlists() -> dict:
     playlists = call_tidal(tidal, lambda: fetch_user_playlists(tidal.session))
 
     # Use DB-cached playlist covers to survive server restarts
-    db = _get_playlist_db()
-    try:
-        items = []
-        for pl in playlists:
-            pl_id = str(pl.id)
-            cover = db.get_playlist_cover(pl_id)
-            if cover is None:
-                cover = _safe_image(pl)
-                db.set_playlist_cover(pl_id, cover)
-            items.append({
-                "id": pl_id,
-                "name": getattr(pl, "name", ""),
-                "num_tracks": getattr(pl, "num_tracks", 0),
-                "cover_url": cover,
-                "last_updated": getattr(pl, "last_updated", None),
-            })
-        db.commit()
-    finally:
-        db.close()
+    db = library_db()
+    items = []
+    for pl in playlists:
+        pl_id = str(pl.id)
+        cover = db.get_playlist_cover(pl_id)
+        if cover is None:
+            cover = _safe_image(pl)
+            db.set_playlist_cover(pl_id, cover)
+        items.append({
+            "id": pl_id,
+            "name": getattr(pl, "name", ""),
+            "num_tracks": getattr(pl, "num_tracks", 0),
+            "cover_url": cover,
+            "last_updated": getattr(pl, "last_updated", None),
+        })
+    db.commit()
 
     result = {"playlists": items}
     _playlist_list_cache["data"] = result

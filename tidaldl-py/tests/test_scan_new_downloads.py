@@ -504,6 +504,7 @@ def test_scan_new_downloads_and_library_route_metadata_parity(tmp_path):
     _write_wav(wav_file)
 
     flac_meta = read_metadata(flac_file, [music_dir])
+    expected_flac_md5 = f"{FLAC(flac_file).info.md5_signature:032x}"
     assert flac_meta == {
         "path": str(flac_file),
         "name": "Harbor Light",
@@ -526,7 +527,10 @@ def test_scan_new_downloads_and_library_route_metadata_parity(tmp_path):
         "quality": "44100Hz/16bit",
         "format": "FLAC",
         "codec": "flac",
+        "audio_digest": expected_flac_md5,
+        "audio_digest_kind": "flac_md5",
         "metadata_complete": True,
+        "metadata_source": "embedded",
         "is_local": True,
     }
     wav_meta = read_metadata(wav_file, [music_dir])
@@ -552,7 +556,10 @@ def test_scan_new_downloads_and_library_route_metadata_parity(tmp_path):
         "quality": "96000Hz/24bit",
         "format": "WAV",
         "codec": "pcm",
+        "audio_digest": None,
+        "audio_digest_kind": None,
         "metadata_complete": True,
+        "metadata_source": "inferred",
         "is_local": True,
     }
 

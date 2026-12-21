@@ -40,13 +40,13 @@ class _FakePlaylistDB:
             rows.extend(vals)
         return rows
 
-    def close(self):
+    def release_transaction(self):
         return None
 
 
 def _patch_playlist_library_db(monkeypatch, playlists_api, fake_db):
-    monkeypatch.setattr(playlists_api, "_get_playlist_db", lambda: fake_db)
-    monkeypatch.setattr("tidal_dl.gui.api.search._get_library_db", lambda: fake_db)
+    monkeypatch.setattr(playlists_api, "library_db", lambda: fake_db)
+    monkeypatch.setattr("tidal_dl.gui.api.search.library_db", lambda: fake_db)
 
 
 def test_tidal_search_serializes_live_local_isrc_metadata(monkeypatch, clear_singletons, tmp_path):
@@ -60,7 +60,7 @@ def test_tidal_search_serializes_live_local_isrc_metadata(monkeypatch, clear_sin
         "format": "FLAC",
         "codec": "flac",
     }
-    monkeypatch.setattr(search_api, "_get_library_db", lambda: _FakePlaylistDB({"ISRC123": [local_row]}))
+    monkeypatch.setattr(search_api, "library_db", lambda: _FakePlaylistDB({"ISRC123": [local_row]}))
 
     result = search_api._serialize_track(_fake_track())
 
@@ -75,7 +75,7 @@ def test_tidal_search_serializes_live_local_isrc_metadata(monkeypatch, clear_sin
 def test_tidal_search_stays_remote_without_live_local_isrc(monkeypatch, clear_singletons):
     from tidal_dl.gui.api import search as search_api
 
-    monkeypatch.setattr(search_api, "_get_library_db", lambda: _FakePlaylistDB({}))
+    monkeypatch.setattr(search_api, "library_db", lambda: _FakePlaylistDB({}))
 
     result = search_api._serialize_track(_fake_track(isrc="ISRC999"))
 
@@ -110,7 +110,7 @@ def test_tidal_search_reads_isrc_rows_once_to_find_a_live_local_file(monkeypatch
             return rows
 
     db = CountingDB()
-    monkeypatch.setattr(search_api, "_get_library_db", lambda: db)
+    monkeypatch.setattr(search_api, "library_db", lambda: db)
 
     result = search_api._serialize_track(_fake_track())
 

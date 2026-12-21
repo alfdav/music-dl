@@ -134,7 +134,7 @@ def test_rebuild_skips_cloned_isrc_with_different_titles(tmp_path, monkeypatch):
         opened.append(conn)
         return conn
 
-    monkeypatch.setattr(upgrade_api, "_get_db", _open)
+    monkeypatch.setattr(upgrade_api, "library_db", _open)
     monkeypatch.setattr(
         "tidal_dl.config.Settings",
         lambda: SimpleNamespace(data=SimpleNamespace(upgrade_target_quality="HI_RES_LOSSLESS")),
@@ -202,7 +202,7 @@ def test_upgrade_status_returns_uncertain_for_cloned_isrc(tmp_path, monkeypatch)
         conn.open()
         return conn
 
-    monkeypatch.setattr(upgrade_api, "_get_db", _open)
+    monkeypatch.setattr(upgrade_api, "library_db", _open)
 
     resp = upgrade_api.upgrade_status(isrcs=CLONED_ISRC)
     assert resp["results"][0]["tidal_track_id"] is None
@@ -225,7 +225,7 @@ def test_start_upgrade_skips_shared_tidal_id_with_different_titles(client, monke
         def tracks_by_isrc(self, isrc):
             return [row for row in rows.values() if row["isrc"] == isrc]
 
-        def close(self):
+        def release_transaction(self):
             pass
 
     captured = []
@@ -235,7 +235,7 @@ def test_start_upgrade_skips_shared_tidal_id_with_different_titles(client, monke
         return {"status": "queued", "count": len(items), "skipped": 0}
 
     monkeypatch.setattr("tidal_dl.config.Settings", FakeSettings)
-    monkeypatch.setattr("tidal_dl.gui.api.upgrade._get_db", lambda: FakeDB())
+    monkeypatch.setattr("tidal_dl.gui.api.upgrade.library_db", lambda: FakeDB())
     monkeypatch.setattr(client.app.state.download_jobs, "enqueue_upgrade", fake_enqueue)
 
     resp = client.post(

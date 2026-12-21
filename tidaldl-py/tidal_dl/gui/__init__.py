@@ -80,11 +80,13 @@ def create_app(
         from tidal_dl.gui.api.bot_control import start_configured_bot, stop_running_bot
         from tidal_dl.gui.api.upgrade import set_scan_event_loop
         from tidal_dl.gui.services.download_job_service import DownloadJobService
+        from tidal_dl.helper.library_index import default_index as library_index
 
         service = DownloadJobService(db_path=job_db_path)
         service.events.set_event_loop(loop)
         app.state.download_jobs = service
         set_scan_event_loop(loop)
+        app.state.library_index = library_index
 
         app.state.source_restore_attempted = False
         app.state.source_restored = False
@@ -154,19 +156,38 @@ def create_app(
             )
         )
 
-        def _startup_path_reconcile() -> None:
+        def _startup_library_maintenance() -> None:
             if shutting_down.is_set():
                 return
             try:
-                from tidal_dl.gui.api.library import request_path_reconcile
+                from tidal_dl.gui.services.db import run_library_maintenance
                 from tidal_dl.helper.path import path_config_base
 
                 if not (Path(path_config_base()) / "library.db").is_file():
                     return
-                request_path_reconcile()
+                run_library_maintenance()
             except Exception:  # noqa: BLE001, S110
                 pass
 
+        def _startup_path_reconcile() -> None:
+            if shutting_down.is_set():
+                return
+            try:
+                from tidal_dl.helper.path import path_config_base
+
+                if not (Path(path_config_base()) / "library.db").is_file():
+                    return
+                library_index.request_heal()
+            except Exception:  # noqa: BLE001, S110
+                pass
+
+        after_ready.append(
+            threading.Thread(
+                target=_startup_library_maintenance,
+                name="library-maintenance",
+                daemon=True,
+            )
+        )
         after_ready.append(
             threading.Thread(
                 target=_startup_path_reconcile,
@@ -192,9 +213,9 @@ def create_app(
             workers_stopped = service.stop_worker(join_timeout=5.0)
             if workers_stopped:
                 try:
-                    from tidal_dl.gui.services.db import shutdown_db_cache
+                    from tidal_dl.gui.services.db import shutdown_library_db
 
-                    shutdown_db_cache()
+                    shutdown_library_db()
                 except Exception as exc:  # noqa: BLE001
                     _logger.debug("Ignoring DB cache teardown error during shutdown: %s", exc)
             else:

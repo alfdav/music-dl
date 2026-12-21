@@ -3,14 +3,12 @@ from __future__ import annotations
 
 import threading
 import time
-from pathlib import Path
 
 from fastapi import APIRouter, Query
 from fastapi.responses import Response
 from pydantic import BaseModel
 
-from tidal_dl.helper.library_db import LibraryDB
-from tidal_dl.helper.path import path_config_base
+from tidal_dl.gui.services.db import library_db
 
 router = APIRouter()
 
@@ -27,7 +25,7 @@ _volume_cache_lock = threading.Lock()
 
 def _volume_available_cached() -> bool:
     """Return whether any scan directory exists, cached for _VOLUME_CACHE_TTL_S."""
-    from tidal_dl.gui.api.library import _scan_directories
+    from tidal_dl.helper.library_index import _scan_directories
 
     now = time.monotonic()
     with _volume_cache_lock:
@@ -40,40 +38,6 @@ def _volume_available_cached() -> bool:
     return ok
 
 
-_db: LibraryDB | None = None  # Compatibility alias for tests/debugging.
-_db_local = threading.local()
-_db_generation = 0
-_db_generation_lock = threading.Lock()
-
-
-def _close_thread_db() -> None:
-    from tidal_dl.gui.services import db as shared_db
-
-    shared_db._close_thread_db()
-    _db_local.db = None
-    _db_local.generation = -1
-
-
-def _invalidate_db_cache() -> None:
-    global _db
-    from tidal_dl.gui.services import db as shared_db
-
-    shared_db._invalidate_db_cache()
-    _db = None
-
-
-def _get_db() -> LibraryDB:
-    global _db
-    from tidal_dl.gui.services import db as shared_db
-
-    db_path = Path(path_config_base()) / "library.db"
-    db = shared_db.get_library_db(db_path=db_path, check_alive=True)
-    _db_local.db = db
-    _db = db
-    return db
-
-
-_real_get_db = _get_db
 
 
 class PlayEvent(BaseModel):
@@ -89,7 +53,7 @@ def record_play(event: PlayEvent):
 
     Server-side dedup: rejects duplicate plays for the same path within 60s.
     """
-    db = _get_db()
+    db = library_db()
 
     # --- Dedup guard: same path within 60 seconds is rejected silently ---
     stored_path = event.path
@@ -100,12 +64,8 @@ def record_play(event: PlayEvent):
         if row and row.get("path"):
             stored_path = row["path"]
         keys = library_path_lookup_keys(stored_path or event.path)
-        placeholders = ", ".join("?" * len(keys))
-        last = db._conn.execute(
-            f"SELECT MAX(played_at) FROM play_events WHERE path IN ({placeholders})",
-            keys,
-        ).fetchone()
-        if last and last[0] and (time.time() - last[0]) < 60:
+        last_played = db.latest_played_at(keys)
+        if last_played is not None and (time.time() - last_played) < 60:
             return Response(status_code=204)
 
     genre = event.genre
@@ -132,23 +92,15 @@ def record_play(event: PlayEvent):
                         genre = normalize_genre(str(raw))
                     # Update the scanned table so future plays have it
                     if genre and stored_path:
-                        db._conn.execute(
-                            "UPDATE scanned SET genre = ? WHERE path = ? AND (genre IS NULL OR genre = '')",
-                            (genre, stored_path),
-                        )
+                        db.set_genre_if_missing(stored_path, genre)
             except Exception:  # noqa: BLE001, S110 - best-effort, failure is non-fatal
                 pass
     # Fallback: infer genre from the artist's other tracks in the library
     if not genre and event.artist:
         try:
-            artist_genre = db._conn.execute(
-                """SELECT genre FROM scanned
-                   WHERE artist = ? AND genre IS NOT NULL AND genre != ''
-                   GROUP BY genre ORDER BY COUNT(*) DESC LIMIT 1""",
-                (event.artist,),
-            ).fetchone()
-            if artist_genre:
-                genre = artist_genre[0]
+            inferred_genre = db.artist_genre(event.artist)
+            if inferred_genre:
+                genre = inferred_genre
         except Exception:  # noqa: BLE001, S110 - best-effort, failure is non-fatal
             pass
     if event.path:
@@ -166,11 +118,7 @@ def record_play(event: PlayEvent):
 @router.get("/home/recent")
 def recent_plays(limit: int = Query(50, ge=1, le=100)):
     """Return persisted recently played local tracks."""
-    db = _get_db()
-    if _get_db is _real_get_db:
-        from tidal_dl.gui.api.library import _purge_stale_library_rows
-
-        _purge_stale_library_rows(db)
+    db = library_db()
     tracks = db.recent_plays(limit=limit)
 
     from tidal_dl.gui.api.library import _local_cover_url
@@ -194,7 +142,7 @@ def recent_plays(limit: int = Query(50, ge=1, le=100)):
 @router.get("/home")
 def home_stats():
     """Return first-paint Home tiles. Skip NAS probes and unused extras."""
-    db = _get_db()
+    db = library_db()
     stats = db.home_stats(extras=False)
     # Do not Path.is_dir()/stat the music volume on first paint. Missing
     # `false` would hide the offline banner; keep the field so existing
@@ -275,7 +223,7 @@ def home_stats():
 def artist_image(name: str = Query(..., description="Artist name")):
     """Return a Tidal artist photo URL, with DB cache."""
     try:
-        db = _get_db()
+        db = library_db()
     except Exception:  # noqa: BLE001 - best-effort, failure is non-fatal
         return {"image_url": None}
 

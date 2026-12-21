@@ -157,3 +157,45 @@ class TestResolveDeletePaths:
         )
         assert result == {"/unscored.flac", "/error.flac", "/layout.flac"}
         assert "/keep-both.flac" not in result
+
+    def test_strips_different_audio_even_if_posted(self):
+        selected = {
+            "/different.flac",
+            "/identical.flac",
+            "/unknown.flac",
+            "/layout.flac",
+        }
+        advice = {
+            "/different.flac": {
+                "relation": "true_duplicate_candidate",
+                "confidence": 0.99,
+                "audio_match": "different",
+            },
+            "/identical.flac": {
+                "relation": "true_duplicate_candidate",
+                "confidence": 0.99,
+                "audio_match": "identical",
+            },
+            "/unknown.flac": {
+                "relation": "layout_twin_extra",
+                "confidence": 0.97,
+                "audio_match": "unknown",
+            },
+            "/layout.flac": {
+                "relation": "layout_twin_extra",
+                "confidence": 0.97,
+            },
+        }
+        result = resolve_delete_paths(
+            selected_paths=selected, advice_by_path=advice, honor_uncheck=True
+        )
+        assert result == {"/identical.flac", "/unknown.flac", "/layout.flac"}
+        assert "/different.flac" not in result
+
+        forced = resolve_delete_paths(
+            selected_paths=set(),
+            advice_by_path=advice,
+            honor_uncheck=False,
+        )
+        assert "/different.flac" not in forced
+        assert "/identical.flac" in forced

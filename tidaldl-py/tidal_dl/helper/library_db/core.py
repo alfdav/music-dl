@@ -98,11 +98,16 @@ def _path_key_or_none(path: object) -> str | None:
 class LibraryDBCore:
     """Thin wrapper around a SQLite scan ledger."""
 
-    _SCHEMA_VERSION = 13
+    _SCHEMA_VERSION = 15
 
     def __init__(self, db_path: pathlib.Path) -> None:
         self._path = db_path
         self._conn: sqlite3.Connection | None = None
+
+    @property
+    def path(self) -> pathlib.Path:
+        """File this connection belongs to; used to identify a cached db."""
+        return self._path
 
     def open(self) -> None:
         try:
@@ -163,6 +168,7 @@ class LibraryDBCore:
 
     def _migrate(self) -> None:
         assert self._conn
+        prior_version = self._conn.execute("PRAGMA user_version").fetchone()[0]
         # Check if table exists at all
         exists = self._conn.execute(
             "SELECT name FROM sqlite_master WHERE type='table' AND name='scanned'"
@@ -193,6 +199,7 @@ class LibraryDBCore:
                     format     TEXT,
                     codec      TEXT,
                     metadata_complete INTEGER,
+                    metadata_source TEXT,
                     play_count INTEGER DEFAULT 0,
                     last_played INTEGER,
                     genre      TEXT,
@@ -200,6 +207,9 @@ class LibraryDBCore:
                     waveform_hires TEXT,
                     art_available INTEGER,
                     release_id TEXT,
+                    audio_digest TEXT,
+                    audio_digest_kind TEXT,
+                    stream_audio_digest TEXT,
                     scanned_at INTEGER NOT NULL
                 )"""
             )
@@ -564,6 +574,91 @@ class LibraryDBCore:
                 member_titles_json TEXT NOT NULL DEFAULT '{}'
             )"""
         )
+
+        # v13 → v14: additive metadata_source + two-tier audio digest columns.
+        # metadata_source self-heal: genuine upgrades through v13, plus ticket-249
+        # lineage (shipped as v14 digests without stream_audio_digest / without heal).
+        # digest columns stay nullable with no backfill (#249).
+        cols = {r["name"] for r in self._conn.execute("PRAGMA table_info(scanned)")}
+        had_stream_audio_digest = "stream_audio_digest" in cols
+        for col, coltype in [
+            ("metadata_source", "TEXT"),
+            ("audio_digest", "TEXT"),
+            ("audio_digest_kind", "TEXT"),
+        ]:
+            if col not in cols:
+                self._conn.execute(f"ALTER TABLE scanned ADD COLUMN {col} {coltype}")
+        run_metadata_heal = prior_version < 14 or (
+            prior_version == 14 and not had_stream_audio_digest
+        )
+        if run_metadata_heal:
+            self._conn.execute(
+                """UPDATE scanned
+                   SET metadata_source = 'embedded'
+                   WHERE metadata_source IS NULL
+                     AND status != 'unreadable'
+                     AND COALESCE(metadata_complete, 0) = 1
+                     AND NULLIF(TRIM(title), '') IS NOT NULL
+                     AND NULLIF(TRIM(artist), '') IS NOT NULL
+                     AND NULLIF(TRIM(album), '') IS NOT NULL
+                     AND lower(TRIM(artist)) != 'unknown artist'
+                     AND lower(TRIM(album)) != 'unknown album'
+                     AND lower(TRIM(title)) NOT LIKE 'track %'"""
+            )
+            self._conn.execute(
+                """UPDATE scanned
+                   SET metadata_complete = 0
+                   WHERE NULLIF(TRIM(COALESCE(title, '')), '') IS NULL
+                      OR NULLIF(TRIM(COALESCE(artist, '')), '') IS NULL
+                      OR NULLIF(TRIM(COALESCE(album, '')), '') IS NULL
+                      OR lower(TRIM(artist)) = 'unknown artist'
+                      OR lower(TRIM(album)) = 'unknown album'
+                      OR lower(TRIM(title)) LIKE 'track %'
+                      OR (status = 'unreadable' AND format IS NULL)"""
+            )
+
+        # v14 → v15: additive stream_audio_digest cache so verify can retain
+        # tag-stripped BLAKE2b beside a Tier-0 flac_md5 without clobbering it.
+        cols = {r["name"] for r in self._conn.execute("PRAGMA table_info(scanned)")}
+        if "stream_audio_digest" not in cols:
+            self._conn.execute(
+                "ALTER TABLE scanned ADD COLUMN stream_audio_digest TEXT"
+            )
+
+    def check_alive(self) -> bool:
+        """Probe the connection without raising; False means reopen."""
+        if self._conn is None:
+            return False
+        try:
+            self._conn.execute("SELECT 1")
+        except Exception:  # noqa: BLE001
+            return False
+        return True
+
+    def wal_checkpoint(self) -> None:
+        """Fold WAL pages back into the database file at shutdown."""
+        assert self._conn
+        self._conn.execute("PRAGMA wal_checkpoint(PASSIVE)")
+
+    def count_paths_under_prefix(self, prefix: str) -> int:
+        """Stored scanned rows whose path sits under a directory prefix."""
+        assert self._conn
+        row = self._conn.execute(
+            "SELECT COUNT(*) FROM scanned WHERE path LIKE ? || '/%'",
+            (prefix,),
+        ).fetchone()
+        return int(row[0]) if row else 0
+
+    def rewrite_volume_prefix(self, old_prefix: str, new_prefix: str) -> None:
+        """Rewrite a remounted volume's stored prefix across every path column."""
+        assert self._conn
+        for statement in (
+            "UPDATE scanned SET path = replace(path, ?, ?) WHERE path LIKE ? || '/%'",
+            "UPDATE play_events SET path = replace(path, ?, ?) WHERE path LIKE ? || '/%'",
+            "UPDATE favorites SET path = replace(path, ?, ?) WHERE path IS NOT NULL AND path LIKE ? || '/%'",
+        ):
+            self._conn.execute(statement, (old_prefix, new_prefix, old_prefix))
+        self.commit()
 
     def release_transaction(self) -> None:
         """End a leftover read or implicit transaction before slow work."""

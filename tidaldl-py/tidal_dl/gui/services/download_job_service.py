@@ -120,7 +120,22 @@ def _prepare_downloaded_file(
     if path_key in known:
         return None
     reader = metadata_reader or read_metadata
-    meta = reader(file_path, roots)
+    try:
+        meta = reader(file_path, roots)
+    except OSError:
+        return None
+    from tidal_dl.helper.library_db.utils import sqlite_int64
+
+    try:
+        st = file_path.stat()
+        identity = {
+            "file_size": st.st_size,
+            "file_mtime": int(st.st_mtime),
+            "file_inode": sqlite_int64(st.st_ino),
+            "file_device": sqlite_int64(st.st_dev),
+        }
+    except (OSError, OverflowError, ValueError):
+        identity = {}
     if meta:
         record = {
             "path": listed,
@@ -146,6 +161,9 @@ def _prepare_downloaded_file(
             "fmt": meta["format"],
             "codec": meta["codec"],
             "metadata_complete": True,
+            "audio_digest": meta.get("audio_digest"),
+            "audio_digest_kind": meta.get("audio_digest_kind"),
+            **identity,
         }
     else:
         record = {
@@ -153,6 +171,7 @@ def _prepare_downloaded_file(
             "status": "unreadable",
             "codec": "unknown",
             "metadata_complete": True,
+            **identity,
         }
     known.add(path_key)
     return record
@@ -204,9 +223,9 @@ def scan_new_downloads(
 
     flush_record_batch(db, pending)
 
-    from tidal_dl.gui.services.db import invalidate_db_cache
+    from tidal_dl.gui.services.db import invalidate_library_db
 
-    invalidate_db_cache()
+    invalidate_library_db()
 
 
 class DownloadJobService:
@@ -994,16 +1013,9 @@ class DownloadJobService:
     def job_status_for_track(self, track_id: int) -> dict | None:
         db = self._open_db()
         try:
-            assert db._conn
-            job_row = db._conn.execute(
-                """SELECT * FROM download_jobs
-                   WHERE track_id = ?
-                   ORDER BY created_at DESC, id DESC
-                   LIMIT 1""",
-                (track_id,),
-            ).fetchone()
+            job_row = db.latest_job_row(track_id)
             if job_row is not None:
-                job = DownloadJob.from_row(dict(job_row))
+                job = DownloadJob.from_row(job_row)
                 payload = {
                     "job_id": str(track_id),
                     "status": job.status.value,
@@ -1017,14 +1029,7 @@ class DownloadJobService:
                     payload["error"] = job.error
                 return payload
 
-            hist_row = db._conn.execute(
-                """SELECT track_id, name, artist, status, error, started_at, finished_at
-                   FROM download_history
-                   WHERE track_id = ?
-                   ORDER BY finished_at DESC, id DESC
-                   LIMIT 1""",
-                (track_id,),
-            ).fetchone()
+            hist_row = db.latest_history_row(track_id)
             if hist_row is None:
                 return None
             return {

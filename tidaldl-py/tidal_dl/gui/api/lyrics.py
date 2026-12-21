@@ -41,10 +41,10 @@ def _library_identity(
     title = ""
     artist = ""
     try:
-        from tidal_dl.gui.services.db import get_library_db
+        from tidal_dl.gui.services.db import library_db
 
-        db = get_library_db()
-    except Exception:
+        db = library_db()
+    except Exception:  # noqa: BLE001
         return None, resolved_isrc, title, artist
     try:
         row = db.get(path) if path else None
@@ -56,7 +56,7 @@ def _library_identity(
             probe = db.get_probe(resolved_isrc)
             if probe and probe.get("tidal_track_id"):
                 return int(probe["tidal_track_id"]), resolved_isrc, title, artist
-    except Exception:
+    except Exception:  # noqa: BLE001
         return None, resolved_isrc, title, artist
     return None, resolved_isrc, title, artist
 
@@ -70,7 +70,7 @@ def _tidal_session_state() -> tuple[object | None, bool]:
         if status.get("logged_in"):
             return tidal.session, True
         return tidal.session, False
-    except Exception:
+    except Exception:  # noqa: BLE001
         return None, False
 
 

@@ -104,15 +104,20 @@ def _install_strict_opener(monkeypatch, on_disk_paths: list[str]) -> None:
 
 
 def _bind_library(monkeypatch, tmp_path: Path, library_dir: Path):
-    import tidal_dl.gui.api.library as library_api
+    from tests.library_scan_support import index_test_handle
+
+    library_api = index_test_handle()
 
     class FakeSettings:
         data = SimpleNamespace(download_base_path=str(library_dir), scan_paths="")
 
     monkeypatch.setattr(library_api, "Settings", FakeSettings)
     monkeypatch.setattr(library_api, "path_config_base", lambda: str(tmp_path))
-    monkeypatch.setattr(library_api, "_schedule_album_enrichment", lambda: None)
-    monkeypatch.setattr(library_api, "_album_cards", lambda *_args, **_kwargs: [])
+    monkeypatch.setattr(
+        "tidal_dl.helper.release_enrichment.schedule_album_enrichment",
+        lambda: None,
+    )
+    monkeypatch.setattr("tidal_dl.helper.release_gallery.ReleaseGallery.regroup", lambda *_args, **_kwargs: ())
     monkeypatch.setattr("tidal_dl.helper.waveform.extract_both", lambda _path: None)
     return library_api
 

@@ -118,33 +118,21 @@ async def downloads_sse(request: Request) -> StreamingResponse:
 @router.get("/downloads/history")
 def downloads_history(limit: int = Query(50, ge=1, le=500)) -> dict:
     """Recent download history from DB, enriched with local file paths."""
-    from pathlib import Path
+    from tidal_dl.gui.services.db import library_db
 
-    from tidal_dl.helper.library_db import LibraryDB
-    from tidal_dl.helper.path import path_config_base
-
-    db = LibraryDB(Path(path_config_base()) / "library.db")
-    db.open()
+    db = library_db()
     try:
         history = db.download_history(limit)
 
         # Enrich with exact local file path (prefer attempt-matched job.new_path, then exact album match)
         for entry in history:
-            assert db._conn
             file_path = None
             track_id = entry.get("track_id")
             finished_at = entry.get("finished_at")
             if track_id is not None and entry.get("status") in ("done", "skipped") and finished_at is not None:
-                job_row = db._conn.execute(
-                    """SELECT new_path FROM download_jobs
-                       WHERE track_id = ? AND new_path IS NOT NULL
-                         AND finished_at = ?
-                       ORDER BY id DESC
-                       LIMIT 1""",
-                    (track_id, float(finished_at)),
-                ).fetchone()
-                if job_row and job_row["new_path"]:
-                    live = db.get(job_row["new_path"])
+                new_path = db.new_path_for_finished_job(track_id, float(finished_at))
+                if new_path:
+                    live = db.get(new_path)
                     if live and live.get("missing_since") is None:
                         file_path = live["path"]
 
@@ -153,16 +141,11 @@ def downloads_history(limit: int = Query(50, ge=1, le=500)) -> dict:
                 artist = entry.get("artist")
                 album = entry.get("album")
                 if name and artist and album:
-                    row = db._conn.execute(
-                        "SELECT path FROM scanned WHERE title = ? AND artist = ? AND album = ? AND missing_since IS NULL LIMIT 1",
-                        (name, artist, album),
-                    ).fetchone()
-                    if row:
-                        file_path = row["path"]
+                    file_path = db.path_by_release_identity(name, artist, album)
 
             entry["file_path"] = file_path
     finally:
-        db.close()
+        db.release_transaction()
     return {"downloads": history}
 
 
@@ -181,8 +164,6 @@ def delete_track(req: DeleteTrackRequest) -> dict:
     # Validate path is within configured library directories
     from tidal_dl.config import Settings
     from tidal_dl.gui.security import validate_audio_path
-    from tidal_dl.helper.library_db import LibraryDB
-    from tidal_dl.helper.path import path_config_base
     s = Settings()
     bp = s.data.download_base_path if hasattr(s.data, "download_base_path") else ""
     allowed = [str(Path(bp).expanduser())] if bp else []
@@ -209,13 +190,11 @@ def delete_track(req: DeleteTrackRequest) -> dict:
                 raise HTTPException(status_code=500, detail="Failed to delete file")
 
     # Remove from library DB
-    db = LibraryDB(Path(path_config_base()) / "library.db")
-    db.open()
-    try:
-        db.remove(str(file_path))
-        db.commit()
-    finally:
-        db.close()
+    from tidal_dl.gui.services.db import library_db
+
+    db = library_db()
+    db.remove(str(file_path))
+    db.commit()
 
     return {"status": "deleted", "path": str(file_path)}
 
@@ -263,18 +242,9 @@ def clear_history(status: str | None = None) -> dict:
     if status is not None and status not in ("done", "error"):
         raise HTTPException(status_code=400, detail="status must be 'done' or 'error'")
 
-    from pathlib import Path
+    from tidal_dl.gui.services.db import library_db
 
-    from tidal_dl.helper.library_db import LibraryDB
-    from tidal_dl.helper.path import path_config_base
-
-    db = LibraryDB(Path(path_config_base()) / "library.db")
-    db.open()
-    try:
-        deleted = db.clear_download_history(status)
-    finally:
-        db.close()
-    return {"deleted": deleted}
+    return {"deleted": library_db().clear_download_history(status)}
 
 
 def _json(obj: Any) -> str:

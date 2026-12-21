@@ -2,29 +2,22 @@
 
 from __future__ import annotations
 
-import inspect
 import logging
 import os
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
+from functools import cached_property
 from typing import Any
 
 from tidal_dl.download.api_pacing import TidalApiPacer
 from tidal_dl.playlist_sync.config import PlaylistSyncConfig, load_config, name_allowed
 from tidal_dl.playlist_sync.downloads import DownloadClient, existing_library_file, service_downloader
-from tidal_dl.playlist_sync.governor import Governor, status_code_of
+from tidal_dl.playlist_sync.governor import Governor, is_halt_status, status_code_of
 from tidal_dl.playlist_sync.ledger import Ledger, default_ledger_path
-from tidal_dl.playlist_sync.matcher import (
-    artist_unknown,
-    has_live_tag,
-    isrc_key,
-    lead_artist,
-    loose_title,
-    normalize_playlist_name,
-    same_recording,
-)
+from tidal_dl.playlist_sync.matcher import isrc_key, normalize_playlist_name
 from tidal_dl.playlist_sync.models import (
+    AppendResult,
     Candidate,
     CycleReport,
     DownloadResult,
@@ -37,10 +30,12 @@ from tidal_dl.playlist_sync.models import (
     coerce_track,
 )
 from tidal_dl.playlist_sync.mount import download_path_available
+from tidal_dl.playlist_sync.recording import DOUBT_LENGTH_SEC, SAME_LENGTH_SEC, compare, same_recording
 from tidal_dl.playlist_sync.sink import PlexSink
 from tidal_dl.playlist_sync.source import Source
 from tidal_dl.playlist_sync.tags import read_audio_tags
 from tidal_dl.playlist_sync.unicode_norm import apply_prefix_map, filesystem_spellings, nfc_path
+from tidal_dl.playlist_sync.verdict import Action, LedgerStatus, Outcome, Provenance, Verdict
 from tidal_dl.playlist_sync.verify import verify
 
 LibraryLookup = Callable[[Track], list[Candidate]]
@@ -58,15 +53,33 @@ class _Group:
     apple_source: Source | None = None
 
 
-@dataclass
-class _Placed:
-    track: Track
-    action: str
-    entry: dict[str, Any]
+class _Progress:
+    """Decisions made so far in one playlist, and the duplicate query over them."""
+
+    def __init__(self) -> None:
+        self._placed: list[Verdict] = []
+
+    def place(self, verdict: Verdict) -> None:
+        self._placed.append(verdict)
+
+    def prior(self, track: Track) -> Verdict | None:
+        """The earlier decision for the same recording, if this playlist has one."""
+        for verdict in self._placed:
+            if same_recording(track, verdict.track):
+                return verdict
+        return None
+
+    def mark(self) -> int:
+        return len(self._placed)
+
+    def truncate(self, length: int) -> None:
+        del self._placed[length:]
 
 
-@dataclass
-class _Work:
+@dataclass(frozen=True)
+class _Deps:
+    """What one cycle may read. Never mutated after construction."""
+
     cfg: PlaylistSyncConfig
     ledger: Ledger
     sink: PlexSink
@@ -77,19 +90,26 @@ class _Work:
     search: SearchFn | None
     tag_reader: TagReader
     downloads: DownloadClient | None
-    path_prefixes: Mapping[str, str] = field(default_factory=dict)
-    file_exists: Callable[[str], bool] = os.path.exists
-    isrc_by_path: dict[str, str] = field(default_factory=dict)
-    report: CycleReport = field(default_factory=CycleReport)
-    recording_downloads: set[str] = field(default_factory=set)
-    _downloads_ready: DownloadClient | None = None
+    path_prefixes: Mapping[str, str]
+    file_exists: Callable[[str], bool]
+
+
+class _Work:
+    """One cycle: frozen dependencies plus the state the cycle mutates."""
+
+    def __init__(self, deps: _Deps) -> None:
+        self.deps = deps
+        self.report = CycleReport()
+        self.isrc_by_path: dict[str, str] = {}
+        self.recording_downloads: set[str] = set()
+        self._downloads_ready: DownloadClient | None = None
 
     def client(self) -> DownloadClient:
         if self._downloads_ready is not None:
             return self._downloads_ready
-        if self.downloads is not None:
-            self._downloads_ready = self.downloads
-            return self.downloads
+        if self.deps.downloads is not None:
+            self._downloads_ready = self.deps.downloads
+            return self.deps.downloads
         self._downloads_ready = service_downloader()
         return self._downloads_ready
 
@@ -202,29 +222,28 @@ def run_cycle(
                 sleep=sleep,
             )
         work = _Work(
-            cfg=cfg,
-            ledger=store,
-            sink=chosen_sink,
-            governor=governor,
-            day=day,
-            seen_at=moment.isoformat(),
-            library=lookup,
-            search=search,
-            tag_reader=tag_reader or read_audio_tags,
-            downloads=downloads,
-            path_prefixes=dict(path_prefixes or {}),
-            file_exists=file_exists or os.path.exists,
+            _Deps(
+                cfg=cfg,
+                ledger=store,
+                sink=chosen_sink,
+                governor=governor,
+                day=day,
+                seen_at=moment.isoformat(),
+                library=lookup,
+                search=search,
+                tag_reader=tag_reader or read_audio_tags,
+                downloads=downloads,
+                path_prefixes=dict(path_prefixes or {}),
+                file_exists=file_exists or os.path.exists,
+            )
         )
         readers = list(sources) if sources is not None else _default_sources(tidal)
         groups = _collect_groups(readers, cfg.allowlist, governor, work.report)
-        if governor.halted_reason:
-            work.report.halted_reason = governor.halted_reason
-            return work.report
-
-        for group in groups.values():
-            if governor.halted_reason:
-                break
-            _sync_group(work, group)
+        if not governor.halted_reason:
+            for group in groups.values():
+                if governor.halted_reason:
+                    break
+                _sync_group(work, group)
         work.report.halted_reason = governor.halted_reason
         return work.report
     except Exception:
@@ -274,14 +293,11 @@ def _collect_groups(
     for source in sources:
         if governor.halted_reason:
             break
-        try:
-            listed = source.list_playlists()
-        except Exception as exc:  # noqa: BLE001 — a source listing error must not stop the cycle
-            code = status_code_of(exc)
-            if code in (401, 429):
-                governor.halt(str(code))
-                break
-            _note_source_error(report, source.name, None, exc)
+        listed, error = _guard(governor, source.list_playlists)
+        if governor.halted_reason:
+            break
+        if error is not None:
+            _note_source_error(report, source.name, None, error)
             continue
         kind = source.name.casefold()
         for playlist in listed:
@@ -308,16 +324,48 @@ def _is_plex_error(exc: BaseException) -> bool:
     return isinstance(exc, PlexError)
 
 
+def _halted_by(exc: BaseException, governor: Governor) -> bool:
+    """True when the exception is an auth or rate-limit failure that halts the cycle."""
+    code = status_code_of(exc)
+    if code is None or not is_halt_status(code):
+        return False
+    governor.note_http(code)
+    return True
+
+
+def _guard(
+    governor: Governor,
+    call: Callable[[], Any],
+    *,
+    plex: bool = False,
+) -> tuple[Any, BaseException | None]:
+    """Run one boundary call.
+
+    A 401 or 429 halts the governor. A Plex transport error halts with
+    ``plex_unavailable`` when ``plex`` is set. Any other error is returned so
+    the caller can record it and carry on.
+    """
+    try:
+        return call(), None
+    except Exception as exc:  # noqa: BLE001 — a boundary error must not stop the cycle
+        if plex and _is_plex_error(exc):
+            governor.halt("plex_unavailable")
+            return None, None
+        if _halted_by(exc, governor):
+            return None, None
+        return None, exc
+
+
 def _track_snapshot(
     report: PlaylistReport,
     cycle: CycleReport,
-    placed: list[_Placed],
+    progress: _Progress,
     union: list[Track],
 ) -> dict[str, Any]:
     return {
         "tracks": len(report.tracks),
         "needs_review": len(report.needs_review),
-        "placed": len(placed),
+        "placed": progress.mark(),
         "union": len(union),
         "cycle": {name: len(value) for name, value in vars(cycle).items() if isinstance(value, list)},
         "counters": {name: value for name, value in vars(report).items() if isinstance(value, int)},
@@ -328,12 +376,12 @@ def _restore_track_snapshot(
     snapshot: dict[str, Any],
     report: PlaylistReport,
     cycle: CycleReport,
-    placed: list[_Placed],
+    progress: _Progress,
     union: list[Track],
 ) -> None:
     del report.tracks[snapshot["tracks"] :]
     del report.needs_review[snapshot["needs_review"] :]
-    del placed[snapshot["placed"] :]
+    progress.truncate(snapshot["placed"])
     del union[snapshot["union"] :]
     for name, length in snapshot["cycle"].items():
         del getattr(cycle, name)[length:]
@@ -345,41 +393,38 @@ def _note_track_error(
     work: _Work,
     group: _Group,
     report: PlaylistReport,
-    placed: list[_Placed],
+    progress: _Progress,
     track: Track,
     exc: BaseException,
 ) -> None:
     name_norm = normalize_playlist_name(group.name)
-    row = work.ledger.get_track(track.source, track.source_track_id, name_norm)
+    row = work.deps.ledger.get_track(track.source, track.source_track_id, name_norm)
     if row is not None and row["status"] == "queued":
-        work.ledger.set_status(track, name_norm, "seen", seen_at=work.seen_at)
-    entry = _entry(track, "review", "review", None, None, notes=("track_error",))
-    entry["status"] = "needs_review"
-    entry["error"] = type(exc).__name__
-    report.tracks.append(entry)
-    report.needs_review.append(entry)
-    work.report.needs_review.append(entry)
-    placed.append(_Placed(track, "review", entry))
+        work.deps.ledger.set_status(track, name_norm, LedgerStatus.SEEN, seen_at=work.deps.seen_at)
+    _record(work, report, progress, Verdict(
+        track=track, action=Action.REVIEW, outcome=Outcome.NEEDS_REVIEW, confidence="review",
+        notes=("track_error",), error=type(exc).__name__,
+    ))
 
 
 def _sync_group(work: _Work, group: _Group) -> None:
-    try:
-        listed = work.sink.list_tracks(group.name)
-    except Exception as exc:  # noqa: BLE001 — a Plex listing error must not stop the cycle
-        if _is_plex_error(exc):
-            work.governor.halt("plex_unavailable")
-            return
-        _note_source_error(work.report, "plex", group.name, exc)
+    listed, error = _guard(
+        work.deps.governor, lambda: work.deps.sink.list_tracks(group.name), plex=True
+    )
+    if work.deps.governor.halted_reason:
+        return
+    if error is not None:
+        _note_source_error(work.report, "plex", group.name, error)
         return
     plex_tracks = [
         coerce_track(item, source="plex", playlist_name=group.name) for item in listed
     ]
     tidal_tracks = _load_tracks(work, work_source=group.tidal_source, playlist=group.tidal, name=group.name)
-    if work.governor.halted_reason:
+    if work.deps.governor.halted_reason:
         _partial(work, group, plex_tracks, tidal_tracks, [])
         return
     apple_tracks = _load_tracks(work, work_source=group.apple_source, playlist=group.apple, name=group.name)
-    if work.governor.halted_reason and not apple_tracks and group.apple is not None:
+    if work.deps.governor.halted_reason and not apple_tracks and group.apple is not None:
         _partial(work, group, plex_tracks, tidal_tracks, apple_tracks)
         return
     report = PlaylistReport(
@@ -389,20 +434,18 @@ def _sync_group(work: _Work, group: _Group) -> None:
         plex_count=len(plex_tracks),
     )
     union: list[Track] = list(plex_tracks)
-    placed: list[_Placed] = []
+    progress = _Progress()
     for track in (*tidal_tracks, *apple_tracks):
-        if work.governor.halted_reason:
+        if work.deps.governor.halted_reason:
             break
-        snapshot = _track_snapshot(report, work.report, placed, union)
+        snapshot = _track_snapshot(report, work.report, progress, union)
         try:
-            _consider(work, group, report, union, placed, plex_tracks, track)
+            _consider(work, group, report, union, progress, plex_tracks, track)
         except Exception as exc:  # noqa: BLE001 — one track must not stop the cycle
-            code = status_code_of(exc)
-            if code in (401, 429):
-                work.governor.halt(str(code))
+            if _halted_by(exc, work.deps.governor):
                 break
-            _restore_track_snapshot(snapshot, report, work.report, placed, union)
-            _note_track_error(work, group, report, placed, track, exc)
+            _restore_track_snapshot(snapshot, report, work.report, progress, union)
+            _note_track_error(work, group, report, progress, track, exc)
     report.union_count = len(union)
     work.report.playlists.append(report)
 
@@ -432,27 +475,373 @@ def _load_tracks(
     playlist: PlaylistRef | None,
     name: str,
 ) -> list[Track]:
-    if work_source is None or playlist is None or work.governor.halted_reason:
+    if work_source is None or playlist is None or work.deps.governor.halted_reason:
         return []
     name_norm = normalize_playlist_name(name)
     stamp = playlist.last_updated or ""
-    seen = work.ledger.get_playlist(work_source.name, playlist.source_playlist_id)
+    seen = work.deps.ledger.get_playlist(work_source.name, playlist.source_playlist_id)
     if seen is not None and seen["last_updated_seen"] == stamp:
-        return work.ledger.tracks_for(work_source.name, name_norm)
-    try:
-        tracks = list(work_source.list_tracks(playlist))
-    except Exception as exc:  # noqa: BLE001 — a track listing error must not stop the cycle
-        code = status_code_of(exc)
-        if code in (401, 429):
-            work.governor.halt(str(code))
-            return []
-        _note_source_error(work.report, work_source.name, playlist.name, exc)
+        return work.deps.ledger.tracks_for(work_source.name, name_norm)
+    tracks, error = _guard(work.deps.governor, lambda: list(work_source.list_tracks(playlist)))
+    if work.deps.governor.halted_reason:
         return []
-    work.ledger.upsert_playlist(work_source.name, playlist.source_playlist_id, name_norm, stamp)
+    if error is not None:
+        _note_source_error(work.report, work_source.name, playlist.name, error)
+        return []
+    work.deps.ledger.upsert_playlist(work_source.name, playlist.source_playlist_id, name_norm, stamp)
     for track in tracks:
-        work.ledger.remember_track(track, name_norm, seen_at=work.seen_at)
-    work.ledger.retain_membership(work_source.name, name_norm, {track.source_track_id for track in tracks})
+        work.deps.ledger.remember_track(track, name_norm, seen_at=work.deps.seen_at)
+    work.deps.ledger.retain_membership(work_source.name, name_norm, {track.source_track_id for track in tracks})
     return tracks
+
+
+@dataclass(frozen=True)
+class _PlexMatch:
+    state: str
+    candidate: Candidate | None
+    result: VerifyResult | None
+    same_isrc_review: bool = False
+
+
+@dataclass
+class _TrackContext:
+    """One track's world: each fact read at most once, only when a stage asks."""
+
+    work: _Work
+    group: _Group
+    report: PlaylistReport
+    union: list[Track]
+    progress: _Progress
+    plex_tracks: list[Track]
+    track: Track
+    name_norm: str
+
+    @cached_property
+    def plex_match(self) -> _PlexMatch:
+        state, candidate, result = _best(
+            self.track, [candidate_from_track(item) for item in self.plex_tracks]
+        )
+        same_isrc_review = False
+        if state == "none" and _same_isrc_on_plex(self.track, self.plex_tracks):
+            state = "review"
+            same_isrc_review = True
+        elif state == "review" and result is not None and "isrc_title_mismatch" in result.reasons:
+            same_isrc_review = True
+        return _PlexMatch(state, candidate, result, same_isrc_review)
+
+    @cached_property
+    def playlist_match(self) -> tuple[str, Track | None, tuple[str, ...]]:
+        return _playlist_has_song(self.work, self.track, self.plex_tracks)
+
+    @cached_property
+    def local_match(self) -> tuple[str, Candidate | None, VerifyResult | None, bool]:
+        return _local(self.work, self.track, self.plex_tracks)
+
+    @cached_property
+    def notes(self) -> tuple[str, ...]:
+        return ("stale_library_row",) if self.local_match[3] else ()
+
+    @cached_property
+    def plex_library(self) -> tuple[str, Track | None, Candidate | None, VerifyResult | None] | None:
+        return _plex_library(self.work, self.track)
+
+    @cached_property
+    def ledger_row(self) -> dict[str, Any] | None:
+        return self.work.deps.ledger.get_track(self.track.source, self.track.source_track_id, self.name_norm)
+
+    @cached_property
+    def download_choice(self) -> tuple[int | None, Candidate | None, VerifyResult | None, str]:
+        return _download_choice(self.work, self.track)
+
+    def record(self, verdict: Verdict) -> None:
+        _record(self.work, self.report, self.progress, verdict)
+
+    def append(self, verdict: Verdict, tracks: list[Track], paths: list[str | None]) -> Verdict:
+        if self.work.deps.cfg.dry_run:
+            return verdict
+        _commit(self.work, self.report, verdict)
+        result = self.work.deps.sink.append(self.group.name, tracks, paths=paths)
+        return _settle_append(verdict, result)
+
+
+def _stage_present_on_playlist(ctx: _TrackContext) -> bool:
+    match = ctx.plex_match
+    if match.state != "confirmed":
+        return False
+    ctx.record(Verdict(
+        track=ctx.track, action=Action.SKIP_PRESENT, outcome=Outcome.SEEN, confidence="confirmed",
+        candidate=match.candidate, result=match.result, candidate_source="plex_playlist",
+    ))
+    return True
+
+
+def _stage_removed_in_plex(ctx: _TrackContext) -> bool:
+    if not _sync_added_then_removed(ctx.work, ctx.track, ctx.name_norm, ctx.plex_tracks):
+        return False
+    _note_removed(ctx.work, ctx.report, ctx.progress, ctx.track)
+    return True
+
+
+def _stage_review_on_playlist(ctx: _TrackContext) -> bool:
+    match = ctx.plex_match
+    if match.state != "review":
+        return False
+    notes = ("same_isrc_in_plex_playlist",) if match.same_isrc_review else ()
+    ctx.record(Verdict(
+        track=ctx.track, action=Action.REVIEW, outcome=Outcome.NEEDS_REVIEW, confidence="review",
+        candidate=match.candidate, result=match.result, notes=notes,
+        candidate_source="plex_playlist", ledger=LedgerStatus.NEEDS_REVIEW,
+    ))
+    return True
+
+
+def _stage_present_by_song(ctx: _TrackContext) -> bool:
+    state, row, notes = ctx.playlist_match
+    if state != "present" or row is None:
+        return False
+    ctx.record(Verdict(
+        track=ctx.track, action=Action.SKIP_PRESENT, outcome=Outcome.SEEN, confidence="confirmed",
+        candidate=candidate_from_track(row), notes=notes, candidate_source="plex_playlist",
+    ))
+    return True
+
+
+def _stage_review_by_song(ctx: _TrackContext) -> bool:
+    state, row, notes = ctx.playlist_match
+    if state != "review":
+        return False
+    ctx.record(Verdict(
+        track=ctx.track, action=Action.REVIEW, outcome=Outcome.NEEDS_REVIEW, confidence="review",
+        candidate=candidate_from_track(row) if row is not None else None, notes=notes,
+        candidate_source="plex_playlist", ledger=LedgerStatus.NEEDS_REVIEW,
+    ))
+    return True
+
+
+def _stage_doubt_on_playlist(ctx: _TrackContext) -> bool:
+    state, row, _notes = ctx.playlist_match
+    if state != "doubt":
+        return False
+    # A confirmed local copy that is itself on the playlist settles it.
+    keys = {item.source_track_id for item in ctx.plex_tracks if item.source_track_id}
+    local_state, copy, _checked, _stale = ctx.local_match
+    if local_state == "confirmed" and _copy_on_playlist(ctx.work, copy, keys):
+        ctx.record(Verdict(
+            track=ctx.track, action=Action.SKIP_PRESENT, outcome=Outcome.SEEN, confidence="confirmed",
+            candidate=copy, notes=("present_by_path",), candidate_source="plex_playlist",
+        ))
+        return True
+    ctx.record(Verdict(
+        track=ctx.track, action=Action.REVIEW, outcome=Outcome.NEEDS_REVIEW, confidence="review",
+        candidate=candidate_from_track(row) if row is not None else None,
+        notes=("possible_playlist_duplicate",), candidate_source="plex_playlist",
+        ledger=LedgerStatus.NEEDS_REVIEW,
+    ))
+    return True
+
+
+def _stage_present_by_ledger_key(ctx: _TrackContext) -> bool:
+    if not _ledger_key_on_playlist(ctx.work, ctx.track, ctx.name_norm, ctx.plex_tracks):
+        return False
+    ctx.record(Verdict(
+        track=ctx.track, action=Action.SKIP_PRESENT, outcome=Outcome.SEEN, confidence="confirmed",
+        notes=("present_by_ledger_key",), candidate_source="plex_playlist",
+        provenance=Provenance.LEDGER,
+    ))
+    return True
+
+
+def _stage_duplicate_in_source(ctx: _TrackContext) -> bool:
+    prior = ctx.progress.prior(ctx.track)
+    if prior is None:
+        return False
+    # A review match already copies "review". An ISRC confirm copied "append",
+    # and the dry-run then planned a second Plex add for the same recording.
+    action = prior.action
+    confidence = prior.confidence
+    if action in (Action.APPEND, Action.DOWNLOAD):
+        action = Action.REVIEW
+        confidence = "review"
+    ctx.record(Verdict(
+        track=ctx.track, action=action, outcome=Outcome.DUPLICATE_IN_SOURCE,
+        confidence=confidence, notes=("duplicate_in_source",),
+    ))
+    return True
+
+
+def _stage_present_by_local_path(ctx: _TrackContext) -> bool:
+    local_state, candidate, result, _stale = ctx.local_match
+    if local_state != "confirmed":
+        return False
+    keys = {item.source_track_id for item in ctx.plex_tracks if item.source_track_id}
+    if not _copy_on_playlist(ctx.work, candidate, keys):
+        return False
+    ctx.record(Verdict(
+        track=ctx.track, action=Action.SKIP_PRESENT, outcome=Outcome.SEEN, confidence="confirmed",
+        candidate=candidate, result=result, notes=("present_by_path",),
+        candidate_source="plex_playlist",
+    ))
+    return True
+
+
+def _stage_append_local(ctx: _TrackContext) -> bool:
+    local_state, candidate, result, _stale = ctx.local_match
+    if local_state != "confirmed":
+        return False
+    ctx.union.append(ctx.track)
+    local_path = candidate.path if candidate is not None else None
+    verdict = Verdict(
+        track=ctx.track, action=Action.APPEND, outcome=Outcome.MATCHED_LOCAL, confidence="confirmed",
+        candidate=candidate, result=result, candidate_source="local_library",
+        provenance=Provenance.LOCAL_LIBRARY, local_path=local_path,
+        ledger=LedgerStatus.MATCHED_LOCAL,
+    )
+    ctx.record(ctx.append(verdict, [ctx.track], [local_path]))
+    return True
+
+
+def _stage_review_local(ctx: _TrackContext) -> bool:
+    local_state, candidate, result, _stale = ctx.local_match
+    if local_state != "review":
+        return False
+    if _saved_file_retry(ctx):
+        return True
+    ctx.union.append(ctx.track)
+    ctx.record(Verdict(
+        track=ctx.track, action=Action.REVIEW, outcome=Outcome.NEEDS_REVIEW, confidence="review",
+        candidate=candidate, result=result, candidate_source="local_library",
+        provenance=Provenance.LOCAL_LIBRARY, ledger=LedgerStatus.NEEDS_REVIEW,
+    ))
+    return True
+
+
+def _stage_plex_library(ctx: _TrackContext) -> bool:
+    local_state, _candidate, _result, _stale = ctx.local_match
+    if local_state != "none":
+        return False
+    hit = ctx.plex_library
+    if ctx.work.deps.governor.halted_reason:
+        return True
+    if hit is None:
+        return False
+    state, plex_track, choice, verified = hit
+    if state == "confirmed" and plex_track is not None:
+        ctx.union.append(ctx.track)
+        verdict = Verdict(
+            track=ctx.track, action=Action.APPEND, outcome=Outcome.MATCHED_LOCAL,
+            confidence="confirmed", candidate=choice, result=verified, notes=ctx.notes,
+            candidate_source="plex_library", provenance=Provenance.PLEX_LIBRARY,
+            ledger=LedgerStatus.MATCHED_LOCAL,
+        )
+        ctx.record(ctx.append(verdict, [plex_track], [None]))
+        return True
+    if state == "review":
+        if _saved_file_retry(ctx):
+            return True
+        ctx.union.append(ctx.track)
+        ctx.record(Verdict(
+            track=ctx.track, action=Action.REVIEW, outcome=Outcome.NEEDS_REVIEW,
+            confidence="review", candidate=choice, result=verified, notes=ctx.notes,
+            candidate_source="plex_library", ledger=LedgerStatus.NEEDS_REVIEW,
+        ))
+        return True
+    return False
+
+
+def _stage_ledger_row(ctx: _TrackContext) -> bool:
+    row = ctx.ledger_row
+    if not row:
+        return False
+    if _retry_saved_file(ctx.work, ctx.group, ctx.report, ctx.union, ctx.progress, ctx.track, row):
+        return True
+    status = row["status"]
+    if status == "download_mismatch":
+        ctx.union.append(ctx.track)
+        ctx.record(Verdict(
+            track=ctx.track, action=Action.REVIEW, outcome=Outcome.DOWNLOAD_MISMATCH,
+            confidence="review", notes=(*ctx.notes, "download_mismatch"),
+            ledger=LedgerStatus.DOWNLOAD_MISMATCH,
+        ))
+        return True
+    if row["last_failure_day"] == ctx.work.deps.day and status == "unobtainable":
+        ctx.union.append(ctx.track)
+        ctx.record(Verdict(
+            track=ctx.track, action=Action.UNOBTAINABLE, outcome=Outcome.UNOBTAINABLE,
+            confidence="reject", notes=ctx.notes, ledger=LedgerStatus.UNOBTAINABLE,
+        ))
+        return True
+    if row["last_failure_day"] == ctx.work.deps.day and status == "failed":
+        ctx.union.append(ctx.track)
+        ctx.record(Verdict(
+            track=ctx.track, action=Action.DOWNLOAD, outcome=Outcome.FAILED, confidence="reject",
+            notes=ctx.notes,
+        ))
+        return True
+    return False
+
+
+def _stage_unavailable(ctx: _TrackContext) -> bool:
+    if ctx.track.available:
+        return False
+    ctx.union.append(ctx.track)
+    ctx.record(Verdict(
+        track=ctx.track, action=Action.UNOBTAINABLE, outcome=Outcome.UNOBTAINABLE,
+        confidence="reject", notes=ctx.notes, failure_day=ctx.work.deps.day,
+        ledger=LedgerStatus.UNOBTAINABLE,
+    ))
+    return True
+
+
+def _stage_download(ctx: _TrackContext) -> bool:
+    download_id, candidate, result, choice = ctx.download_choice
+    if choice == "review":
+        ctx.union.append(ctx.track)
+        ctx.record(Verdict(
+            track=ctx.track, action=Action.REVIEW, outcome=Outcome.NEEDS_REVIEW, confidence="review",
+            candidate=candidate, result=result, notes=ctx.notes,
+            candidate_source="tidal_search" if ctx.track.source.casefold() == "apple" else None,
+            ledger=LedgerStatus.NEEDS_REVIEW,
+        ))
+        return True
+    if choice == "unmatched" or download_id is None:
+        ctx.union.append(ctx.track)
+        ctx.record(Verdict(
+            track=ctx.track, action=Action.REVIEW, outcome=Outcome.UNMATCHED, confidence="reject",
+            notes=ctx.notes, ledger=LedgerStatus.UNMATCHED,
+        ))
+        return True
+    ctx.union.append(ctx.track)
+    source = "tidal_search" if ctx.track.source.casefold() == "apple" else None
+    if ctx.work.deps.cfg.dry_run:
+        _plan_download(
+            ctx.work, ctx.report, ctx.progress, ctx.track, candidate, result,
+            notes=ctx.notes, candidate_source=source,
+        )
+    else:
+        _run_download(
+            ctx.work, ctx.group, ctx.report, ctx.progress, ctx.track, download_id,
+            candidate, result, notes=ctx.notes, candidate_source=source,
+        )
+    return True
+
+
+_STAGES = (
+    _stage_present_on_playlist,
+    _stage_removed_in_plex,
+    _stage_review_on_playlist,
+    _stage_present_by_song,
+    _stage_review_by_song,
+    _stage_doubt_on_playlist,
+    _stage_present_by_ledger_key,
+    _stage_duplicate_in_source,
+    _stage_present_by_local_path,
+    _stage_append_local,
+    _stage_review_local,
+    _stage_plex_library,
+    _stage_ledger_row,
+    _stage_unavailable,
+    _stage_download,
+)
 
 
 def _consider(
@@ -460,419 +849,28 @@ def _consider(
     group: _Group,
     report: PlaylistReport,
     union: list[Track],
-    placed: list[_Placed],
+    progress: _Progress,
     plex_tracks: list[Track],
     track: Track,
 ) -> None:
-    name_norm = normalize_playlist_name(group.name)
-    plex_state, plex_candidate, plex_result = _best(track, [candidate_from_track(item) for item in plex_tracks])
-    same_isrc_review = False
-    if plex_state == "none" and _same_isrc_on_plex(track, plex_tracks):
-        plex_state = "review"
-        same_isrc_review = True
-    elif plex_state == "review" and plex_result is not None and "isrc_title_mismatch" in plex_result.reasons:
-        same_isrc_review = True
-    if plex_state == "confirmed":
-        _keep(
-            work,
-            report,
-            placed,
-            track,
-            name_norm,
-            "skip_present",
-            "confirmed",
-            "seen",
-            plex_candidate,
-            plex_result,
-            candidate_source="plex_playlist",
-        )
-        return
-    if _sync_added_then_removed(work, track, name_norm, plex_tracks):
-        _note_removed(work, report, placed, track)
-        return
-    if plex_state == "review":
-        plex_notes = ("same_isrc_in_plex_playlist",) if same_isrc_review else ()
-        _keep(
-            work,
-            report,
-            placed,
-            track,
-            name_norm,
-            "review",
-            "review",
-            "needs_review",
-            plex_candidate,
-            plex_result,
-            bucket="needs_review",
-            notes=plex_notes,
-            candidate_source="plex_playlist",
-        )
-        return
-
-    on_list, row, song_notes = _playlist_has_song(work, track, plex_tracks)
-    if on_list == "present" and row is not None:
-        _keep(
-            work,
-            report,
-            placed,
-            track,
-            name_norm,
-            "skip_present",
-            "confirmed",
-            "seen",
-            candidate_from_track(row),
-            None,
-            notes=song_notes,
-            candidate_source="plex_playlist",
-        )
-        return
-    if on_list == "review":
-        _keep(
-            work,
-            report,
-            placed,
-            track,
-            name_norm,
-            "review",
-            "review",
-            "needs_review",
-            candidate_from_track(row) if row is not None else None,
-            None,
-            bucket="needs_review",
-            notes=song_notes,
-            candidate_source="plex_playlist",
-        )
-        return
-    if on_list == "doubt":
-        # A confirmed local copy that is itself on the playlist settles it.
-        keys = {item.source_track_id for item in plex_tracks if item.source_track_id}
-        state, copy, _checked, _stale = _local(work, track, plex_tracks)
-        if state == "confirmed" and _copy_on_playlist(work, copy, keys):
-            _keep(
-                work,
-                report,
-                placed,
-                track,
-                name_norm,
-                "skip_present",
-                "confirmed",
-                "seen",
-                copy,
-                None,
-                notes=("present_by_path",),
-                candidate_source="plex_playlist",
-            )
-            return
-        _keep(
-            work,
-            report,
-            placed,
-            track,
-            name_norm,
-            "review",
-            "review",
-            "needs_review",
-            candidate_from_track(row) if row is not None else None,
-            None,
-            bucket="needs_review",
-            notes=("possible_playlist_duplicate",),
-            candidate_source="plex_playlist",
-        )
-        return
-
-    if _ledger_key_on_playlist(work, track, name_norm, plex_tracks):
-        _keep(
-            work,
-            report,
-            placed,
-            track,
-            name_norm,
-            "skip_present",
-            "confirmed",
-            "seen",
-            notes=("present_by_ledger_key",),
-            candidate_source="plex_playlist",
-        )
-        return
-
-    prior = _prior(placed, track)
-    if prior is not None:
-        report.duplicates_in_source += 1
-        # A review match already copies "review". An ISRC confirm copied "append",
-        # and the dry-run then planned a second Plex add for the same recording.
-        action = prior.action
-        confidence = prior.entry["confidence"]
-        if action in {"append", "download"}:
-            action = "review"
-            confidence = "review"
-        entry = _entry(
-            track,
-            action,
-            confidence,
-            None,
-            None,
-            notes=("duplicate_in_source",),
-        )
-        entry["status"] = "duplicate_in_source"
-        report.tracks.append(entry)
-        placed.append(_Placed(track, action, entry))
-        return
-
-    local_state, local_candidate, local_result, stale = _local(work, track, plex_tracks)
-    notes = ("stale_library_row",) if stale else ()
-    on_keys = {item.source_track_id for item in plex_tracks if item.source_track_id}
-    if local_state == "confirmed" and _copy_on_playlist(work, local_candidate, on_keys):
-        # The confirmed file is already on the playlist, whatever its tags say.
-        _keep(
-            work,
-            report,
-            placed,
-            track,
-            name_norm,
-            "skip_present",
-            "confirmed",
-            "seen",
-            local_candidate,
-            local_result,
-            notes=("present_by_path",),
-            candidate_source="plex_playlist",
-        )
-        return
-    if local_state == "confirmed":
-        union.append(track)
-        entry = _keep(
-            work,
-            report,
-            placed,
-            track,
-            name_norm,
-            "append",
-            "confirmed",
-            "matched_local",
-            local_candidate,
-            local_result,
-            bucket="added",
-            already_local=True,
-            candidate_source="local_library",
-        )
-        if not work.cfg.dry_run:
-            local_path = local_candidate.path if local_candidate is not None else None
-            result = _sink_append(work, group.name, [track], [local_path])
-            _finish_append(
-                work,
-                entry,
-                track,
-                name_norm,
-                result,
-                report=report,
-                local_path=local_path,
-                pending_status="matched_local",
-            )
-        return
-    if local_state == "review":
-        if _saved_file_retry(work, group, report, union, placed, track, name_norm):
-            return
-        union.append(track)
-        _keep(
-            work,
-            report,
-            placed,
-            track,
-            name_norm,
-            "review",
-            "review",
-            "needs_review",
-            local_candidate,
-            local_result,
-            bucket="needs_review",
-            candidate_source="local_library",
-        )
-        return
-
-    if local_state == "none":
-        plex_hit = _plex_library(work, track)
-        if work.governor.halted_reason:
-            return
-        if plex_hit is not None:
-            plex_state, plex_track, plex_choice, plex_verified = plex_hit
-            if plex_state == "confirmed" and plex_track is not None:
-                union.append(track)
-                entry = _keep(
-                    work,
-                    report,
-                    placed,
-                    track,
-                    name_norm,
-                    "append",
-                    "confirmed",
-                    "matched_local",
-                    plex_choice,
-                    plex_verified,
-                    bucket="added",
-                    already_local=True,
-                    notes=notes,
-                    candidate_source="plex_library",
-                )
-                if not work.cfg.dry_run:
-                    result = _sink_append(work, group.name, [plex_track], [None])
-                    _finish_append(
-                        work,
-                        entry,
-                        track,
-                        name_norm,
-                        result,
-                        report=report,
-                        local_path=None,
-                        pending_status="matched_local",
-                    )
-                return
-            if plex_state == "review":
-                if _saved_file_retry(work, group, report, union, placed, track, name_norm):
-                    return
-                union.append(track)
-                _keep(
-                    work,
-                    report,
-                    placed,
-                    track,
-                    name_norm,
-                    "review",
-                    "review",
-                    "needs_review",
-                    plex_choice,
-                    plex_verified,
-                    bucket="needs_review",
-                    notes=notes,
-                    candidate_source="plex_library",
-                )
-                return
-
-    row = work.ledger.get_track(track.source, track.source_track_id, name_norm)
-    if row and _retry_saved_file(work, group, report, union, placed, track, name_norm, row):
-        return
-    if row and row["status"] == "download_mismatch":
-        union.append(track)
-        _keep(
-            work,
-            report,
-            placed,
-            track,
-            name_norm,
-            "review",
-            "review",
-            "download_mismatch",
-            bucket="needs_review",
-            notes=(*notes, "download_mismatch"),
-        )
-        return
-    if row and row["last_failure_day"] == work.day and row["status"] == "unobtainable":
-        union.append(track)
-        _keep(
-            work,
-            report,
-            placed,
-            track,
-            name_norm,
-            "unobtainable",
-            "reject",
-            "unobtainable",
-            bucket="unobtainable",
-            notes=notes,
-        )
-        return
-    if row and row["last_failure_day"] == work.day and row["status"] == "failed":
-        union.append(track)
-        entry = _entry(track, "download", "reject", None, None, notes=notes)
-        entry["status"] = "failed"
-        report.tracks.append(entry)
-        work.report.skipped.append(entry)
-        placed.append(_Placed(track, "download", entry))
-        return
-
-    if not track.available:
-        union.append(track)
-        _keep(
-            work,
-            report,
-            placed,
-            track,
-            name_norm,
-            "unobtainable",
-            "reject",
-            "unobtainable",
-            bucket="unobtainable",
-            last_failure_day=work.day,
-            notes=notes,
-        )
-        return
-
-    download_id, choice_candidate, choice_result, choice = _download_choice(work, track)
-    if choice == "review":
-        union.append(track)
-        _keep(
-            work,
-            report,
-            placed,
-            track,
-            name_norm,
-            "review",
-            "review",
-            "needs_review",
-            choice_candidate,
-            choice_result,
-            bucket="needs_review",
-            notes=notes,
-            candidate_source="tidal_search" if track.source.casefold() == "apple" else None,
-        )
-        return
-    if choice == "unmatched" or download_id is None:
-        union.append(track)
-        _keep(
-            work,
-            report,
-            placed,
-            track,
-            name_norm,
-            "review",
-            "reject",
-            "unmatched",
-            bucket="unmatched",
-            notes=notes,
-        )
-        return
-
-    union.append(track)
-    dl_source = "tidal_search" if track.source.casefold() == "apple" else None
-    if work.cfg.dry_run:
-        _plan_download(
-            work,
-            report,
-            placed,
-            track,
-            name_norm,
-            choice_candidate,
-            choice_result,
-            notes=notes,
-            candidate_source=dl_source,
-        )
-        return
-    _run_download(
-        work,
-        group,
-        report,
-        placed,
-        track,
-        name_norm,
-        download_id,
-        choice_candidate,
-        choice_result,
-        notes=notes,
-        candidate_source=dl_source,
+    """Decide one track by walking the precedence stages in order."""
+    ctx = _TrackContext(
+        work=work,
+        group=group,
+        report=report,
+        union=union,
+        progress=progress,
+        plex_tracks=plex_tracks,
+        track=track,
+        name_norm=normalize_playlist_name(group.name),
     )
+    for stage in _STAGES:
+        if stage(ctx):
+            return
 
 
 def _deferred_by_cap(work: _Work) -> bool:
-    return work.governor.halted_reason is None and not work.governor.can_download()
+    return work.deps.governor.halted_reason is None and not work.deps.governor.can_download()
 
 
 def _recording_key(track: Track) -> str:
@@ -885,7 +883,7 @@ def _recording_key(track: Track) -> str:
 def _skip_duplicate_download(
     work: _Work,
     report: PlaylistReport,
-    placed: list[_Placed],
+    progress: _Progress,
     track: Track,
     candidate: Candidate | None,
     result: VerifyResult | None,
@@ -896,28 +894,19 @@ def _skip_duplicate_download(
     key = _recording_key(track)
     if key not in work.recording_downloads:
         return False
-    entry = _entry(
-        track,
-        "download",
-        "confirmed",
-        candidate,
-        result,
-        notes=(*notes, "downloaded_this_cycle"),
-        candidate_source=candidate_source,
-    )
-    entry["status"] = "deferred_duplicate"
-    report.tracks.append(entry)
-    work.report.skipped.append(entry)
-    placed.append(_Placed(track, "download", entry))
+    _record(work, report, progress, Verdict(
+        track=track, action=Action.DOWNLOAD, outcome=Outcome.DEFERRED_DUPLICATE,
+        confidence="confirmed", candidate=candidate, result=result,
+        notes=(*notes, "downloaded_this_cycle"), candidate_source=candidate_source,
+    ))
     return True
 
 
 def _plan_download(
     work: _Work,
     report: PlaylistReport,
-    placed: list[_Placed],
+    progress: _Progress,
     track: Track,
-    name_norm: str,
     candidate: Candidate | None,
     result: VerifyResult | None,
     notes: tuple[str, ...] = (),
@@ -925,50 +914,29 @@ def _plan_download(
     candidate_source: str | None = None,
 ) -> None:
     if _skip_duplicate_download(
-        work, report, placed, track, candidate, result, notes, candidate_source=candidate_source
+        work, report, progress, track, candidate, result, notes, candidate_source=candidate_source
     ):
         return
-    if not work.governor.can_download():
-        entry = _entry(
-            track,
-            "download",
-            "confirmed",
-            candidate,
-            result,
-            notes=notes,
-            candidate_source=candidate_source,
-        )
-        entry["status"] = "deferred_cap" if _deferred_by_cap(work) else "skipped"
-        if entry["status"] == "deferred_cap":
-            report.to_download += 1
-        report.tracks.append(entry)
-        work.report.skipped.append(entry)
-        placed.append(_Placed(track, "download", entry))
+    verdict = Verdict(
+        track=track, action=Action.DOWNLOAD, outcome=Outcome.PLANNED, confidence="confirmed",
+        candidate=candidate, result=result, notes=notes, candidate_source=candidate_source,
+    )
+    if not work.deps.governor.can_download():
+        deferred = Outcome.DEFERRED_CAP if _deferred_by_cap(work) else Outcome.SKIPPED
+        _record(work, report, progress, replace(verdict, outcome=deferred))
         return
     work.recording_downloads.add(_recording_key(track))
-    work.governor.cycle_count += 1
+    work.deps.governor.cycle_count += 1
     report.to_download += 1
-    entry = _entry(
-        track,
-        "download",
-        "confirmed",
-        candidate,
-        result,
-        notes=notes,
-        candidate_source=candidate_source,
-    )
-    report.tracks.append(entry)
-    placed.append(_Placed(track, "download", entry))
-    work.ledger.set_status(track, name_norm, "seen", seen_at=work.seen_at)
+    _record(work, report, progress, replace(verdict, ledger=LedgerStatus.SEEN))
 
 
 def _run_download(
     work: _Work,
     group: _Group,
     report: PlaylistReport,
-    placed: list[_Placed],
+    progress: _Progress,
     track: Track,
-    name_norm: str,
     download_id: int,
     candidate: Candidate | None,
     result: VerifyResult | None,
@@ -977,55 +945,36 @@ def _run_download(
     candidate_source: str | None = None,
 ) -> None:
     if _skip_duplicate_download(
-        work, report, placed, track, candidate, result, notes, candidate_source=candidate_source
+        work, report, progress, track, candidate, result, notes, candidate_source=candidate_source
     ):
         return
-    work.ledger.set_status(track, name_norm, "queued", seen_at=work.seen_at)
+    work.deps.ledger.set_status(track, normalize_playlist_name(report.name), LedgerStatus.QUEUED, seen_at=work.deps.seen_at)
 
     def once() -> DownloadResult:
         client = work.client()
         bind = getattr(client, "bind_lookup", None)
         if callable(bind):
-            bind(track, work.library, work.file_exists)
+            bind(track, work.deps.library, work.deps.file_exists)
         client.enqueue_download([download_id])
         return client.wait_for(download_id)
 
-    outcome = work.governor.download(once)
+    planned = Verdict(
+        track=track, action=Action.DOWNLOAD, outcome=Outcome.PLANNED, confidence="confirmed",
+        candidate=candidate, result=result, notes=notes, candidate_source=candidate_source,
+    )
+    outcome = work.deps.governor.download(once)
     if outcome is None:
-        entry = _entry(
-            track,
-            "download",
-            "confirmed",
-            candidate,
-            result,
-            notes=notes,
-            candidate_source=candidate_source,
-        )
-        entry["status"] = "deferred_cap" if _deferred_by_cap(work) else "skipped"
-        if entry["status"] == "deferred_cap":
-            report.to_download += 1
-        report.tracks.append(entry)
-        work.report.skipped.append(entry)
-        placed.append(_Placed(track, "download", entry))
-        work.ledger.set_status(track, name_norm, "seen", seen_at=work.seen_at)
+        deferred = Outcome.DEFERRED_CAP if _deferred_by_cap(work) else Outcome.SKIPPED
+        _record(work, report, progress, replace(planned, outcome=deferred, ledger=LedgerStatus.SEEN))
         return
 
     report.to_download += 1
-    if outcome.http_status in (401, 429) or outcome.status != "completed":
-        entry = _entry(
-            track,
-            "download",
-            "reject",
-            candidate,
-            result,
-            notes=notes,
-            candidate_source=candidate_source,
-        )
-        entry["status"] = "failed"
-        report.tracks.append(entry)
-        work.report.skipped.append(entry)
-        placed.append(_Placed(track, "download", entry))
-        work.ledger.set_status(track, name_norm, "failed", seen_at=work.seen_at, last_failure_day=work.day)
+    if is_halt_status(outcome.http_status) or outcome.status != "completed":
+        _record(work, report, progress, Verdict(
+            track=track, action=Action.DOWNLOAD, outcome=Outcome.FAILED, confidence="reject",
+            candidate=candidate, result=result, notes=notes, candidate_source=candidate_source,
+            failure_day=work.deps.day, ledger=LedgerStatus.FAILED,
+        ))
         return
 
     # Claim the recording only once a download actually completed, so a cap
@@ -1033,57 +982,24 @@ def _run_download(
     work.recording_downloads.add(_recording_key(track))
     checked, file_path = _post_download(work, track, outcome)
     if checked is None:
-        entry = _entry(
-            track,
-            "append",
-            "confirmed",
-            candidate,
-            result,
-            notes=notes,
-            candidate_source=candidate_source,
+        path = file_path or None
+        verdict = Verdict(
+            track=track, action=Action.APPEND, outcome=Outcome.ADDED, confidence="confirmed",
+            candidate=candidate, result=result, notes=notes, candidate_source=candidate_source,
+            provenance=Provenance.DOWNLOADED, local_path=path, ledger=LedgerStatus.DOWNLOADED,
         )
-        entry["status"] = "added"
-        report.tracks.append(entry)
-        work.report.downloaded.append(entry)
-        work.report.added.append(entry)
-        placed.append(_Placed(track, "append", entry))
-        work.ledger.set_status(track, name_norm, "downloaded", seen_at=work.seen_at, local_path=file_path or None)
-        result_append = _sink_append(work, group.name, [track], [file_path or None])
-        _finish_append(
-            work,
-            entry,
-            track,
-            name_norm,
-            result_append,
-            report=report,
-            local_path=file_path or None,
-            pending_status="downloaded",
-        )
+        _commit(work, report, verdict)
+        verdict = _settle_append(verdict, work.deps.sink.append(group.name, [track], paths=[path]))
+        _record(work, report, progress, verdict)
         return
 
     mismatch_candidate, mismatch = checked
-    entry = _entry(
-        track,
-        "review",
-        mismatch.confidence,
-        mismatch_candidate,
-        mismatch,
-        notes=notes,
-        candidate_source="downloaded_file",
-    )
-    entry["status"] = "download_mismatch"
-    report.tracks.append(entry)
-    report.needs_review.append(entry)
-    work.report.download_mismatch.append(entry)
-    work.report.needs_review.append(entry)
-    placed.append(_Placed(track, "review", entry))
-    work.ledger.set_status(
-        track,
-        name_norm,
-        "download_mismatch",
-        seen_at=work.seen_at,
-        last_failure_day=work.day,
-    )
+    _record(work, report, progress, Verdict(
+        track=track, action=Action.REVIEW, outcome=Outcome.DOWNLOAD_MISMATCH,
+        confidence=mismatch.confidence, candidate=mismatch_candidate, result=mismatch,
+        notes=notes, candidate_source="downloaded_file", provenance=Provenance.DOWNLOADED,
+        failure_day=work.deps.day, ledger=LedgerStatus.DOWNLOAD_MISMATCH,
+    ))
 
 
 def _post_download(
@@ -1091,7 +1007,7 @@ def _post_download(
     track: Track,
     outcome: DownloadResult,
 ) -> tuple[tuple[Candidate, VerifyResult] | None, str]:
-    looked_up = apply_prefix_map(outcome.path or "", work.path_prefixes)
+    looked_up = apply_prefix_map(outcome.path or "", work.deps.path_prefixes)
     opened = _path_opens(work, looked_up) if looked_up else ""
     if not opened:
         opened = looked_up
@@ -1099,7 +1015,7 @@ def _post_download(
         opened = _existing_library_path(work, track) or ""
     if not opened:
         return _downloaded_file_not_found(), ""
-    tags = work.tag_reader(opened)
+    tags = work.deps.tag_reader(opened)
     if not tags:
         empty = Candidate(id=opened, title="", artist="", duration=None, isrc=None)
         return (empty, verify(track, empty)), opened
@@ -1112,7 +1028,7 @@ def _post_download(
 
 def _existing_library_path(work: _Work, track: Track) -> str | None:
     """On-disk path of an ISRC library row whose file is still on disk."""
-    return existing_library_file(work.library, track, work.file_exists)
+    return existing_library_file(work.deps.library, track, work.deps.file_exists)
 
 
 def _downloaded_file_not_found() -> tuple[Candidate, VerifyResult]:
@@ -1145,11 +1061,11 @@ def _apple_choice(
     work: _Work,
     track: Track,
 ) -> tuple[int | None, Candidate | None, VerifyResult | None, str]:
-    if work.search is None:
+    if work.deps.search is None:
         return None, None, None, "unmatched"
     passing: list[tuple[Candidate, VerifyResult]] = []
     borderline: list[tuple[Candidate, VerifyResult]] = []
-    for candidate in work.search(track) or []:
+    for candidate in work.deps.search(track) or []:
         result = verify(track, candidate)
         if result.confidence == "confirmed":
             passing.append((candidate, result))
@@ -1178,13 +1094,13 @@ def _local(
 
     When several local copies confirm, the copy already on the playlist wins.
     """
-    if work.library is None:
+    if work.deps.library is None:
         return "none", None, None, False
     stale = False
     live: list[Candidate] = []
-    for candidate in work.library(track) or []:
+    for candidate in work.deps.library(track) or []:
         spellings = [item for item in filesystem_spellings(candidate.path) if item]
-        live_path = next((item for item in spellings if work.file_exists(item)), "")
+        live_path = next((item for item in spellings if work.deps.file_exists(item)), "")
         if not live_path:
             stale = True
             continue
@@ -1210,23 +1126,19 @@ def _copy_on_playlist(work: _Work, candidate: Candidate | None, keys: set[str]) 
     """True when this local file is a Plex item already on the playlist."""
     if candidate is None or not candidate.path:
         return False
-    local = str(getattr(work.cfg, "plex_local_prefix", "") or "")
-    server = str(getattr(work.cfg, "plex_server_prefix", "") or "")
+    local = str(getattr(work.deps.cfg, "plex_local_prefix", "") or "")
+    server = str(getattr(work.deps.cfg, "plex_server_prefix", "") or "")
     if not local or not server:
         return False
     mapped = apply_prefix_map(nfc_path(candidate.path), {local: server})
-    key = work.ledger.get_plex_rating_key(mapped)
+    key = work.deps.ledger.get_plex_rating_key(mapped)
     return key is not None and key in keys
-
-
-_LENGTH_SAME_SEC = 3.0
-_LENGTH_DOUBT_SEC = 5.0
 
 
 def _path_opens(work: _Work, path: str) -> str:
     """Spelling that opens, or empty. NFC stays the key for maps and the ledger."""
     for spelling in filesystem_spellings(path):
-        if spelling and work.file_exists(spelling):
+        if spelling and work.deps.file_exists(spelling):
             return spelling
     return ""
 
@@ -1235,8 +1147,8 @@ def _mapped_local_path(work: _Work, server_path: str) -> str:
     """Plex server path to the local path. Comparisons stay on NFC."""
     if not server_path:
         return ""
-    server = str(getattr(work.cfg, "plex_server_prefix", "") or "")
-    local = str(getattr(work.cfg, "plex_local_prefix", "") or "")
+    server = str(getattr(work.deps.cfg, "plex_server_prefix", "") or "")
+    local = str(getattr(work.deps.cfg, "plex_local_prefix", "") or "")
     if server and local:
         return apply_prefix_map(nfc_path(server_path), {server: local})
     return nfc_path(server_path)
@@ -1257,7 +1169,7 @@ def _row_isrc(work: _Work, row: Track) -> str:
     found = ""
     if opened:
         try:
-            tags = work.tag_reader(opened)
+            tags = work.deps.tag_reader(opened)
         except Exception:  # noqa: BLE001 — a bad tag read is a missing ISRC, not a cycle stop
             tags = None
         if isinstance(tags, dict):
@@ -1288,7 +1200,7 @@ def _ledger_key_on_playlist(
     plex_tracks: Sequence[Track],
 ) -> bool:
     """True when this source row's saved rating key is still on the playlist."""
-    row = work.ledger.get_track(track.source, track.source_track_id, name_norm)
+    row = work.deps.ledger.get_track(track.source, track.source_track_id, name_norm)
     if row is None:
         return False
     key = row.get("plex_rating_key")
@@ -1317,39 +1229,35 @@ def _playlist_has_song(
     isrc_review: Track | None = None
     isrc_unknown: Track | None = None
     same_title_other_isrc: Track | None = None
-    title = loose_title(track.title)
-    source_known = not artist_unknown(track.artist)
-    lead = lead_artist(track.artist) if title else ""
     doubt: Track | None = None
     for row in plex_tracks:
         row_isrc = _row_isrc(work, row) if source_isrc else ""
-        if source_isrc and row_isrc and row_isrc == source_isrc:
-            if track.duration is None or row.duration is None:
+        evidence = compare(track, replace(row, isrc=row_isrc))
+        if evidence.isrc_equal:
+            if evidence.duration_delta is None:
                 isrc_unknown = isrc_unknown or row
                 continue
-            delta = abs(float(track.duration) - float(row.duration))
-            if delta <= _LENGTH_SAME_SEC:
+            if evidence.duration_delta <= SAME_LENGTH_SEC:
                 return "present", row, _isrc_notes(row, "present_by_isrc")
             isrc_review = isrc_review or row
             continue
-        if not title or loose_title(row.title) != title:
+        if not evidence.loose_title_equal:
             continue
-        known = source_known and not artist_unknown(row.artist)
-        if known and lead_artist(row.artist) != lead:
+        known = evidence.source_artist_known and evidence.candidate_artist_known
+        if known and not evidence.lead_equal:
             continue
-        if track.duration is None or row.duration is None:
+        if evidence.duration_delta is None:
             doubt = doubt or row
             continue
-        delta = abs(float(track.duration) - float(row.duration))
-        if delta > _LENGTH_DOUBT_SEC:
+        if evidence.duration_delta > DOUBT_LENGTH_SEC:
             continue
-        if delta > _LENGTH_SAME_SEC or not known:
+        if evidence.duration_delta > SAME_LENGTH_SEC or not known:
             doubt = doubt or row
             continue
-        if source_isrc and row_isrc and row_isrc != source_isrc:
+        if evidence.isrc_conflict:
             # Same loose title and lead, length within 3 s, but not the same code.
             # Only a live tag on exactly one side is another recording.
-            if has_live_tag(track.title) != has_live_tag(row.title):
+            if evidence.live_tag_differs:
                 continue
             same_title_other_isrc = same_title_other_isrc or row
             continue
@@ -1369,16 +1277,12 @@ def _plex_library(
     work: _Work,
     track: Track,
 ) -> tuple[str, Track | None, Candidate | None, VerifyResult | None] | None:
-    finder = getattr(work.sink, "find", None)
+    finder = getattr(work.deps.sink, "find", None)
     if finder is None:
         return None
-    try:
-        found = list(finder(track) or [])
-    except Exception as exc:
-        if not _is_plex_error(exc):
-            raise
-        work.governor.halt("plex_unavailable")
-        return None
+    found, error = _guard(work.deps.governor, lambda: list(finder(track) or []), plex=True)
+    if error is not None:
+        raise error
     if not found:
         return None
     state, candidate, result = _judge(track, [candidate_from_track(item) for item in found])
@@ -1436,121 +1340,151 @@ def _same_isrc_on_plex(track: Track, plex_tracks: list[Track]) -> bool:
     return any(isrc_key(item.isrc) == code for item in plex_tracks)
 
 
-def _prior(placed: list[_Placed], track: Track) -> _Placed | None:
-    for item in placed:
-        if same_recording(track, item.track):
-            return item
-    return None
-
-
-def _keep(
+def _record(
     work: _Work,
     report: PlaylistReport,
-    placed: list[_Placed],
-    track: Track,
-    name_norm: str,
-    action: str,
-    confidence: str,
-    status: str,
-    candidate: Candidate | None = None,
-    result: VerifyResult | None = None,
-    *,
-    bucket: str | None = None,
-    already_local: bool = False,
-    last_failure_day: str | None = None,
-    notes: tuple[str, ...] = (),
-    candidate_source: str | None = None,
+    progress: _Progress,
+    verdict: Verdict,
 ) -> dict[str, Any]:
-    entry = _entry(
-        track,
-        action,
-        confidence,
-        candidate,
-        result,
-        notes=notes,
-        candidate_source=candidate_source,
-    )
-    if status:
-        entry["status"] = status
+    """The single writer. Turns a decision into every side effect it causes."""
+    entry = verdict.to_entry()
     report.tracks.append(entry)
-    placed.append(_Placed(track, action, entry))
-    if bucket == "added":
-        work.report.added.append(entry)
-    elif bucket == "needs_review":
-        report.needs_review.append(entry)
-        work.report.needs_review.append(entry)
-    elif bucket == "unobtainable":
-        report.unobtainable += 1
-        work.report.unobtainable.append(entry)
-    elif bucket == "unmatched":
-        report.unmatched += 1
-        work.report.unmatched.append(entry)
-    if already_local:
-        report.already_local += 1
-    if status != "seen":
-        work.ledger.set_status(
-            track,
+    progress.place(verdict)
+    _route(work, report, verdict, entry)
+    name_norm = normalize_playlist_name(report.name)
+    if verdict.ledger is not None:
+        work.deps.ledger.set_status(
+            verdict.track,
             name_norm,
-            status,
-            seen_at=work.seen_at,
-            last_failure_day=last_failure_day,
+            verdict.ledger,
+            seen_at=work.deps.seen_at,
+            last_failure_day=verdict.failure_day,
+            plex_rating_key=verdict.rating_key,
+            local_path=verdict.local_path,
         )
+    elif verdict.outcome is Outcome.REMOVED_IN_PLEX and verdict.rating_key:
+        work.deps.ledger.set_plex_rating_key(verdict.track, name_norm, verdict.rating_key)
     return entry
+
+
+def _commit(work: _Work, report: PlaylistReport, verdict: Verdict) -> None:
+    """Write the ledger before an append, so a raised append leaves a retryable row."""
+    if verdict.ledger is None:
+        return
+    work.deps.ledger.set_status(
+        verdict.track,
+        normalize_playlist_name(report.name),
+        verdict.ledger,
+        seen_at=work.deps.seen_at,
+        local_path=verdict.local_path,
+    )
+
+
+# Outcomes that still describe a copy already on disk or just downloaded.
+# A later Plex settle must not drop that copy out of its provenance bucket.
+_HELD_COPY = {
+    Outcome.ADDED,
+    Outcome.MATCHED_LOCAL,
+    Outcome.PENDING_PLEX,
+    Outcome.DRY_RUN,
+    Outcome.FAILED,
+    Outcome.REFUSED_SMART,
+    Outcome.UNMAPPED_PATH,
+    Outcome.REMOVED_IN_PLEX,
+    Outcome.PLEX_UNAVAILABLE,
+}
+
+
+def _route(work: _Work, report: PlaylistReport, verdict: Verdict, entry: dict[str, Any]) -> None:
+    """Bucket routing derived from the decision, never from the call site."""
+    cycle = work.report
+    outcome = verdict.outcome
+    if outcome in _HELD_COPY:
+        if verdict.provenance is Provenance.DOWNLOADED:
+            cycle.downloaded.append(entry)
+        if verdict.provenance in (Provenance.LOCAL_LIBRARY, Provenance.PLEX_LIBRARY):
+            report.already_local += 1
+    if outcome in (Outcome.ADDED, Outcome.MATCHED_LOCAL):
+        cycle.added.append(entry)
+    elif outcome is Outcome.NEEDS_REVIEW:
+        report.needs_review.append(entry)
+        cycle.needs_review.append(entry)
+    elif outcome is Outcome.DOWNLOAD_MISMATCH:
+        report.needs_review.append(entry)
+        cycle.needs_review.append(entry)
+        # Only a mismatch found on this cycle's download is new; a retry of an
+        # already-recorded mismatch is reviewed without re-reporting it.
+        if verdict.provenance is Provenance.DOWNLOADED:
+            cycle.download_mismatch.append(entry)
+    elif outcome is Outcome.UNMATCHED:
+        report.unmatched += 1
+        cycle.unmatched.append(entry)
+    elif outcome is Outcome.UNOBTAINABLE:
+        report.unobtainable += 1
+        cycle.unobtainable.append(entry)
+    elif outcome is Outcome.DUPLICATE_IN_SOURCE:
+        report.duplicates_in_source += 1
+    elif outcome is Outcome.REMOVED_IN_PLEX:
+        report.removed_in_plex += 1
+        cycle.removed_in_plex.append(entry)
+    elif outcome is Outcome.PENDING_PLEX:
+        cycle.pending_plex.append(entry)
+    elif outcome is Outcome.DEFERRED_CAP:
+        report.to_download += 1
+        cycle.skipped.append(entry)
+    elif outcome is Outcome.PLEX_UNAVAILABLE:
+        work.deps.governor.halt("plex_unavailable")
+    elif outcome in (Outcome.FAILED, Outcome.REFUSED_SMART, Outcome.UNMAPPED_PATH):
+        if verdict.action is Action.DOWNLOAD:
+            cycle.skipped.append(entry)
+        else:
+            cycle.plex_errors.append(entry)
+    elif outcome in (Outcome.SKIPPED, Outcome.DEFERRED_DUPLICATE):
+        cycle.skipped.append(entry)
 
 
 _APPEND_OK = {"added", "already_present"}
 _PLEX_ERRORS = {"refused_smart", "unmapped_path", "failed"}
-_APPEND_ACCEPTS_PATHS: dict[type[Any], bool] = {}
 
 
-def _append_accepts_paths(sink: Any) -> bool:
-    kind = type(sink)
-    cached = _APPEND_ACCEPTS_PATHS.get(kind)
-    if cached is not None:
-        return cached
-    try:
-        parameters = inspect.signature(sink.append).parameters
-    except (TypeError, ValueError):
-        accepts = True
-    else:
-        accepts = "paths" in parameters or any(
-            item.kind is inspect.Parameter.VAR_KEYWORD for item in parameters.values()
+def _settle_append(verdict: Verdict, result: AppendResult) -> Verdict:
+    """Fold the sink's answer back into the decision."""
+    status = result.status
+    rating = str(result.rating_keys[0]) if result.rating_keys else None
+    if status in _APPEND_OK:
+        return replace(verdict, outcome=Outcome.ADDED, ledger=LedgerStatus.ADDED, rating_key=rating)
+    if status == "pending_plex":
+        return replace(verdict, outcome=Outcome.PENDING_PLEX)
+    if status == "removed_in_plex":
+        return replace(
+            verdict,
+            action=Action.SKIP_REMOVED,
+            outcome=Outcome.REMOVED_IN_PLEX,
+            candidate=None,
+            result=None,
+            notes=("removed_in_plex",),
+            ledger=None,
+            rating_key=rating,
         )
-    _APPEND_ACCEPTS_PATHS[kind] = accepts
-    return accepts
-
-
-def _sink_append(work: _Work, name: str, tracks: list[Track], paths: list[str | None]) -> Any:
-    if _append_accepts_paths(work.sink):
-        return work.sink.append(name, tracks, paths=paths)
-    return work.sink.append(name, tracks)
-
-
-def _result_status(result: Any) -> str:
-    if result is None:
-        return "added"
-    status = getattr(result, "status", None)
-    if isinstance(status, str) and status:
-        return status
-    return "added"
-
-
-def _result_rating(result: Any) -> str | None:
-    if result is None:
-        return None
-    keys = getattr(result, "rating_keys", None) or ()
-    if not keys:
-        return None
-    first = keys[0]
-    text = "" if first is None else str(first)
-    return text or None
-
-
-def _drop_entry(bucket: list[dict[str, Any]], entry: dict[str, Any]) -> None:
-    for index, item in enumerate(bucket):
-        if item is entry:
-            del bucket[index]
-            return
+    if status == "dry_run":
+        return replace(verdict, outcome=Outcome.DRY_RUN, ledger=None)
+    if status == "plex_unavailable":
+        return replace(
+            verdict,
+            action=Action.HALTED,
+            outcome=Outcome.PLEX_UNAVAILABLE,
+            candidate=None,
+            result=None,
+            notes=("plex_unavailable",),
+            ledger=None,
+            detail=result.detail or None,
+        )
+    return replace(
+        verdict,
+        outcome=Outcome(status),
+        detail=result.detail or None,
+        ledger=verdict.ledger if status in _PLEX_ERRORS else None,
+    )
 
 
 def _sync_added_then_removed(
@@ -1560,14 +1494,14 @@ def _sync_added_then_removed(
     plex_tracks: list[Track],
 ) -> bool:
     """True when sync added this rating key and the playlist no longer has it."""
-    row = work.ledger.get_track(track.source, track.source_track_id, name_norm)
+    row = work.deps.ledger.get_track(track.source, track.source_track_id, name_norm)
     if row is None:
         return False
     key = row.get("plex_rating_key")
     if key is None or str(key) == "":
         return False
     rating_key = str(key)
-    if rating_key not in work.ledger.plex_added_keys(name_norm):
+    if rating_key not in work.deps.ledger.plex_added_keys(name_norm):
         return False
     present = {item.source_track_id for item in plex_tracks}
     return rating_key not in present
@@ -1576,87 +1510,13 @@ def _sync_added_then_removed(
 def _note_removed(
     work: _Work,
     report: PlaylistReport,
-    placed: list[_Placed],
+    progress: _Progress,
     track: Track,
 ) -> None:
-    entry = _entry(track, "skip_removed", "confirmed", None, None, notes=("removed_in_plex",))
-    entry["status"] = "removed_in_plex"
-    report.tracks.append(entry)
-    report.removed_in_plex += 1
-    work.report.removed_in_plex.append(entry)
-    placed.append(_Placed(track, "skip_removed", entry))
-
-
-def _finish_append(
-    work: _Work,
-    entry: dict[str, Any],
-    track: Track,
-    name_norm: str,
-    result: Any,
-    *,
-    report: PlaylistReport,
-    local_path: str | None,
-    pending_status: str,
-) -> None:
-    status = _result_status(result)
-    rating = _result_rating(result)
-    if status == "plex_unavailable":
-        _drop_entry(work.report.added, entry)
-        entry["action"] = "halted"
-        entry["status"] = "plex_unavailable"
-        entry["reasons"] = ["plex_unavailable"]
-        detail = str(getattr(result, "detail", "") or "")
-        if detail:
-            entry["detail"] = detail
-        work.governor.halt("plex_unavailable")
-        return
-    if status in _APPEND_OK:
-        work.ledger.set_status(
-            track,
-            name_norm,
-            "added",
-            seen_at=work.seen_at,
-            plex_rating_key=rating,
-            local_path=local_path,
-        )
-        return
-    _drop_entry(work.report.added, entry)
-    if status == "removed_in_plex":
-        entry["action"] = "skip_removed"
-        entry["status"] = "removed_in_plex"
-        entry["reasons"] = ["removed_in_plex"]
-        report.removed_in_plex += 1
-        work.report.removed_in_plex.append(entry)
-        if rating:
-            work.ledger.set_plex_rating_key(track, name_norm, rating)
-        return
-    if status == "pending_plex":
-        entry["status"] = "pending_plex"
-        work.report.pending_plex.append(entry)
-        work.ledger.set_status(
-            track,
-            name_norm,
-            pending_status,
-            seen_at=work.seen_at,
-            local_path=local_path,
-        )
-        return
-    if status == "dry_run":
-        entry["status"] = "dry_run"
-        return
-    entry["status"] = status
-    detail = str(getattr(result, "detail", "") or "")
-    if detail:
-        entry["detail"] = detail
-    work.report.plex_errors.append(entry)
-    if status in _PLEX_ERRORS:
-        work.ledger.set_status(
-            track,
-            name_norm,
-            pending_status,
-            seen_at=work.seen_at,
-            local_path=local_path,
-        )
+    _record(work, report, progress, Verdict(
+        track=track, action=Action.SKIP_REMOVED, outcome=Outcome.REMOVED_IN_PLEX,
+        confidence="confirmed", notes=("removed_in_plex",),
+    ))
 
 
 def _file_is_missing(work: _Work, local_path: str) -> bool:
@@ -1666,31 +1526,21 @@ def _file_is_missing(work: _Work, local_path: str) -> bool:
 def _note_file_missing(
     work: _Work,
     report: PlaylistReport,
-    placed: list[_Placed],
+    progress: _Progress,
     track: Track,
 ) -> None:
-    entry = _entry(track, "review", "review", None, None, notes=("file_missing",))
-    entry["status"] = "needs_review"
-    report.tracks.append(entry)
-    report.needs_review.append(entry)
-    work.report.needs_review.append(entry)
-    placed.append(_Placed(track, "review", entry))
+    _record(work, report, progress, Verdict(
+        track=track, action=Action.REVIEW, outcome=Outcome.NEEDS_REVIEW, confidence="review",
+        notes=("file_missing",),
+    ))
 
 
-def _saved_file_retry(
-    work: _Work,
-    group: _Group,
-    report: PlaylistReport,
-    union: list[Track],
-    placed: list[_Placed],
-    track: Track,
-    name_norm: str,
-) -> bool:
+def _saved_file_retry(ctx: _TrackContext) -> bool:
     """Append a downloaded file even when a later lookup only rates as review."""
-    row = work.ledger.get_track(track.source, track.source_track_id, name_norm)
+    row = ctx.ledger_row
     if not row:
         return False
-    return _retry_saved_file(work, group, report, union, placed, track, name_norm, row)
+    return _retry_saved_file(ctx.work, ctx.group, ctx.report, ctx.union, ctx.progress, ctx.track, row)
 
 
 def _retry_saved_file(
@@ -1698,9 +1548,8 @@ def _retry_saved_file(
     group: _Group,
     report: PlaylistReport,
     union: list[Track],
-    placed: list[_Placed],
+    progress: _Progress,
     track: Track,
-    name_norm: str,
     row: dict[str, Any],
 ) -> bool:
     """Retry a saved file into Plex. A missing download is reviewed, not queued."""
@@ -1709,11 +1558,11 @@ def _retry_saved_file(
     opened = _path_opens(work, local_path) if local_path else ""
     if status == "downloaded":
         union.append(track)
-        _replay_append(work, group, report, placed, track, name_norm, opened or local_path, "downloaded")
+        _replay_append(work, group, report, progress, track, opened or local_path, LedgerStatus.DOWNLOADED)
         return True
     if status == "matched_local" and opened:
         union.append(track)
-        _replay_append(work, group, report, placed, track, name_norm, opened, "matched_local")
+        _replay_append(work, group, report, progress, track, opened, LedgerStatus.MATCHED_LOCAL)
         return True
     return False
 
@@ -1722,59 +1571,26 @@ def _replay_append(
     work: _Work,
     group: _Group,
     report: PlaylistReport,
-    placed: list[_Placed],
+    progress: _Progress,
     track: Track,
-    name_norm: str,
     local_path: str,
-    pending_status: str,
+    ledger: LedgerStatus,
 ) -> None:
     if _file_is_missing(work, local_path):
-        _note_file_missing(work, report, placed, track)
+        _note_file_missing(work, report, progress, track)
         return
-    entry = _entry(track, "append", "confirmed", None, None)
-    report.tracks.append(entry)
-    placed.append(_Placed(track, "append", entry))
-    if work.cfg.dry_run:
-        entry["status"] = "pending_plex"
-        work.report.pending_plex.append(entry)
+    if work.deps.cfg.dry_run:
+        _record(work, report, progress, Verdict(
+            track=track, action=Action.APPEND, outcome=Outcome.PENDING_PLEX,
+            confidence="confirmed", provenance=Provenance.REPLAYED, local_path=local_path,
+        ))
         return
-    entry["status"] = "added"
-    work.report.added.append(entry)
-    result = _sink_append(work, group.name, [track], [local_path])
-    _finish_append(
-        work,
-        entry,
-        track,
-        name_norm,
-        result,
-        report=report,
-        local_path=local_path,
-        pending_status=pending_status,
+    verdict = Verdict(
+        track=track, action=Action.APPEND, outcome=Outcome.ADDED, confidence="confirmed",
+        provenance=Provenance.REPLAYED, local_path=local_path, ledger=ledger,
     )
-
-
-def _entry(
-    track: Track,
-    action: str,
-    confidence: str,
-    candidate: Candidate | None,
-    result: VerifyResult | None,
-    notes: tuple[str, ...] = (),
-    *,
-    candidate_source: str | None = None,
-) -> dict[str, Any]:
-    reasons = [] if result is None else list(result.reasons)
-    reasons.extend(notes)
-    return {
-        "source": track.source,
-        "source_track": track.source_view(),
-        "matched_candidate": None if candidate is None else candidate.to_dict(),
-        "fields_matched": [] if result is None else result.fields_matched(),
-        "confidence": confidence,
-        "action": action,
-        "reasons": reasons,
-        "candidate_source": candidate_source,
-    }
+    verdict = _settle_append(verdict, work.deps.sink.append(group.name, [track], paths=[local_path]))
+    _record(work, report, progress, verdict)
 
 
 def _as_int(value: object) -> int | None:

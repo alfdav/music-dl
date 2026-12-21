@@ -4077,6 +4077,7 @@ function _mayAutoActEdition(relation, confidence) {
 
 function _editionAdviceChecked(advice) {
   if (!advice || advice.error) return false;
+  if (advice.audio_match === 'different') return false;
   return _mayAutoActEdition(advice.relation, advice.confidence);
 }
 
@@ -4087,7 +4088,9 @@ function _editionNeverDelete(advice) {
 
 function _editionInitChecked(status, advice) {
   if (_editionAdviceChecked(advice)) return true;
-  if (advice && (advice.error || _editionNeverDelete(advice))) return false;
+  if (advice && (advice.error || _editionNeverDelete(advice) || advice.audio_match === 'different')) {
+    return false;
+  }
   return status === 'auto';
 }
 
@@ -4109,6 +4112,22 @@ function _editionShortLabel(relation) {
     layout_twin_extra: 'Layout twin',
     true_duplicate_candidate: 'Dup candidate',
   })[relation] || relation || '—';
+}
+
+function _audioMatchLabel(match) {
+  if (match === 'identical') return 'Bit-identical audio';
+  if (match === 'different') return 'Different audio stream';
+  return 'Unverified';
+}
+
+function _audioMatchClass(match) {
+  if (match === 'identical') return 'dup-audio-badge dup-audio-identical';
+  if (match === 'different') return 'dup-audio-badge dup-audio-different';
+  return 'dup-audio-badge dup-audio-unknown';
+}
+
+function _audioMatchBadge(match) {
+  return textEl('span', _audioMatchLabel(match), _audioMatchClass(match));
 }
 
 async function _revealPath(path) {
@@ -4191,8 +4210,12 @@ async function _showDuplicatePreview(container) {
       };
 
       // Duplicates
+      const audioBadgeByPath = {};
+      const dupRowByPath = {};
       (g.duplicates || []).forEach(d => {
         const dupRow = h('div', { className: 'dup-duplicate' });
+        dupRow.classList.toggle('dup-audio-different-row', d.audio_match === 'different');
+        dupRowByPath[d.path] = dupRow;
         if (adviceOn) {
           const cb = h('input', { type: 'checkbox', className: 'dup-extra-check' });
           cb.checked = _editionInitChecked(g.status, d.edition_advice);
@@ -4210,6 +4233,9 @@ async function _showDuplicatePreview(container) {
           uncertain ? 'dup-uncertain-badge' : 'dup-remove-badge',
         ));
         dupRow.appendChild(textEl('span', (d.tier || '') + ' \u00B7 ' + (d.format || ''), 'dup-tier'));
+        const audioBadge = _audioMatchBadge(d.audio_match);
+        audioBadgeByPath[d.path] = audioBadge;
+        dupRow.appendChild(audioBadge);
         dupRow.appendChild(textEl('span', d.path, 'dup-path'));
         if (adviceOn) {
           const revealBtn = h('button', {
@@ -4227,6 +4253,65 @@ async function _showDuplicatePreview(container) {
         }
         card.appendChild(dupRow);
       });
+
+      const applyAudioMatches = (matches) => {
+        const byPath = {};
+        (matches || []).forEach(m => { byPath[m.path] = m.audio_match; });
+        let unchecked = false;
+        (g.duplicates || []).forEach(d => {
+          const match = byPath[d.path] != null ? byPath[d.path] : d.audio_match;
+          d.audio_match = match;
+          const badge = audioBadgeByPath[d.path];
+          if (badge) {
+            badge.textContent = _audioMatchLabel(match);
+            badge.className = _audioMatchClass(match);
+          }
+          const row = dupRowByPath[d.path];
+          if (row) {
+            row.classList.toggle('dup-audio-different-row', match === 'different');
+          }
+          if (match === 'different' && adviceOn) {
+            extraChecks.forEach(cb => {
+              if (cb._path === d.path && cb._groupKey === g.key) {
+                if (cb.checked) unchecked = true;
+                cb.checked = false;
+              }
+            });
+          }
+        });
+        if (unchecked) updateCleanLabel();
+      };
+
+      const verifyActions = h('div', { className: 'dup-audio-actions' });
+      const verifyBtn = h('button', { className: 'pill dup-verify-btn', type: 'button' });
+      verifyBtn.textContent = 'Verify audio';
+      verifyBtn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        verifyBtn.disabled = true;
+        const prev = verifyBtn.textContent;
+        verifyBtn.textContent = 'Verifying\u2026';
+        try {
+          const payload = await api('/duplicates/verify', {
+            method: 'POST',
+            body: { group_key: g.key },
+          });
+          const fromGroups = [];
+          (payload.groups || []).forEach(pg => {
+            (pg.duplicates || []).forEach(d => {
+              if (d.audio_match != null) {
+                fromGroups.push({ path: d.path, audio_match: d.audio_match });
+              }
+            });
+          });
+          applyAudioMatches(fromGroups.length ? fromGroups : (payload.matches || []));
+        } catch (err) {
+          toast('Verify failed: ' + (err.message || err), 'error');
+        }
+        verifyBtn.textContent = prev;
+        verifyBtn.disabled = false;
+      });
+      verifyActions.appendChild(verifyBtn);
+      card.appendChild(verifyActions);
 
       if (adviceOn) {
         const detail = h('div', { className: 'dup-group-detail' });
@@ -4288,6 +4373,10 @@ async function _showDuplicatePreview(container) {
               body: { group_key: g.key, force },
             });
             renderPairs(payload.pairs || [], payload.aggregate || {});
+            applyAudioMatches((payload.pairs || []).map(p => ({
+              path: p.path_b,
+              audio_match: p.audio_match,
+            })));
             scoreBtn.textContent = 'Re-score';
           } catch (err) {
             if (g._chipEl) g._chipEl.textContent = 'Edition: n/a';
