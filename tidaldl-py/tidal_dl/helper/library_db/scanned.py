@@ -1267,14 +1267,19 @@ class ScannedMixin:
         """Cache a tag-stripped stream digest without clobbering a valid ``flac_md5``.
 
         Always writes ``stream_audio_digest``. Primary ``audio_digest`` /
-        ``audio_digest_kind`` are set to ``stream_blake2b`` only when the row
-        does not already hold a non-empty ``flac_md5``.
+        ``audio_digest_kind`` stay ``flac_md5`` only when that primary is still
+        bound to the same ``file_size``/``file_mtime`` as this stream hash.
+        Size/mtime drift (file changed under a prior transient stat mask) drops
+        the stale primary and promotes the stream digest instead of rebinding
+        an unverified ``flac_md5`` to new stats.
         """
         assert self._conn
         digest = (digest or "").strip().lower()
         if not digest:
             return False
         stored = self._adopt_stored_path(path)
+        # Keep flac_md5 only when identity matches this hash's size/mtime (or
+        # caller omitted stats). Mismatch → treat primary as stale.
         cursor = self._conn.execute(
             """UPDATE scanned
                SET stream_audio_digest = :digest,
@@ -1282,6 +1287,16 @@ class ScannedMixin:
                        WHEN audio_digest_kind = 'flac_md5'
                             AND audio_digest IS NOT NULL
                             AND audio_digest != ''
+                            AND (
+                                :file_size IS NULL
+                                OR file_size IS NULL
+                                OR file_size = :file_size
+                            )
+                            AND (
+                                :file_mtime IS NULL
+                                OR file_mtime IS NULL
+                                OR file_mtime = :file_mtime
+                            )
                        THEN audio_digest
                        ELSE :digest
                    END,
@@ -1289,6 +1304,16 @@ class ScannedMixin:
                        WHEN audio_digest_kind = 'flac_md5'
                             AND audio_digest IS NOT NULL
                             AND audio_digest != ''
+                            AND (
+                                :file_size IS NULL
+                                OR file_size IS NULL
+                                OR file_size = :file_size
+                            )
+                            AND (
+                                :file_mtime IS NULL
+                                OR file_mtime IS NULL
+                                OR file_mtime = :file_mtime
+                            )
                        THEN audio_digest_kind
                        ELSE 'stream_blake2b'
                    END,

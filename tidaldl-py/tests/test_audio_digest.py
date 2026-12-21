@@ -273,6 +273,15 @@ class TestSetStreamBlake2bDb:
         assert row["audio_digest_kind"] == "flac_md5"
         assert row["stream_audio_digest"] == "cd" * 32
 
+        # Size/mtime drift must not rebind stale flac_md5 to new identity.
+        assert db.set_stream_blake2b(path, "aa" * 32, file_size=99, file_mtime=9) is True
+        drifted = db.get(path)
+        assert drifted["audio_digest"] == "aa" * 32
+        assert drifted["audio_digest_kind"] == "stream_blake2b"
+        assert drifted["stream_audio_digest"] == "aa" * 32
+        assert drifted["file_size"] == 99
+        assert drifted["file_mtime"] == 9
+
         db.clear_audio_digest(path)
         assert db.set_stream_blake2b(path, "ef" * 32, file_size=11, file_mtime=2) is True
         row2 = db.get(path)
