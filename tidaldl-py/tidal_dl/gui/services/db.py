@@ -111,15 +111,23 @@ def configured_music_roots(settings_cls=None) -> list[Path]:
 def _root_kept_for_stale_drop(root: Path) -> bool:
     """Whether *root* stays in the drop_stale prefix set.
 
-    Genuinely missing or non-directory roots are excluded so leftover paths
-    outside configured music can be purged. A transient ``OSError`` from
-    ``is_dir()`` (flaky NAS, permission blip) must keep the root — dropping it
-    would make every row under that volume look unrooted and get deleted.
+    Keep the root when it is a directory, when it is missing (unmounted volume:
+    ``is_dir()`` is False with no exception), or when ``is_dir()``/``exists()``
+    raises ``OSError`` (flaky NAS, permission blip). Only drop the root when the
+    path exists and is confirmed not a directory — otherwise every row under an
+    absent mount would look unrooted and get deleted.
     """
     try:
-        return root.is_dir()
+        if root.is_dir():
+            return True
     except OSError:
         return True
+    try:
+        if not root.exists():
+            return True
+    except OSError:
+        return True
+    return False
 
 
 def run_library_maintenance(db: LibraryDB | None = None, *, settings_cls=None) -> None:

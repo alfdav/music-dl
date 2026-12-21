@@ -650,6 +650,19 @@ class PathReconciler:
     def _stat(self, path: str | Path):
         return self.stat_fn(os.fspath(path))
 
+    def _clear_io_failed_path(self, path: str | Path) -> None:
+        """Drop a recovered path from the transient-I/O sets for this pass."""
+        key = canon_path(os.fspath(path))
+        if key not in self._io_failed_paths:
+            return
+        self._io_failed_paths.discard(key)
+        parent = parent_directory(key)
+        if parent not in self._io_failed_dirs:
+            return
+        if any(parent_directory(failed) == parent for failed in self._io_failed_paths):
+            return
+        self._io_failed_dirs.discard(parent)
+
     def walk_dirs(self) -> tuple[dict[str, _DirInfo], set[str]]:
         current: dict[str, _DirInfo] = {}
         unreadable: set[str] = set()
@@ -717,6 +730,7 @@ class PathReconciler:
         meta = None
         if read_tags:
             self.metadata_reads.append(str(path))
+            io_failed = False
             try:
                 meta = self.read_metadata(path)
             except OSError as exc:
@@ -727,9 +741,14 @@ class PathReconciler:
                 self._io_failed_paths.add(canon_path(str(path)))
                 self._io_failed_dirs.add(canon_path(str(path.parent)))
                 meta = None
+                io_failed = True
             except Exception as exc:  # noqa: BLE001
                 print(f"[library] Skipping metadata: {type(exc).__name__}")
                 meta = None
+            if not io_failed:
+                # A later success in the same pass must not keep the path flagged
+                # or indexing waits until the next sync.
+                self._clear_io_failed_path(path)
         try:
             return FileIdentity(
                 path=str(path),
@@ -1126,21 +1145,15 @@ class PathReconciler:
             index_new.append(new_path)
 
         # Transient tag I/O during matching can leave a moved file unmatched.
-        # Do not mark same-size vanished rows missing — play data would strand.
-        vanished_by_path = {row.path: row for row in vanished_rows}
-        io_failed_sizes = {
-            appeared_by_path[path].size
-            for path in index_new
-            if path in appeared_by_path
-            and canon_path(path) in self._io_failed_paths
-            and appeared_by_path[path].size is not None
-        }
-        if io_failed_sizes:
+        # Protect vanished rows only under directories implicated by that failure
+        # (including when the failed appeared file has no size). Never suppress
+        # same-size rows library-wide — a different folder's delete must still
+        # mark missing.
+        if self._io_failed_dirs:
             mark_missing = [
                 path
                 for path in mark_missing
-                if vanished_by_path.get(path) is None
-                or vanished_by_path[path].size not in io_failed_sizes
+                if not _is_under(path, self._io_failed_dirs)
             ]
 
         known_count = len(self.db.known_paths())
@@ -1194,6 +1207,7 @@ class PathReconciler:
             except (OverflowError, ValueError) as exc:
                 print(f"[library] Skipping file: {type(exc).__name__}")
                 continue
+            self._clear_io_failed_path(identity.path)
             indexed_paths.append(identity.path)
             if len(indexed_paths) % RECONCILE_COMMIT_BATCH == 0:
                 self.db.commit()
