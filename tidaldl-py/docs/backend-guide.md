@@ -215,7 +215,7 @@ TIDAL_CDN_HOSTS  = {"audio.tidal.com", "sp-ad-cf.audio.tidal.com", ...}
 
 ## 7. Database Schema
 
-SQLite at `~/.config/music-dl/library.db`. Schema version 9, WAL mode, and a
+SQLite at `~/.config/music-dl/library.db`. Schema version 16, WAL mode, and a
 5-second busy timeout.
 
 ### Tables
@@ -250,6 +250,10 @@ SQLite at `~/.config/music-dl/library.db`. Schema version 9, WAL mode, and a
 | `waveform_hires` | TEXT | Cached high-resolution waveform JSON |
 | `art_available` | INTEGER | Local artwork availability; `NULL` until checked |
 | `release_id` | TEXT | Current grouped release card id; stamped during album-card builds. NULL after v9 migrate until a full regroup or a scoped card build writes it. A stamp miss recovers with one full regroup, then later lookups stay index-only. The albums gallery (`GET /library/albums`) uses these stamps when complete and must not regroup the whole library on every paint. |
+| `metadata_source` | TEXT | Provenance of the resolved metadata: `embedded`, `inferred`, or `unresolved` |
+| `audio_digest` | TEXT | Cached primary audio digest (for example Tier-0 `flac_md5` or tag-stripped `stream_blake2b`) used by duplicate verification |
+| `audio_digest_kind` | TEXT | Algorithm family that produced `audio_digest`; `NULL` when no digest is cached |
+| `stream_audio_digest` | TEXT | Tag-stripped BLAKE2b stream digest cached beside a Tier-0 `flac_md5` so verify can compare both without clobbering either |
 | `scanned_at` | INTEGER | Unix timestamp |
 
 Indexes: `idx_scanned_status`, `idx_scanned_isrc`, `idx_scanned_release_id`
@@ -360,7 +364,7 @@ Normal downloads, playlist sync, bot download requests, and upgrade requests all
 
 ### Migrations
 
-Additive only. `open()` reads SQLite's native `PRAGMA user_version`: any database below the current `_SCHEMA_VERSION` (currently 15) runs these migrations up to it and records the current version in the same commit; current-schema opens configure their existing pragmas without rerunning migration writes.
+Additive only. `open()` reads SQLite's native `PRAGMA user_version`: any database below the current `_SCHEMA_VERSION` (currently 16) runs these migrations up to it and records the current version in the same commit; current-schema opens configure their existing pragmas without rerunning migration writes.
 
 1. **v1 → v2**: Add `album`, `duration`, `quality`, `format` columns to `scanned`
 2. **v2 → v3**: Add `play_count`, `last_played`, `genre` to `scanned`
@@ -376,8 +380,9 @@ Additive only. `open()` reads SQLite's native `PRAGMA user_version`: any databas
 12. **v12 → v13**: Add `coverage` to `album_grouping_assessments` and `release_stamps` so warm reads reproduce the cold regroup exactly
 13. **v13 → v14**: Add `metadata_source` (`embedded`, `inferred`, `unresolved`), `audio_digest`, and `audio_digest_kind` to `scanned`; run a one-time metadata self-heal that stamps complete rows `embedded` and marks `NULL`-identity, `unknown artist`/`unknown album`, `Track N`, and format-less `unreadable` rows for repair. The self-heal also reruns for ticket-249 v14 lineage that shipped digests without `stream_audio_digest`
 14. **v14 → v15**: Add nullable `stream_audio_digest` so verify can keep a tag-stripped BLAKE2b beside a Tier-0 `flac_md5` without clobbering it
-15. **Late additions**: Add `cover_url` and `quality` to `download_history`
-16. **Download jobs and favorites**: Create their tables and lookup indexes when absent
+15. **v15 → v16**: Clear `release_stamps` and set `scanned.release_id = NULL` so the version-3 album grouping signature forces one full regroup. Also clear `stream_audio_digest` and legacy `stream_blake2b` primary digests because stream hashing gained a domain separator; `flac_md5` and other primary digest kinds survive unchanged. This resets derived cache and stamp state only; user data, scanned rows, and grouping decisions are untouched
+16. **Late additions**: Add `cover_url` and `quality` to `download_history`
+17. **Download jobs and favorites**: Create their tables and lookup indexes when absent
 
 Pattern: check `PRAGMA table_info()`, `ALTER TABLE ADD COLUMN` if missing. Never destructive.
 
