@@ -6,6 +6,27 @@ import os
 
 from tidal_dl.helper.library_db._common import *
 
+_UNKNOWN_METADATA_VALUES = (
+    "unknown",
+    "unknown artist",
+    "unknown album",
+    "unknown title",
+)
+
+
+def _preserve_text_clause(column: str) -> str:
+    """Keep the stored value when the incoming one is null, blank, or an Unknown placeholder."""
+    placeholders = ", ".join(f"'{value}'" for value in _UNKNOWN_METADATA_VALUES)
+    return (
+        f"{column} = CASE\n"
+        f"    WHEN NULLIF(TRIM(COALESCE(excluded.{column}, '')), '') IS NULL\n"
+        f"      OR lower(TRIM(excluded.{column})) IN ({placeholders})\n"
+        f"    THEN scanned.{column}\n"
+        f"    ELSE excluded.{column}\n"
+        f"END"
+    )
+
+
 _IDENTITY_FIELDS = (
     "file_size",
     "file_mtime",
@@ -456,8 +477,8 @@ class ScannedMixin:
         path = self._adopt_stored_path(path)
         now = time.time()
         if preserve_metadata:
-            conflict_sql = """
-                   isrc = COALESCE(NULLIF(excluded.isrc, ''), scanned.isrc),
+            conflict_sql = f"""
+                   isrc = COALESCE(NULLIF(TRIM(excluded.isrc), ''), scanned.isrc),
                    status = CASE
                        WHEN scanned.status = 'tagged'
                             AND excluded.status IN ('downloaded', 'has_isrc', 'no_tags', 'error')
@@ -471,9 +492,9 @@ class ScannedMixin:
                            THEN scanned.status
                        ELSE excluded.status
                    END,
-                   artist = COALESCE(excluded.artist, scanned.artist),
-                   title = COALESCE(excluded.title, scanned.title),
-                   album = COALESCE(excluded.album, scanned.album),
+                   {_preserve_text_clause("artist")},
+                   {_preserve_text_clause("title")},
+                   {_preserve_text_clause("album")},
                    album_artist = COALESCE(excluded.album_artist, scanned.album_artist),
                    release_date = COALESCE(excluded.release_date, scanned.release_date),
                    track_number = COALESCE(excluded.track_number, scanned.track_number),
