@@ -130,8 +130,22 @@ def _root_kept_for_stale_drop(root: Path) -> bool:
     return False
 
 
+def _root_is_live_directory(root: Path) -> bool:
+    """True only when *root* is confirmed present as a directory right now."""
+    try:
+        return root.is_dir()
+    except OSError:
+        return False
+
+
 def run_library_maintenance(db: LibraryDB | None = None, *, settings_cls=None) -> None:
-    """Explicit ledger maintenance: skipped-row purge and out-of-root stale drop."""
+    """Explicit ledger maintenance: skipped-row purge and out-of-root stale drop.
+
+    Missing configured roots stay in the drop_stale prefix set so unmounted
+    volumes do not look unrooted. Stale drop still requires at least one live
+    directory root — otherwise a default path that was never created would
+    become the sole prefix and purge every real library row on startup.
+    """
     from tidal_dl.helper.library_scanner import drop_stale_library_rows, purge_skipped_library_rows
 
     handle = db if db is not None else library_db()
@@ -140,5 +154,8 @@ def run_library_maintenance(db: LibraryDB | None = None, *, settings_cls=None) -
         root for root in configured_music_roots(settings_cls)
         if _root_kept_for_stale_drop(root)
     ]
-    if roots:
-        drop_stale_library_rows(handle, roots)
+    if not roots:
+        return
+    if not any(_root_is_live_directory(root) for root in roots):
+        return
+    drop_stale_library_rows(handle, roots)
