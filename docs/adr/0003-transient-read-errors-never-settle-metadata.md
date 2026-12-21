@@ -1,6 +1,8 @@
 # Transient read errors never settle metadata
 
-When scanning or reconciling local audio files, transient filesystem I/O errors (`OSError`, including `OSError` wrapped inside `mutagen.MutagenError`) must never write a placeholder stub row, advance the directory's cached signature, or stamp `metadata_complete = 1`. Only confirmed container parse failures — where the file opens cleanly and bytes are readable yet Mutagen cannot parse the format (including extension-mismatched containers) — settle as `status = 'unreadable'` with `metadata_complete = 1` and current `file_size`/`file_mtime`, remaining skipped until `file_size`/`file_mtime` changes or a forced rescan runs.
+When scanning or reconciling local audio files, transient filesystem I/O errors — `OSError` and any `OSError` wrapped inside a `mutagen.MutagenError` — must never write a placeholder stub row, advance the directory's cached signature, or stamp `metadata_complete = 1`.
+
+Any other metadata read failure that is not an I/O error — a Mutagen format parse failure, an extension-mismatched container, or another non-I/O exception — settles once as `status = 'unreadable'` with `metadata_complete = 1` and the current `file_size`/`file_mtime` when stat is available. Such a row remains skipped until `file_size`/`file_mtime` changes or a forced rescan runs.
 
 ## Considered Options
 
@@ -9,4 +11,4 @@ When scanning or reconciling local audio files, transient filesystem I/O errors 
 
 ## Consequences
 
-Any error path that unwraps an `OSError` must abort indexing for that new file (and withhold its directory signature) or leave an existing row untouched with `metadata_complete = 0`, while confirmed Mutagen parse failures settle once as `unreadable` and re-enter repair only on stat change, forced rescan, or an explicit schema migration.
+Any error path that unwraps an `OSError` must abort indexing for that new file (and withhold its directory signature) or leave an existing row untouched with `metadata_complete = 0`. Every other metadata read failure settles once as `unreadable` and re-enters repair only on stat change, forced rescan, or an explicit schema migration.

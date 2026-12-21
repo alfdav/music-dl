@@ -360,7 +360,7 @@ Normal downloads, playlist sync, bot download requests, and upgrade requests all
 
 ### Migrations
 
-Additive only. `open()` reads SQLite's native `PRAGMA user_version`: databases below version 9 run these migrations and record version 9 in the same commit; current-schema opens configure their existing pragmas without rerunning migration writes.
+Additive only. `open()` reads SQLite's native `PRAGMA user_version`: any database below the current `_SCHEMA_VERSION` (currently 15) runs these migrations up to it and records the current version in the same commit; current-schema opens configure their existing pragmas without rerunning migration writes.
 
 1. **v1 → v2**: Add `album`, `duration`, `quality`, `format` columns to `scanned`
 2. **v2 → v3**: Add `play_count`, `last_played`, `genre` to `scanned`
@@ -370,9 +370,14 @@ Additive only. `open()` reads SQLite's native `PRAGMA user_version`: databases b
 6. **v6 → v7**: Add nullable release identity, position, and total fields to `scanned`; queue existing readable rows for one metadata repair pass
 7. **v7 → v8**: Add `album_grouping_assessments` for explainable scores, catalog state, and current user choices
 8. **v8 → v9**: Add `release_id` on `scanned` so one-artist/one-release reads and the albums gallery can load those rows without regrouping the whole library
-9. **v13 → v14**: Add `metadata_source` (`embedded`, `inferred`, `unresolved`) to `scanned` and queue poisoned `NULL`-identity, transiently `unreadable`, and placeholder rows for one-time self-healing repair
-10. **Late additions**: Add `cover_url` and `quality` to `download_history`
-11. **Download jobs and favorites**: Create their tables and lookup indexes when absent
+9. **v9 → v10**: Add `file_size`, `file_mtime`, `file_inode`, `file_device`, and `missing_since` to `scanned`; create `scanned_dirs` plus the identity, size/duration, missing, and ISRC indexes; backfill native codecs and `metadata_complete` for already-complete rows
+10. **v10 → v11**: Add `edition_advice`, the advisory Jev cache (never a grouping outcome)
+11. **v11 → v12**: Add an indexed NFC `path_key` to `scanned` and `favorites` with insert/update triggers so any stored spelling resolves with one lookup
+12. **v12 → v13**: Add `coverage` to `album_grouping_assessments` and `release_stamps` so warm reads reproduce the cold regroup exactly
+13. **v13 → v14**: Add `metadata_source` (`embedded`, `inferred`, `unresolved`), `audio_digest`, and `audio_digest_kind` to `scanned`; run a one-time metadata self-heal that stamps complete rows `embedded` and marks `NULL`-identity, `unknown artist`/`unknown album`, `Track N`, and format-less `unreadable` rows for repair. The self-heal also reruns for ticket-249 v14 lineage that shipped digests without `stream_audio_digest`
+14. **v14 → v15**: Add nullable `stream_audio_digest` so verify can keep a tag-stripped BLAKE2b beside a Tier-0 `flac_md5` without clobbering it
+15. **Late additions**: Add `cover_url` and `quality` to `download_history`
+16. **Download jobs and favorites**: Create their tables and lookup indexes when absent
 
 Pattern: check `PRAGMA table_info()`, `ALTER TABLE ADD COLUMN` if missing. Never destructive.
 
@@ -639,6 +644,7 @@ fallback hosts.
 | `GET` | `/albums/lookup` | Resolve album metadata by artist and album name. Marks `is_local` plus `path` / `local_path` from album-scoped title+artist on that release's library files, not ISRC |
 | `GET` | `/home` | Dashboard stats (top artists, genres, play counts) |
 | `GET` | `/duplicates/preview` | Find ISRC-based duplicates |
+| `POST` | `/duplicates/verify` | Re-check one duplicate group by `group_key` or an explicit `paths` list (at least two indexed paths). Reuses cached `audio_digest` / `stream_audio_digest` when `file_size`/`file_mtime` still match disk and hashes only what is missing or stale. Returns refreshed `groups` and per-path `matches` |
 | `POST` | `/duplicates/clean` | Remove duplicate files |
 | `GET` | `/upgrade/scan` | Find tracks upgradable to higher quality |
 | `POST` | `/upgrade/start` | Queue upgrade jobs through the persisted job service |

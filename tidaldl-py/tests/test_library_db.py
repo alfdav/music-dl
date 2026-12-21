@@ -223,6 +223,282 @@ class TestCRUD:
         assert db.known_paths() == {"/a.flac", "/b.flac"}
 
 
+class TestPreserveMetadataConflicts:
+    def test_unknown_placeholders_never_replace_known_metadata(self, db):
+        db.record(
+            "/music/known.flac",
+            status="tagged",
+            artist="Real Artist",
+            title="Real Title",
+            album="Real Album",
+            isrc="USABC1234567",
+        )
+        db.commit()
+
+        db.record(
+            "/music/known.flac",
+            status="no_tags",
+            artist="Unknown Artist",
+            title="Unknown Title",
+            album="Unknown Album",
+            isrc="",
+            preserve_metadata=True,
+        )
+        db.commit()
+
+        row = db.get("/music/known.flac")
+        assert row is not None
+        assert {
+            "artist": row["artist"],
+            "title": row["title"],
+            "album": row["album"],
+            "isrc": row["isrc"],
+        } == {
+            "artist": "Real Artist",
+            "title": "Real Title",
+            "album": "Real Album",
+            "isrc": "USABC1234567",
+        }
+
+    def test_null_incoming_metadata_never_replaces_known_values(self, db):
+        db.record(
+            "/music/known.flac",
+            status="tagged",
+            artist="Real Artist",
+            title="Real Title",
+            album="Real Album",
+            isrc="USABC1234567",
+        )
+        db.commit()
+
+        db.record("/music/known.flac", status="error", preserve_metadata=True)
+        db.commit()
+
+        row = db.get("/music/known.flac")
+        assert row is not None
+        assert (row["artist"], row["title"], row["album"], row["isrc"]) == (
+            "Real Artist",
+            "Real Title",
+            "Real Album",
+            "USABC1234567",
+        )
+
+    def test_genuinely_new_metadata_replaces_known_values(self, db):
+        db.record(
+            "/music/known.flac",
+            status="tagged",
+            artist="Real Artist",
+            title="Real Title",
+            album="Real Album",
+            isrc="USABC1234567",
+        )
+        db.commit()
+
+        db.record(
+            "/music/known.flac",
+            status="tagged",
+            artist="Better Artist",
+            title="Better Title",
+            album="Better Album",
+            isrc="USABC7654321",
+            preserve_metadata=True,
+        )
+        db.commit()
+
+        row = db.get("/music/known.flac")
+        assert row is not None
+        assert (row["artist"], row["title"], row["album"], row["isrc"]) == (
+            "Better Artist",
+            "Better Title",
+            "Better Album",
+            "USABC7654321",
+        )
+
+    def test_fills_blank_metadata_with_new_values(self, db):
+        db.record("/music/known.flac", status="no_tags")
+        db.commit()
+
+        db.record(
+            "/music/known.flac",
+            status="tagged",
+            artist="Real Artist",
+            title="Real Title",
+            album="Real Album",
+            preserve_metadata=True,
+        )
+        db.commit()
+
+        row = db.get("/music/known.flac")
+        assert row is not None
+        assert (row["artist"], row["title"], row["album"]) == (
+            "Real Artist",
+            "Real Title",
+            "Real Album",
+        )
+
+
+class TestDigestInvalidation:
+    def _record_digest(self, db, path, **overrides):
+        fields = {
+            "status": "tagged",
+            "artist": "Artist",
+            "title": "Title",
+            "album": "Album",
+            "audio_digest": "digest-v1",
+            "audio_digest_kind": "stream_blake2b",
+            "file_size": 100,
+            "file_mtime": 1000,
+        }
+        fields.update(overrides)
+        db.record(path, **fields)
+        db.commit()
+        return db.get(path)
+
+    def test_unchanged_stat_keeps_digests(self, db):
+        row = self._record_digest(db, "/music/a.flac")
+
+        db.record("/music/a.flac", status="tagged", file_size=100, file_mtime=1000)
+        db.commit()
+
+        row = db.get("/music/a.flac")
+        assert row is not None
+        assert (row["audio_digest"], row["audio_digest_kind"]) == (
+            "digest-v1",
+            "stream_blake2b",
+        )
+
+    def test_changed_file_size_clears_digests(self, db):
+        self._record_digest(db, "/music/a.flac")
+
+        db.record("/music/a.flac", status="tagged", file_size=200, file_mtime=1000)
+        db.commit()
+
+        row = db.get("/music/a.flac")
+        assert row is not None
+        assert row["file_size"] == 200
+        assert row["audio_digest"] is None
+        assert row["audio_digest_kind"] is None
+        assert row["stream_audio_digest"] is None
+
+    def test_changed_file_mtime_clears_digests(self, db):
+        self._record_digest(db, "/music/a.flac")
+
+        db.record("/music/a.flac", status="tagged", file_size=100, file_mtime=2000)
+        db.commit()
+
+        row = db.get("/music/a.flac")
+        assert row is not None
+        assert row["file_mtime"] == 2000
+        assert row["audio_digest"] is None
+        assert row["audio_digest_kind"] is None
+        assert row["stream_audio_digest"] is None
+
+    def test_stream_only_digest_is_cleared_on_stat_change(self, db):
+        self._record_digest(
+            db,
+            "/music/a.flac",
+            audio_digest="flac-md5",
+            audio_digest_kind="flac_md5",
+        )
+        assert db.set_stream_blake2b(
+            "/music/a.flac", "stream-blake2b", file_size=100, file_mtime=1000
+        )
+        db.commit()
+        assert db.get("/music/a.flac")["stream_audio_digest"] == "stream-blake2b"
+
+        db.record("/music/a.flac", status="tagged", file_size=300, file_mtime=1000)
+        db.commit()
+
+        row = db.get("/music/a.flac")
+        assert row is not None
+        assert row["audio_digest"] is None
+        assert row["audio_digest_kind"] is None
+        assert row["stream_audio_digest"] is None
+
+    def test_stream_digest_survives_unchanged_stat(self, db):
+        self._record_digest(
+            db,
+            "/music/a.flac",
+            audio_digest="flac-md5",
+            audio_digest_kind="flac_md5",
+        )
+        assert db.set_stream_blake2b(
+            "/music/a.flac", "stream-blake2b", file_size=100, file_mtime=1000
+        )
+        db.commit()
+
+        db.record("/music/a.flac", status="tagged", file_size=100, file_mtime=1000)
+        db.commit()
+
+        row = db.get("/music/a.flac")
+        assert row is not None
+        assert (row["audio_digest"], row["audio_digest_kind"]) == (
+            "flac-md5",
+            "flac_md5",
+        )
+        assert row["stream_audio_digest"] == "stream-blake2b"
+
+
+class TestUnknownLastSorting:
+    def _seed(self, db):
+        db.record("/music/1.flac", status="tagged", artist="Zebra",
+                  title="One", album="Zebra Album")
+        db.record("/music/2.flac", status="tagged", artist="apple",
+                  title="Two", album="apple Album")
+        db.record("/music/3.flac", status="tagged", artist="Unknown Artist",
+                  title="Three", album="Unknown Album")
+        db.record("/music/4.flac", status="tagged", artist="Mango",
+                  title="Four", album="Mango Album")
+        db.commit()
+
+    def test_artists_page_puts_unknown_artist_last(self, db):
+        self._seed(db)
+
+        rows, total = db.artists_page(limit=50, offset=0)
+
+        assert total == 4
+        assert [row["artist"] for row in rows] == [
+            "apple",
+            "Mango",
+            "Zebra",
+            "Unknown Artist",
+        ]
+
+    def test_all_albums_puts_unknown_album_last(self, db):
+        self._seed(db)
+
+        albums = [row["album"] for row in db.all_albums()]
+
+        assert albums == ["apple Album", "Mango Album", "Zebra Album", "Unknown Album"]
+
+    def test_albums_by_artist_puts_unknown_album_last(self, db):
+        db.record("/music/a/1.flac", status="tagged", artist="Artist",
+                  title="One", album="Zebra Album")
+        db.record("/music/a/2.flac", status="tagged", artist="Artist",
+                  title="Two", album="Unknown Album")
+        db.record("/music/a/3.flac", status="tagged", artist="Artist",
+                  title="Three", album="apple Album")
+        db.commit()
+
+        albums = [row["album"] for row in db.albums_by_artist("Artist")]
+
+        assert albums == ["apple Album", "Zebra Album", "Unknown Album"]
+
+    def test_unknown_last_order_is_deterministic_across_case_ties(self, db):
+        for index, album in enumerate(("beta", "Beta", "alpha", "Alpha")):
+            db.record(f"/music/c/{index}.flac", status="tagged", artist="Artist",
+                      title=f"Track {index}", album=album)
+        db.commit()
+
+        first = [row["album"] for row in db.all_albums()]
+        second = [row["album"] for row in db.all_albums()]
+
+        assert first == second
+        # NOCASE groups case variants; the exact-name tie-break is stable.
+        assert first[:2] == ["Alpha", "alpha"]
+        assert first[2:] == ["Beta", "beta"]
+
+
 class TestRecentPlays:
     def test_recent_plays_returns_latest_unique_scanned_tracks(self, db):
         db.record("/music/a.flac", status="tagged", artist="A", title="Alpha", album="One", duration=180, quality="LOSSLESS", fmt="FLAC")

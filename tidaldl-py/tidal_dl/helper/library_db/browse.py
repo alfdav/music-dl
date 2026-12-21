@@ -6,6 +6,20 @@ from collections.abc import Sequence
 from tidal_dl.helper.library_db._common import *
 from tidal_dl.helper.library_scanner import visible_scanned_path_sql
 
+_UNKNOWN_LAST = (
+    "CASE WHEN {col} IS NULL OR trim({col}) = '' "
+    "OR lower(trim({col})) = {unknown} "
+    "THEN 1 ELSE 0 END ASC, {col} COLLATE NOCASE ASC, {col} ASC"
+)
+
+
+def _album_order() -> str:
+    return _UNKNOWN_LAST.format(col="album", unknown="'unknown album'")
+
+
+def _artist_order() -> str:
+    return _UNKNOWN_LAST.format(col="artist", unknown="'unknown artist'")
+
 
 class BrowseMixin:
     def artists_page(
@@ -41,10 +55,7 @@ class BrowseMixin:
                 FROM scanned s
                 WHERE {where}
                 GROUP BY artist
-                ORDER BY CASE
-                    WHEN artist IS NULL OR trim(artist) = '' OR lower(trim(artist)) = 'unknown artist'
-                    THEN 1 ELSE 0
-                END ASC, artist COLLATE NOCASE ASC
+                ORDER BY {_artist_order()}
                 LIMIT ? OFFSET ?""",
             params + [limit, offset],
         ).fetchall()
@@ -235,7 +246,7 @@ class BrowseMixin:
                 FROM scanned s
                 WHERE {where}
                 GROUP BY album
-                ORDER BY album COLLATE NOCASE ASC""",
+                ORDER BY {_album_order()}""",
             params,
         ).fetchall()
         result = []
@@ -450,7 +461,7 @@ class BrowseMixin:
                WHERE artist = ? AND album IS NOT NULL AND status != 'unreadable'
                  AND missing_since IS NULL
                  AND {visible_scanned_path_sql()}
-               GROUP BY album ORDER BY album COLLATE NOCASE ASC""",
+               GROUP BY album ORDER BY {_album_order()}""",
             (artist,),
         ).fetchall()
         return [dict(r) for r in rows]
