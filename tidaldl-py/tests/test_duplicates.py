@@ -1691,6 +1691,122 @@ class TestAudioDigestDuplicates:
         assert rows[extra]["stream_audio_digest"] is None
         assert db.get(extra)["audio_digest"] is None
 
+    def test_invalidate_transient_stat_error_keeps_db_digest(
+        self, db, tmp_path, monkeypatch
+    ):
+        root = tmp_path / "lib"
+        keeper, extra = _seed_layout_pair(db, root)
+        digest = stream_blake2b(keeper)
+        for path in (keeper, extra):
+            st = Path(path).stat()
+            db.record(
+                path,
+                status="tagged",
+                isrc="USAUDIO1",
+                artist="Artist",
+                title="Song",
+                album="Album",
+                duration=200,
+                quality="44100Hz/16bit",
+                fmt="FLAC",
+                codec="flac",
+                file_size=st.st_size,
+                file_mtime=int(st.st_mtime),
+                audio_digest=digest,
+                audio_digest_kind="stream_blake2b",
+            )
+        db.commit()
+        assert db._conn is not None
+        for path in (keeper, extra):
+            db._conn.execute(
+                "UPDATE scanned SET stream_audio_digest = ? WHERE path = ?",
+                (digest, path),
+            )
+        db.commit()
+        monkeypatch.setattr(
+            "tidal_dl.gui.api.duplicates._configured_library_roots",
+            lambda: [root],
+        )
+        real_stat = os.stat
+
+        def flaky_stat(path, *args, **kwargs):
+            if os.path.normpath(str(path)) == os.path.normpath(extra):
+                raise PermissionError("NAS ACL flap")
+            return real_stat(path, *args, **kwargs)
+
+        monkeypatch.setattr("tidal_dl.gui.api.duplicates.os.stat", flaky_stat)
+        rows = _invalidate_stale_digests(db, [keeper, extra], strict=True)
+        assert rows[extra]["audio_digest"] is None
+        assert rows[extra]["audio_digest_kind"] is None
+        assert rows[extra]["stream_audio_digest"] is None
+        cached = db.get(extra)
+        assert cached["audio_digest"] == digest
+        assert cached["audio_digest_kind"] == "stream_blake2b"
+        assert cached["stream_audio_digest"] == digest
+        assert rows[keeper]["audio_digest"] == digest
+        monkeypatch.setattr(
+            "tidal_dl.helper.library_index.default_index._scan_running",
+            False,
+        )
+        db.close = lambda: None
+        with patch("tidal_dl.gui.api.duplicates.library_db", return_value=db):
+            payload = _verify_sync(paths=[keeper, extra])
+        assert {m["audio_match"] for m in payload["matches"]} == {"unknown"}
+        still = db.get(extra)
+        assert still["audio_digest"] == digest
+        assert still["audio_digest_kind"] == "stream_blake2b"
+        assert still["stream_audio_digest"] == digest
+
+    def test_compute_and_cache_skips_persist_on_transient_stat(
+        self, db, tmp_path, monkeypatch
+    ):
+        root = tmp_path / "lib"
+        _keeper, extra = _seed_layout_pair(db, root)
+        st = Path(extra).stat()
+        seed_digest = "cd" * 32
+        db.record(
+            extra,
+            status="tagged",
+            isrc="USAUDIO1",
+            artist="Artist",
+            title="Song",
+            album="Album",
+            duration=200,
+            quality="44100Hz/16bit",
+            fmt="FLAC",
+            codec="flac",
+            file_size=st.st_size,
+            file_mtime=int(st.st_mtime),
+        )
+        db.commit()
+        assert db._conn is not None
+        db._conn.execute(
+            "UPDATE scanned SET stream_audio_digest = ? WHERE path = ?",
+            (seed_digest, extra),
+        )
+        db.commit()
+        monkeypatch.setattr(
+            "tidal_dl.gui.api.duplicates._configured_library_roots",
+            lambda: [root],
+        )
+        real_stat = os.stat
+
+        def deny_stat(path, *args, **kwargs):
+            if os.path.normpath(str(path)) == os.path.normpath(extra):
+                raise PermissionError("transient")
+            return real_stat(path, *args, **kwargs)
+
+        monkeypatch.setattr("tidal_dl.gui.api.duplicates.os.stat", deny_stat)
+        monkeypatch.setattr(
+            "tidal_dl.gui.api.duplicates.stream_blake2b",
+            lambda path: "ab" * 32,
+        )
+        before = db.get(extra)
+        result = _compute_and_cache_streams(db, [extra], persist=True)
+        assert result[extra] is None
+        after = db.get(extra)
+        assert after["stream_audio_digest"] == before["stream_audio_digest"] == seed_digest
+
     def test_compute_and_cache_skips_persist_on_stat_drift(
         self, db, tmp_path, monkeypatch
     ):
