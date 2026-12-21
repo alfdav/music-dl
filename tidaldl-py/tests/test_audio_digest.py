@@ -292,6 +292,62 @@ class TestSetStreamBlake2bDb:
         assert row2["file_mtime"] == 2
         db.close()
 
+    def test_unbound_flac_md5_null_stored_stats_promotes_stream(self, tmp_path):
+        """NULL stored size/mtime: do not rebind flac_md5 to incoming stats."""
+        from tidal_dl.helper.library_db import LibraryDB
+
+        db = LibraryDB(tmp_path / "digest.db")
+        db.open()
+        path = str(tmp_path / "unbound.flac")
+        db.record(
+            path,
+            status="tagged",
+            artist="A",
+            title="T",
+            album="Al",
+            audio_digest="ab" * 16,
+            audio_digest_kind="flac_md5",
+            file_size=None,
+            file_mtime=None,
+        )
+        db.commit()
+        assert db.set_stream_blake2b(path, "cd" * 32, file_size=10, file_mtime=1) is True
+        row = db.get(path)
+        assert row["audio_digest"] == "cd" * 32
+        assert row["audio_digest_kind"] == "stream_blake2b"
+        assert row["stream_audio_digest"] == "cd" * 32
+        assert row["file_size"] == 10
+        assert row["file_mtime"] == 1
+        db.close()
+
+    def test_flac_md5_incoming_null_stats_promotes_stream(self, tmp_path):
+        """Incoming NULL stats: promote stream; leave stored stats unchanged."""
+        from tidal_dl.helper.library_db import LibraryDB
+
+        db = LibraryDB(tmp_path / "digest.db")
+        db.open()
+        path = str(tmp_path / "bound.flac")
+        db.record(
+            path,
+            status="tagged",
+            artist="A",
+            title="T",
+            album="Al",
+            audio_digest="ab" * 16,
+            audio_digest_kind="flac_md5",
+            file_size=10,
+            file_mtime=1,
+        )
+        db.commit()
+        assert db.set_stream_blake2b(path, "cd" * 32, file_size=None, file_mtime=None) is True
+        row = db.get(path)
+        assert row["audio_digest"] == "cd" * 32
+        assert row["audio_digest_kind"] == "stream_blake2b"
+        assert row["stream_audio_digest"] == "cd" * 32
+        assert row["file_size"] == 10
+        assert row["file_mtime"] == 1
+        db.close()
+
 
 class _ShortReadFile:
     """File wrapper that truncates reads after ``max_total`` payload bytes past open."""
