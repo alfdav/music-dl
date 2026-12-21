@@ -321,8 +321,6 @@ def test_drop_stale_keeps_row_when_is_file_raises(tmp_path: Path, monkeypatch) -
 def test_scan_drops_outside_root_without_a_successful_walk(tmp_path: Path, monkeypatch) -> None:
     import os
 
-    import tidal_dl.gui.api.library as library_api
-
     music = tmp_path / "music"
     keep = music / "Local" / "Album" / "keep.flac"
     leftover = tmp_path / "qa-cache" / "Sting" / "Night Watch.flac"
@@ -421,4 +419,113 @@ def test_run_library_maintenance_skips_root_when_is_dir_raises(
 
     assert str(keep) in paths
     assert str(flaky_keep) in paths
+    assert str(leftover) not in paths
+
+
+def test_run_library_maintenance_keeps_rows_under_missing_root(tmp_path: Path) -> None:
+    """Unmounted root (is_dir False, no exception) must not purge its rows."""
+    music = tmp_path / "music"
+    missing_root = tmp_path / "Volumes" / "UnmountedNAS"
+    keep = music / "Artist" / "Album" / "keep.flac"
+    remote_keep = missing_root / "NAS Artist" / "Album" / "nas-keep.flac"
+    leftover = tmp_path / "qa-cache" / "Sting" / "Night Watch.flac"
+    music.mkdir()
+    # missing_root intentionally not created — unmounted volume.
+    _write_wav(keep)
+
+    db = LibraryDB(tmp_path / "library.db")
+    db.open()
+    _seed(db, keep, artist="Artist", title="Keep")
+    _seed(db, remote_keep, artist="NAS Artist", title="NAS Keep")
+    _seed(db, leftover, artist="Sting", title="Night Watch")
+    db.commit()
+
+    class FakeSettings:
+        data = SimpleNamespace(
+            download_base_path=str(music),
+            scan_paths=str(missing_root),
+        )
+
+    from tidal_dl.gui.services.db import run_library_maintenance
+
+    assert not missing_root.exists()
+    run_library_maintenance(db, settings_cls=FakeSettings)
+
+    paths = db.known_paths()
+    db.close()
+
+    assert str(keep) in paths
+    assert str(remote_keep) in paths
+    assert str(leftover) not in paths
+
+
+def test_run_library_maintenance_skips_stale_drop_when_all_roots_missing(
+    tmp_path: Path,
+) -> None:
+    """No live root: do not drop. A never-created default path must not purge."""
+    missing_root = tmp_path / "Volumes" / "UnmountedNAS"
+    other_music = tmp_path / "OtherMusic" / "Artist" / "Album" / "track.flac"
+    leftover = tmp_path / "qa-cache" / "Sting" / "Night Watch.flac"
+    # missing_root intentionally absent.
+    _write_wav(other_music)
+
+    db = LibraryDB(tmp_path / "library.db")
+    db.open()
+    _seed(db, missing_root / "NAS" / "Album" / "nas.flac", artist="NAS", title="Nas")
+    _seed(db, other_music, artist="Other", title="Track")
+    _seed(db, leftover, artist="Sting", title="Night Watch")
+    db.commit()
+
+    class FakeSettings:
+        data = SimpleNamespace(
+            download_base_path=str(missing_root),
+            scan_paths="",
+        )
+
+    from tidal_dl.gui.services.db import run_library_maintenance
+
+    assert not missing_root.exists()
+    run_library_maintenance(db, settings_cls=FakeSettings)
+
+    paths = db.known_paths()
+    db.close()
+
+    assert str(missing_root / "NAS" / "Album" / "nas.flac") in paths
+    assert str(other_music) in paths
+    assert str(leftover) in paths
+
+
+def test_run_library_maintenance_drops_root_that_exists_as_file(tmp_path: Path) -> None:
+    """A configured root that exists but is not a directory is safe to drop."""
+    music = tmp_path / "music"
+    file_root = tmp_path / "not-a-dir"
+    keep = music / "Artist" / "Album" / "keep.flac"
+    under_file_root = file_root / "nested" / "track.flac"
+    leftover = tmp_path / "qa-cache" / "Sting" / "Night Watch.flac"
+    music.mkdir()
+    file_root.write_text("I am a file", encoding="utf-8")
+    _write_wav(keep)
+
+    db = LibraryDB(tmp_path / "library.db")
+    db.open()
+    _seed(db, keep, artist="Artist", title="Keep")
+    _seed(db, under_file_root, artist="X", title="Nested")
+    _seed(db, leftover, artist="Sting", title="Night Watch")
+    db.commit()
+
+    class FakeSettings:
+        data = SimpleNamespace(
+            download_base_path=str(music),
+            scan_paths=str(file_root),
+        )
+
+    from tidal_dl.gui.services.db import run_library_maintenance
+
+    run_library_maintenance(db, settings_cls=FakeSettings)
+
+    paths = db.known_paths()
+    db.close()
+
+    assert str(keep) in paths
+    assert str(under_file_root) not in paths
     assert str(leftover) not in paths

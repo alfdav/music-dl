@@ -187,15 +187,35 @@ def _canonical_json_hash(payload: object) -> str:
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
 
+def _normalize_path_component(name: str) -> str:
+    """Strip trailing spaces/dots so ``Album `` / ``Album.`` collapse with ``Album``."""
+    return str(name or "").rstrip(" .")
+
+
+def _is_disc_subfolder(name: str) -> bool:
+    cleaned = _normalize_path_component(str(name or "").strip())
+    return bool(cleaned and _DISC_SUBFOLDER.fullmatch(cleaned))
+
+
+def _normalize_folder_path(folder: PurePosixPath) -> str:
+    parts = folder.parts
+    if not parts:
+        return ""
+    if parts[0] == "/":
+        rest = [_normalize_path_component(part) for part in parts[1:]]
+        return "/" + "/".join(rest) if rest else "/"
+    return "/".join(_normalize_path_component(part) for part in parts)
+
+
 def album_root_folder(path: str | None) -> str:
     """Return the album's root folder, folding trailing multi-disc subfolders."""
     raw = str(path or "").strip()
     if not raw:
         return ""
     parent = PurePosixPath(raw.replace("\\", "/")).parent
-    if _DISC_SUBFOLDER.fullmatch(parent.name.strip()):
+    while parent.parts and parent.name and _is_disc_subfolder(parent.name):
         parent = parent.parent
-    return str(parent)
+    return _normalize_folder_path(parent)
 
 
 def _group_signature(
@@ -210,7 +230,7 @@ def _group_signature(
         "musicbrainz_release_group_id", "provider_namespace", "provider_album_id", "barcode",
     )
     payload = {
-        "version": 2,
+        "version": 3,
         "exact_album": title,
         "album": normalize_text(title),
         "album_root_folder": root_folder,
@@ -357,7 +377,9 @@ def _match_recordings(left: LocalAlbumGroup, right: LocalAlbumGroup) -> tuple[in
             ra, rt, rd, rn, _ = right_slot.key
             if not (la == ra and lt == rt and ln is not None and ln == rn):
                 continue
-            if not ((ld == rd) or (ld is None and rd is None)):
+            left_disc = ld if ld is not None else 1
+            right_disc = rd if rd is not None else 1
+            if left_disc != right_disc:
                 continue
             if left_slot.duration is None or right_slot.duration is None:
                 continue
@@ -428,17 +450,52 @@ def _lossless_bit_depth_tier(group: LocalAlbumGroup) -> int | None:
     return None
 
 
-def _slot_single_audio_digest(slot: RecordingSlot) -> tuple[str, str] | None:
-    """Return (kind, digest) when the slot carries exactly one comparable digest."""
-    found: set[tuple[str, str]] = set()
+def _slot_position(slot: RecordingSlot) -> tuple[int, int] | None:
+    """Return (disc, track) for veto/position matching.
+
+    Missing disc normalizes to 1 only when a track number is present so
+    ``(None, N)`` and ``(1, N)`` share a position without conflating disc 2+.
+    """
+    disc, track = slot.key[2], slot.key[3]
+    if track is None:
+        return None
+    return (disc if disc is not None else 1, track)
+
+
+def _slot_audio_digests(slot: RecordingSlot) -> dict[str, str]:
+    """Map comparable digest kind -> single lowercased value for the slot.
+
+    Primary ``audio_digest``/``audio_digest_kind`` pairs and tag-stripped
+    ``stream_audio_digest`` (kind ``stream_audio_digest``) are all exposed.
+    Ambiguous kinds (conflicting values within the slot) are omitted.
+    Legacy primary ``stream_blake2b`` is treated as the stream kind.
+    """
+    by_kind: dict[str, set[str]] = defaultdict(set)
     for row in slot.rows:
         digest = row.get("audio_digest")
         kind = row.get("audio_digest_kind")
-        if digest in (None, "") or kind in (None, ""):
-            continue
-        found.add((str(kind), str(digest)))
-    if len(found) == 1:
-        return next(iter(found))
+        if digest not in (None, "") and kind not in (None, ""):
+            kind_s = str(kind).strip()
+            value = str(digest).strip().lower()
+            if kind_s and value:
+                if kind_s == "stream_blake2b":
+                    by_kind["stream_audio_digest"].add(value)
+                else:
+                    by_kind[kind_s].add(value)
+        stream = row.get("stream_audio_digest")
+        if stream not in (None, ""):
+            value = str(stream).strip().lower()
+            if value:
+                by_kind["stream_audio_digest"].add(value)
+    return {kind: next(iter(values)) for kind, values in by_kind.items() if len(values) == 1}
+
+
+def _slot_single_audio_digest(slot: RecordingSlot) -> tuple[str, str] | None:
+    """Return (kind, digest) when the slot carries exactly one comparable digest."""
+    digests = _slot_audio_digests(slot)
+    if len(digests) == 1:
+        kind, value = next(iter(digests.items()))
+        return kind, value
     return None
 
 
@@ -475,9 +532,17 @@ def _vetoes(left: LocalAlbumGroup, right: LocalAlbumGroup) -> tuple[list[Veto], 
            for other_namespace, other_id in right_providers):
         vetoes.append(Veto("provider_release_conflict", "Confirmed provider album identities disagree"))
 
-    left_positions = {(slot.key[2], slot.key[3]): slot for slot in left.slots if slot.key[3] is not None}
-    right_positions = {(slot.key[2], slot.key[3]): slot for slot in right.slots if slot.key[3] is not None}
-    shared_positions = sorted(left_positions.keys() & right_positions.keys(), key=str)
+    left_positions = {
+        position: slot
+        for slot in left.slots
+        if (position := _slot_position(slot)) is not None
+    }
+    right_positions = {
+        position: slot
+        for slot in right.slots
+        if (position := _slot_position(slot)) is not None
+    }
+    shared_positions = sorted(left_positions.keys() & right_positions.keys())
     for position in shared_positions:
         left_isrc, right_isrc = left_positions[position].isrc, right_positions[position].isrc
         if left_isrc and right_isrc and left_isrc != right_isrc:
@@ -487,13 +552,10 @@ def _vetoes(left: LocalAlbumGroup, right: LocalAlbumGroup) -> tuple[list[Veto], 
             ))
             break
     for position in shared_positions:
-        left_digest = _slot_single_audio_digest(left_positions[position])
-        right_digest = _slot_single_audio_digest(right_positions[position])
-        if not left_digest or not right_digest:
-            continue
-        left_kind, left_value = left_digest
-        right_kind, right_value = right_digest
-        if left_kind == right_kind and left_value != right_value:
+        left_digests = _slot_audio_digests(left_positions[position])
+        right_digests = _slot_audio_digests(right_positions[position])
+        shared_kinds = left_digests.keys() & right_digests.keys()
+        if any(left_digests[kind] != right_digests[kind] for kind in shared_kinds):
             vetoes.append(Veto(
                 "positioned_audio_digest_conflict",
                 f"Disc/track {position} has different comparable audio digests",
