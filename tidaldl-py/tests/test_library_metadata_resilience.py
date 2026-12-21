@@ -17,10 +17,12 @@ from mutagen.id3 import TALB, TIT2, TPE1, TPE2
 from tidal_dl.helper.library_db import LibraryDB
 from tidal_dl.helper.library_reconcile import PathReconciler, canon_path
 from tidal_dl.helper.library_scanner import (
+    _extract_os_error,
     _parse_untagged_filename,
     read_metadata,
     resolve_local_metadata,
     resolve_local_metadata_with_source,
+    structured_path_metadata,
 )
 
 
@@ -222,6 +224,18 @@ class TestTransientReadErrorsAndUnreadableSettling:
         missing = tmp_path / "missing.flac"
         with pytest.raises(OSError):
             read_metadata(missing, [tmp_path])
+    def test_extract_os_error_ignores_suppressed_context(self):
+        os_err = OSError(errno.EIO, "suppressed")
+        parse_err = mutagen.MutagenError("bad tags")
+        parse_err.__context__ = os_err
+        parse_err.__cause__ = None
+        assert _extract_os_error(parse_err) is None
+
+    def test_extract_os_error_follows_explicit_cause(self):
+        os_err = OSError(errno.EIO, "cause")
+        wrap = mutagen.MutagenError("wrapped")
+        wrap.__cause__ = os_err
+        assert _extract_os_error(wrap) is os_err
 
     def test_transient_os_error_during_reconcile_skips_stub_and_recovers_next_sync(
         self, tmp_path, monkeypatch,
@@ -868,3 +882,56 @@ class TestSceneSlugTailRequirement:
             "Blink-182-1999",
             False,
         )
+    def test_scene_uppercase_hex_tail_splits_and_title_cases(self):
+        # Existing hex regex requires digit + a-f; casefold so all-caps CRC tails match.
+        assert _parse_untagged_filename("Artist-Some_Song-ABCDEF12") == (
+            "Artist",
+            "Some Song",
+            True,
+        )
+        assert _parse_untagged_filename("Artist-Some_Song-AF989C") == (
+            "Artist",
+            "Some Song",
+            True,
+        )
+
+    def test_scene_all_caps_segments_title_case(self):
+        assert _parse_untagged_filename("ADELE-SOMEONE_LIKE_YOU-WEB") == (
+            "Adele",
+            "Someone Like You",
+            True,
+        )
+
+
+class TestDiscFolderAlbumInference:
+    def test_multi_disc_subfolder_uses_parent_album(self, tmp_path):
+        root = tmp_path / "Music"
+        path = root / "Artist" / "Great Album" / "CD1" / "01 track.flac"
+        assert structured_path_metadata(path, [root]) == ("Artist", "Great Album")
+
+    def test_disc_folder_without_album_parent_is_empty_album(self, tmp_path):
+        root = tmp_path / "Music"
+        path = root / "Artist" / "Disc 1" / "01 track.flac"
+        assert structured_path_metadata(path, [root]) == ("Artist", "")
+        resolved = resolve_local_metadata(path, [root], title="Track")
+        assert resolved["album"] == "Unknown Album"
+        assert resolved["artist"] == "Artist"
+
+    def test_disk_two_case_insensitive(self, tmp_path):
+        root = tmp_path / "Music"
+        path = root / "Band" / "LP" / "Disk 2" / "02.flac"
+        assert structured_path_metadata(path, [root]) == ("Band", "LP")
+
+    def test_two_level_layout_unchanged(self, tmp_path):
+        root = tmp_path / "Music"
+        path = root / "Artist - Album" / "01.flac"
+        assert structured_path_metadata(path, [root]) == ("Artist", "Album")
+    def test_nested_disc_folders_use_album_parent(self, tmp_path):
+        root = tmp_path / "Music"
+        path = root / "Artist" / "Album" / "CD1" / "CD2" / "01.flac"
+        assert structured_path_metadata(path, [root]) == ("Artist", "Album")
+
+    def test_nested_disc_folders_only_yield_empty_album(self, tmp_path):
+        root = tmp_path / "Music"
+        path = root / "Artist" / "CD1" / "CD2" / "01.flac"
+        assert structured_path_metadata(path, [root]) == ("Artist", "")
