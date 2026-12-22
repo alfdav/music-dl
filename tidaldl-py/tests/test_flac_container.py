@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import base64
 import json
+import shutil
 import subprocess
 from pathlib import Path
 from threading import Event, Lock
 from unittest.mock import MagicMock
 
+import pytest
 from mutagen.flac import FLAC
 from tidalapi import Quality, Track
 
@@ -27,6 +29,8 @@ _JPEG = (
 
 
 def _write_flac(path: Path, sample_rate: int, bit_depth: int) -> None:
+    if shutil.which("ffmpeg") is None:
+        pytest.skip("ffmpeg not installed")
     sample_fmt = {16: "s16", 24: "s32"}.get(bit_depth)
     if sample_fmt is None:
         raise AssertionError(f"unsupported bit depth {bit_depth}")
@@ -62,6 +66,8 @@ def _mux_flac_into_m4a_with_cover(flac_path: Path, cover_path: Path, out_path: P
 
     The ipod/.m4a muxer cannot store FLAC. Tidal DASH uses ISO BMFF (`-f mp4`).
     """
+    if shutil.which("ffmpeg") is None:
+        pytest.skip("ffmpeg not installed")
     subprocess.run(
         [
             "ffmpeg",
@@ -95,6 +101,8 @@ def _mux_flac_into_m4a_with_cover(flac_path: Path, cover_path: Path, out_path: P
 
 
 def _ffprobe_streams(path: Path) -> list[dict]:
+    if shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None:
+        pytest.skip("ffmpeg/ffprobe not installed")
     raw = subprocess.run(
         [
             "ffprobe",
@@ -389,6 +397,8 @@ def test_flac_in_mp4_keeps_cover_as_flac_picture(tmp_path: Path):
 
 def test_aac_high_still_writes_m4a(tmp_path: Path):
     """Lossy HIGH stays .m4a — this ticket is the lossless path only."""
+    if shutil.which("ffmpeg") is None:
+        pytest.skip("ffmpeg not installed")
     m4a = tmp_path / "lossy.m4a"
     subprocess.run(
         [

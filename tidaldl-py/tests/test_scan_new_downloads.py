@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import wave
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
 from mutagen.flac import FLAC
 
 from tidal_dl.helper.library_db import LibraryDB
@@ -29,6 +31,8 @@ def _settings(library_dir: Path):
 
 
 def _write_tagged_flac(path: Path, *, spaced_album_artist: bool = False) -> Path:
+    if shutil.which("ffmpeg") is None:
+        pytest.skip("ffmpeg not installed")
     path.parent.mkdir(parents=True, exist_ok=True)
     subprocess.run(
         [

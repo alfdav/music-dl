@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shutil
 import subprocess
 import threading
 from pathlib import Path
@@ -21,6 +22,8 @@ _HIRES_TRACK_ID = 534789853
 
 
 def _write_flac(path: Path, sample_rate: int, bit_depth: int) -> None:
+    if shutil.which("ffmpeg") is None:
+        pytest.skip("ffmpeg not installed")
     sample_fmt = {16: "s16", 24: "s32"}.get(bit_depth)
     if sample_fmt is None:
         raise AssertionError(f"unsupported bit depth {bit_depth}")
@@ -381,6 +384,8 @@ def test_full_decoded_audio_is_still_saved(tmp_path):
 
 
 def _cover_jpeg(path: Path) -> None:
+    if shutil.which("ffmpeg") is None:
+        pytest.skip("ffmpeg not installed")
     subprocess.run(
         [
             "ffmpeg",
@@ -415,6 +420,8 @@ def _embed_cover(flac_path: Path, jpeg_path: Path) -> None:
 def _audio_seconds(path: Path) -> float:
     from tidal_dl.download_ffmpeg import audio_stream_duration_seconds
 
+    if shutil.which("ffprobe") is None:
+        pytest.skip("ffprobe not installed")
     measured = audio_stream_duration_seconds(path, "ffmpeg")
     assert measured is not None
     return measured
@@ -422,6 +429,8 @@ def _audio_seconds(path: Path) -> float:
 
 def test_cover_art_does_not_replace_audio_duration(tmp_path):
     """A front cover is its own stream. Duration must stay the audio length, not 0."""
+    if shutil.which("ffmpeg") is None:
+        pytest.skip("ffmpeg not installed")
     audio = tmp_path / "full.flac"
     cover = tmp_path / "cover.jpg"
     subprocess.run(
@@ -458,6 +467,8 @@ def test_cover_art_does_not_replace_audio_duration(tmp_path):
 def test_thirty_second_preview_of_a_216_second_track_is_still_refused(tmp_path):
     from tidal_dl.download.items import ItemMixin
 
+    if shutil.which("ffmpeg") is None:
+        pytest.skip("ffmpeg not installed")
     preview = tmp_path / "preview.flac"
     subprocess.run(
         [
