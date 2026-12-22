@@ -54,7 +54,14 @@ def _hardlink_alizee_pair(library_dir: Path) -> tuple[str, str]:
     _write_wav(nfc)
     nfd.parent.mkdir(parents=True, exist_ok=True)
     if nfc.resolve() != nfd.resolve():
-        os.link(nfc, nfd)
+        try:
+            os.link(nfc, nfd)
+        except FileExistsError:
+            # APFS is normalization-insensitive: nfd already names the same
+            # directory entry as nfc, so link(2) reports EEXIST for a path that
+            # is a different string but the same file. Confirm they are one inode.
+            assert os.stat(nfc).st_ino == os.stat(nfd).st_ino
+            assert os.stat(nfc).st_dev == os.stat(nfd).st_dev
     assert os.stat(nfc).st_ino == os.stat(nfd).st_ino
     assert os.stat(nfc).st_dev == os.stat(nfd).st_dev
     return str(nfc), str(nfd)
