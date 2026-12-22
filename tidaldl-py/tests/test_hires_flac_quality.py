@@ -271,6 +271,8 @@ def test_short_decoded_audio_is_not_saved_or_registered(tmp_path, monkeypatch):
     """Container duration can claim the full track while ffmpeg only decodes the preview."""
     from tidal_dl.download.items import ItemMixin
 
+    if shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None:
+        pytest.skip("ffmpeg/ffprobe not installed")
     registered: list[Path] = []
     monkeypatch.setattr(
         "tidal_dl.download.items.register_downloaded_track",
@@ -467,8 +469,8 @@ def test_cover_art_does_not_replace_audio_duration(tmp_path):
 def test_thirty_second_preview_of_a_216_second_track_is_still_refused(tmp_path):
     from tidal_dl.download.items import ItemMixin
 
-    if shutil.which("ffmpeg") is None:
-        pytest.skip("ffmpeg not installed")
+    if shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None:
+        pytest.skip("ffmpeg/ffprobe not installed")
     preview = tmp_path / "preview.flac"
     subprocess.run(
         [
