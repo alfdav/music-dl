@@ -1968,7 +1968,14 @@ class TestUnicodePathIdentity:
         _write_wav(nfc)
         nfd.parent.mkdir(parents=True, exist_ok=True)
         if nfc.resolve() != nfd.resolve():
-            os.link(nfc, nfd)
+            try:
+                os.link(nfc, nfd)
+            except FileExistsError:
+                # APFS is normalization-insensitive: nfd already names the same
+                # directory entry as nfc, so link(2) reports EEXIST for a path that
+                # is a different string but the same file. Confirm they are one inode.
+                assert os.stat(nfc).st_ino == os.stat(nfd).st_ino
+                assert os.stat(nfc).st_dev == os.stat(nfd).st_dev
         assert str(nfc) != str(nfd)
         assert canon_path(str(nfc)) == canon_path(str(nfd))
 
