@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -12,6 +13,8 @@ from tidal_dl.helper.library_db.utils import local_quality_label
 
 
 def _write_audio(path: Path, *, codec: str, extra: list[str] | None = None) -> None:
+    if shutil.which("ffmpeg") is None:
+        pytest.skip("ffmpeg not installed")
     path.parent.mkdir(parents=True, exist_ok=True)
     subprocess.run(
         [

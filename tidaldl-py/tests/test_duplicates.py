@@ -984,12 +984,14 @@ class TestEditionAdvicePreviewAndClean:
         assert db.get(e) is not None
 
     def test_score_missing_group_raises_404(self, db):
+        from fastapi import HTTPException
+
         db.close = lambda: None
         with patch("tidal_dl.gui.api.duplicates.library_db", return_value=db), \
              patch("tidal_dl.gui.api.duplicates._edition_advice_enabled", return_value=True), \
-             patch("tidal_dl.helper.library_index.default_index._scan_running", False), pytest.raises(Exception) as exc:
+             patch("tidal_dl.helper.library_index.default_index._scan_running", False), pytest.raises(HTTPException) as exc:
             _score_sync("missing-key", force=False)
-        assert getattr(exc.value, "status_code", None) == 404
+        assert exc.value.status_code == 404
 
     def test_score_does_not_mutate_grouping_table(self, db, monkeypatch):
         db.record("/music/Artist - Album/01.flac", status="tagged", isrc="US123",
@@ -1072,6 +1074,8 @@ class TestUndoRestoreErrors:
 
 
 def _ffmpeg_flac(path: Path, *, freq: int = 440) -> Path:
+    if shutil.which("ffmpeg") is None:
+        pytest.skip("ffmpeg not installed")
     path.parent.mkdir(parents=True, exist_ok=True)
     subprocess.run(
         [
