@@ -3,7 +3,7 @@
 ## Getting Started
 
 ```shell
-git clone git@github.com:alfdav/music-dl.git
+git clone https://github.com/alfdav/music-dl.git
 cd music-dl/tidaldl-py
 uv sync
 uv run music-dl gui   # launches at http://localhost:8765
@@ -79,10 +79,10 @@ not a hard fail. The owner should make `qa / qa` a required status check on
 ```shell
 # Quick smoke
 cd tidaldl-py
-uv run --extra test pytest tests/test_gui_api.py tests/test_gui_security.py -q
+PYTHONNOUSERSITE=1 uv run --extra test pytest tests/test_gui_api.py tests/test_gui_security.py -q
 
 # Full suite
-uv run --extra test pytest
+PYTHONNOUSERSITE=1 uv run --extra test pytest
 
 # Release smoke (from repo root)
 uv run --project tidaldl-py --extra test pytest \

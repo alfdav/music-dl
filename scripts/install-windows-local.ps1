@@ -1,6 +1,6 @@
 $ErrorActionPreference = "Stop"
 
-$RepoUrl = if ($env:MUSIC_DL_INSTALLER_REPO_URL) { $env:MUSIC_DL_INSTALLER_REPO_URL } else { "git@github.com:alfdav/music-dl.git" }
+$RepoUrl = if ($env:MUSIC_DL_INSTALLER_REPO_URL) { $env:MUSIC_DL_INSTALLER_REPO_URL } else { "https://github.com/alfdav/music-dl.git" }
 $CacheRoot = if ($env:MUSIC_DL_INSTALLER_CACHE_DIR) {
   $env:MUSIC_DL_INSTALLER_CACHE_DIR
 } elseif ($env:LOCALAPPDATA) {

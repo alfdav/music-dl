@@ -1,6 +1,6 @@
 # Known test failures
 
-Tests that fail on a clean checkout. Check here before treating a failure as a regression.
+Test behavior that differs on a clean checkout. Check here before treating a failure as a regression.
 
 ## Environment prerequisites
 
@@ -8,7 +8,7 @@ Tests that shell out to `ffmpeg`/`ffprobe` to synthesize audio skip with `ffmpeg
 
 ## macOS: NFC/NFD filenames on the default filesystem
 
-Some Unicode-path tests simulate an NFC/NFD hardlink pair (`Alizée` composed vs decomposed). On APFS both spellings name one directory entry, so the second `os.link` raises `FileExistsError` even though the strings differ. The tests now treat that `EEXIST` as the filesystem mapping both spellings to one entry, and verify via `os.stat` that both paths resolve to the same inode and device. They do not create distinct directory entries on APFS; that is the intended simulation on this filesystem. These tests are no longer known failures.
+Some Unicode-path tests simulate an NFC/NFD hardlink pair (`Alizée` composed vs decomposed). On APFS both spellings name one directory entry, so the second `os.link` raises `FileExistsError` even though the strings differ. The tests now treat that `EEXIST` as the filesystem mapping both spellings to one entry, and verify via `os.stat` that both paths resolve to the same inode and device. They do not create distinct directory entries on APFS; that is the intended simulation on this filesystem. These tests pass on APFS; no action needed.
 
 ## Prove a failure is pre-existing
 
