@@ -5,7 +5,7 @@ Repo-wide guidance for coding agents working in this repository. The configurati
 ## Where things are
 
 - Python package `tidaldl-py/tidal_dl/`, tests `tidaldl-py/tests/`, desktop shell `tidaldl-py/src-tauri/`.
-- Verify from `tidaldl-py/` with `uv run --extra test pytest`. CI pins Python 3.12 (`qa.yml`) while `uv run` takes the newest interpreter the project allows, so reproduce a CI-only failure with `uv run --python 3.12 …`. Canonical commands and the fast smoke subset are in `CONTRIBUTING.md` → *Running Tests*.
+- Verify from `tidaldl-py/` with `PYTHONNOUSERSITE=1 uv run --extra test pytest`. CI pins Python 3.12 (`qa.yml`) while `uv run` takes the newest interpreter the project allows, so reproduce a CI-only failure with `uv run --python 3.12 …`. Canonical commands and the fast smoke subset are in `CONTRIBUTING.md` → *Running Tests*.
 - Test failures that predate your change: `docs/agents/known-failures.md`.
 - A red CI run: `python3 scripts/ci_failures.py` prints its failing steps and test IDs.
 
@@ -21,4 +21,4 @@ Five canonical triage roles, using the default label names (`needs-triage`, `nee
 
 ### Domain docs
 
-Single-context: `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/agents/domain.md`.
+`GLOSSARY.md`, `GLOSSARY-MAP.md`, and `docs/adr/` at the repo root, plus per-context glossaries beside their code. See `docs/agents/domain.md`.

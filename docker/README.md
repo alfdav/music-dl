@@ -22,7 +22,7 @@ Open [http://localhost:8765](http://localhost:8765). Done.
 Manual source checkout still works:
 
 ```shell
-git clone git@github.com:alfdav/music-dl.git
+git clone https://github.com/alfdav/music-dl.git
 cd music-dl
 MUSIC_DL_UI_SECRET="$(openssl rand -hex 32)" \
   docker compose -f docker/docker-compose.yml up gui -d

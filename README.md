@@ -189,7 +189,7 @@ curl -fsSL https://raw.githubusercontent.com/alfdav/music-dl/master/scripts/inst
 irm https://raw.githubusercontent.com/alfdav/music-dl/master/scripts/install-windows-local.ps1 | iex
 ```
 
-Both installers clone or refresh the source checkout, build locally, and install the app. They require normal build tools. Source installers use SSH Git by default (`git@github.com:alfdav/music-dl.git`), so your machine needs GitHub SSH access.
+Both installers clone or refresh the source checkout, build locally, and install the app. They require normal build tools. Source installers use HTTPS Git by default (`https://github.com/alfdav/music-dl.git`).
 
 ### Manual Build
 
@@ -356,7 +356,7 @@ For deep dives, see:
 ## Development
 
 ```shell
-git clone git@github.com:alfdav/music-dl.git
+git clone https://github.com/alfdav/music-dl.git
 cd music-dl/tidaldl-py
 uv sync
 uv run music-dl gui
@@ -389,10 +389,10 @@ a material regression against it fails the run too. Raise a ceiling only with
 evidence that the runner, not the product, moved.
 
 The workflow reserves the optional `qa-live` job for internal, same-repository,
-read-only runs. It MUST NOT be used until rollout Step 8.2 creates and
-configures the `qa-live` environment, required reviewer, and environment-scoped
-secrets. Fork pull requests never run it. Live-service latency is diagnostic
-and is not part of the scored deterministic performance check.
+read-only runs. It is disabled unless the `qa-live` environment, required
+reviewer, and environment-scoped secrets are configured. Fork pull requests
+never run it. Live-service latency is diagnostic and is not part of the scored
+deterministic performance check.
 
 Run the release smoke coverage from the repository root:
 

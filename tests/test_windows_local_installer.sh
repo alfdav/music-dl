@@ -26,7 +26,7 @@ script_contents="$(<"$SCRIPT")"
 readme_contents="$(<"$README_FILE")"
 install_doc_contents="$(<"$INSTALL_DOC")"
 
-assert_contains "$script_contents" "git@github.com:alfdav/music-dl.git" "Windows source installer defaults to SSH Git"
+assert_contains "$script_contents" "https://github.com/alfdav/music-dl.git" "Windows source installer defaults to HTTPS Git"
 assert_contains "$script_contents" "remote set-url origin" "Windows source installer normalizes cached repo origin"
 assert_contains "$script_contents" "uv sync --extra build" "Windows source installer syncs build dependencies with uv"
 assert_contains "$script_contents" "bun install" "Windows source installer uses Bun"

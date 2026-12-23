@@ -84,7 +84,7 @@ curl -fsSL https://raw.githubusercontent.com/alfdav/music-dl/master/scripts/inst
 irm https://raw.githubusercontent.com/alfdav/music-dl/master/scripts/install-windows-local.ps1 | iex
 ```
 
-These build from source and install locally. They require normal build tools. Source installers use SSH Git by default (`git@github.com:alfdav/music-dl.git`), so the machine needs GitHub SSH access.
+These build from source and install locally. They require normal build tools. Source installers use HTTPS Git by default (`https://github.com/alfdav/music-dl.git`).
 
 ### Manual assets
 

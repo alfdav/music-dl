@@ -102,7 +102,7 @@ unset MUSIC_DL_TEST_ARCH
 
 expected_cache="$HOME/Library/Caches/music-dl-installer"
 assert_eq "$(installer_cache_dir)" "$expected_cache" "default cache dir"
-assert_eq "$(repo_url)" "git@github.com:alfdav/music-dl.git" "default repo URL uses SSH"
+assert_eq "$(repo_url)" "https://github.com/alfdav/music-dl.git" "default repo URL uses HTTPS"
 
 export MUSIC_DL_INSTALLER_CACHE_DIR="/tmp/music-dl-test-cache"
 assert_eq "$(installer_cache_dir)" "/tmp/music-dl-test-cache" "cache dir override"

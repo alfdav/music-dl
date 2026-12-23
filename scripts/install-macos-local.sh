@@ -29,7 +29,7 @@ repo_dir() {
 }
 
 repo_url() {
-  printf '%s\n' "${MUSIC_DL_INSTALLER_REPO_URL:-git@github.com:alfdav/music-dl.git}"
+  printf '%s\n' "${MUSIC_DL_INSTALLER_REPO_URL:-https://github.com/alfdav/music-dl.git}"
 }
 
 install_target() {
