@@ -141,6 +141,23 @@ def _download_for_paths(tmp_path: Path, *, skip_existing: bool = True):
     return dl
 
 
+def _render_same_folder_dest(dl, track, file_template, list_position=0, list_total=0):
+    """Render a same-folder dest and refuse unresolved template tokens.
+
+    MISTAKES.md L485: an unexpanded token (``{album_title}``) leaves a path the
+    identity check never matches, so tests would pass without exercising the
+    real folder. Guard every same-folder render here.
+    """
+    with patch.object(dl, "extension_guess", return_value=".flac"):
+        dest, ext, skip_file, skip_dl = dl._prepare_file_paths_and_skip_logic(
+            track, file_template, None, list_position, list_total
+        )
+    assert "{" not in str(dest) and "}" not in str(dest), (
+        f"unresolved template token in rendered dest {dest!r} from {file_template!r}"
+    )
+    return dest, ext, skip_file, skip_dl
+
+
 # ---------------------------------------------------------------------------
 # Helper: same-folder identity from ISRC / live path
 # ---------------------------------------------------------------------------
@@ -313,10 +330,7 @@ def test_skip_duplicate_isrc_does_not_skip_when_tag_scan_sibling_is_unplayable(
     )
 
     track = _make_track(505, ISRC_A, name="Second Theme")
-    with patch.object(dl, "extension_guess", return_value=".flac"):
-        _dest, _ext, skip_file, _skip_dl = dl._prepare_file_paths_and_skip_logic(
-            track, "{track_title}", None, 0, 0
-        )
+    _dest, _ext, skip_file, _skip_dl = _render_same_folder_dest(dl, track, "{track_title}")
     library_row = _live_library_row(dl._library_db, ISRC_A)
     is_local = dl._library_db.has_live_isrc(ISRC_A)
     dl._library_db.close()
@@ -335,10 +349,7 @@ def test_skip_duplicate_isrc_skips_when_indexed_sibling_is_library_playable(tmp_
     dl._library_db.commit()
 
     track = _make_track(506, ISRC_A, name="Second Theme")
-    with patch.object(dl, "extension_guess", return_value=".flac"):
-        _dest, _ext, skip_file, _skip_dl = dl._prepare_file_paths_and_skip_logic(
-            track, "{track_title}", None, 0, 0
-        )
+    _dest, _ext, skip_file, _skip_dl = _render_same_folder_dest(dl, track, "{track_title}")
     live = dl._library_db.primary_live_path_for_isrc(ISRC_A)
     library_row = _live_library_row(dl._library_db, ISRC_A)
     dl._library_db.close()
@@ -362,10 +373,7 @@ def test_skip_logic_skips_numbered_cd_rip_when_template_omits_track_num(tmp_path
     dl._library_db.commit()
 
     track = _make_track(501, ISRC_A, name="Opening")
-    with patch.object(dl, "extension_guess", return_value=".flac"):
-        dest, _ext, skip_file, _skip_dl = dl._prepare_file_paths_and_skip_logic(
-            track, "{track_title}", None, 0, 0
-        )
+    dest, _ext, skip_file, _skip_dl = _render_same_folder_dest(dl, track, "{track_title}")
     dl._library_db.close()
 
     assert skip_file is True
@@ -387,10 +395,7 @@ def test_skip_logic_skips_when_db_path_dead_but_tagged_cd_rip_is_live(tmp_path, 
     )
 
     track = _make_track(502, ISRC_A, name="Second Theme")
-    with patch.object(dl, "extension_guess", return_value=".flac"):
-        dest, _ext, skip_file, _skip_dl = dl._prepare_file_paths_and_skip_logic(
-            track, "{track_title}", None, 0, 0
-        )
+    dest, _ext, skip_file, _skip_dl = _render_same_folder_dest(dl, track, "{track_title}")
     dl._library_db.close()
 
     assert skip_file is True

@@ -832,7 +832,7 @@ except (json.JSONDecodeError, KeyError):
 6. **Migrations are additive.** `ALTER TABLE ADD COLUMN`. Never drop, rename, or restructure. Schema grows forward.
 7. **Config corruption is recoverable.** `.bak` fallback, tolerant deserialization, defaults for missing fields.
 8. **NAS mounts are unreliable.** Reconnect on staleness, run I/O off the event loop, use WAL + short write transactions. Do not hold the SQLite writer lock across grouping, scans, or downloads; `busy_timeout` is only a last-resort wait.
-9. **Audio path is sacred.** No Web Audio API, no signal processing. Files stream bit-perfect from disk to browser `<audio>` element.
+9. **Audio path is sacred.** No Web Audio API, no signal processing. Files stream bit-perfect from disk to browser `<audio>` element. (enforced by `find_webaudio` in [`tests/test_agent_rules_static.py`](../../tests/test_agent_rules_static.py))
 10. **Rate limits are respected.** Exponential backoff on 429, recovery on sustained success. Never retry immediately.
 11. **Library cache rows survive until a scan traversal succeeds.** Do not clear, age, or prune `scanned` rows at scan start. Sweep skipped or stale paths only after a complete walk. Interrupted or failed scans leave the previous good cache intact. Do not hold a writer transaction across filesystem walks or tag reads. Scan status must expose a named phase and increment `scanned` during discovery. Do not re-read tags for already-tagged rows with real identity; walk before leftover placeholder repair.
 

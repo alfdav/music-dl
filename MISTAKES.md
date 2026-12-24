@@ -1,5 +1,7 @@
 # Mistakes
 
+> Prevention rules here are enforced by regression tests: [`tidaldl-py/tests/test_mistakes_regressions.py`](tidaldl-py/tests/test_mistakes_regressions.py), [`tidaldl-py/tests/test_static_assets.py`](tidaldl-py/tests/test_static_assets.py), [`tidaldl-py/tests/test_adr_invariants.py`](tidaldl-py/tests/test_adr_invariants.py), and [`tests/test_agent_rules_static.py`](tests/test_agent_rules_static.py). Entries are historical postmortems, not read-time rules.
+
 ## 2026-09-29 — Desktop shell attached to a stale sidecar after an update
 
 **What happened:** A 1.7.12 app installed over 1.7.11 still found the Sep 15 `music-dl-server` on port 8765. Health reported `version: 1.7.11` and `mode: tauri-sidecar`. Quitting the old app left that process running, and the new shell would have attached to it.

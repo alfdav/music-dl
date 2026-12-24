@@ -1621,6 +1621,40 @@ mod tests {
     }
 
     #[test]
+    fn mismatched_daemon_json_version_never_attaches() {
+        // A stale daemon.json version must never be adopted: a verified
+        // tauri-sidecar is SIGTERMed and respawned, anything else is left alone
+        // and the bundled sidecar starts on its own.
+        assert_ne!(
+            decide_attach(Some("1.7.11"), "1.7.12", SIDECAR_MODE, true),
+            AttachDecision::Attach
+        );
+        assert_eq!(
+            decide_attach(Some("1.7.11"), "1.7.12", SIDECAR_MODE, true),
+            AttachDecision::ReplaceStale
+        );
+        assert_eq!(
+            decide_attach(Some("1.7.11"), "1.7.12", SIDECAR_MODE, false),
+            AttachDecision::SpawnOwn
+        );
+        assert_eq!(
+            decide_attach(Some("1.7.11"), "1.7.12", BROWSER_MODE, true),
+            AttachDecision::SpawnOwn
+        );
+    }
+
+    #[test]
+    fn versions_are_compared_after_trimming_whitespace() {
+        assert!(versions_equal("  v1.7.12\n", "1.7.12"));
+        assert!(versions_equal("1.7.12 ", "\tv1.7.12 "));
+        assert!(!versions_equal("1.7.12", "1.7.13"));
+        assert_eq!(
+            decide_attach(Some(" v1.7.12 "), "1.7.12", SIDECAR_MODE, true),
+            AttachDecision::Attach
+        );
+    }
+
+    #[test]
     fn bundle_server_command_accepts_macos_bundle_path() {
         let own_dir = "/Applications/music-dl.app/Contents/MacOS";
         assert!(is_own_bundle_server_command(

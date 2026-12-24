@@ -591,6 +591,176 @@ def _grid_columns(body: str) -> list[str] | None:
     return match.group(1).split()
 
 
+def _declarations(body: str) -> dict[str, str]:
+    decls: dict[str, str] = {}
+    for part in body.split(";"):
+        if ":" not in part:
+            continue
+        prop, _, value = part.partition(":")
+        decls[prop.strip()] = value.strip()
+    return decls
+
+
+def _all_rules(css: str) -> list[tuple[str, str]]:
+    """(selector, body) for every innermost rule; @media wrappers are skipped."""
+    return [
+        (match.group(1).strip(), match.group(2).strip())
+        for match in re.finditer(r"([^{}]+)\{([^{}]*)\}", css)
+    ]
+
+
+def _letter_spacing_px(decls: dict[str, str]) -> float | None:
+    value = decls.get("letter-spacing")
+    if value is None:
+        return None
+    match = re.match(r"(-?\d+(?:\.\d+)?)px$", value)
+    return float(match.group(1)) if match else None
+
+
+def check_shortcut_keycap_fill(css: str) -> list[str]:
+    """MISTAKES L109: overlay keycaps lift off .shortcuts-card with a distinct fill."""
+    violations: list[str] = []
+    card_bodies = _css_rule_bodies(css, ".shortcuts-card")
+    overlay_bodies = _css_rule_bodies(css, ".shortcuts-card .shortcut-keycap")
+    if not card_bodies:
+        violations.append(".shortcuts-card rule missing")
+    if not overlay_bodies:
+        violations.append(".shortcuts-card .shortcut-keycap rule missing")
+        return violations
+    card_fill = None
+    for body in card_bodies:
+        card_fill = _declarations(body).get("background", card_fill)
+    overlay_fills = [_declarations(body).get("background") for body in overlay_bodies]
+    if "var(--surface-active)" not in overlay_fills:
+        violations.append(
+            "overlay keycap background must be var(--surface-active), "
+            f"got {overlay_fills!r}"
+        )
+    for fill in overlay_fills:
+        if fill == card_fill:
+            violations.append(
+                f"keycap fill {fill!r} equals .shortcuts-card fill; fills must differ"
+            )
+    return violations
+
+
+def check_track_actions_spacing(css: str) -> list[str]:
+    """MISTAKES L813: 12px flex gap, 84px actions column, no letter-spaced tidal."""
+    violations: list[str] = []
+    actions = _css_rule_bodies(css, ".track-actions")
+    if not actions:
+        violations.append(".track-actions rule missing")
+    elif 12 not in [_css_gap_px(body) for body in actions]:
+        gaps = [_css_gap_px(body) for body in actions]
+        violations.append(f".track-actions gap must be 12px, got {gaps!r}")
+
+    for selector in (".track", ".track-header"):
+        found = False
+        for body in _css_rule_bodies(css, selector):
+            cols = _grid_columns(body)
+            if cols and len(cols) >= 9:
+                found = True
+                if cols[8] != "84px":
+                    violations.append(
+                        f"{selector} actions column must be 84px, got {cols[8]!r}"
+                    )
+        if not found:
+            violations.append(f"{selector} grid-template-columns missing")
+
+    for selector, body in _all_rules(css):
+        if ".tidal-tag" in selector and "letter-spacing" in _declarations(body):
+            violations.append(
+                f"tidal source label must not be letter-spaced ({selector})"
+            )
+    for body in _css_rule_bodies(css, ".source-tag"):
+        spacing = _letter_spacing_px(_declarations(body))
+        if spacing is not None and spacing > 0.5:
+            violations.append(
+                f".source-tag letter-spacing widened to {spacing}px (shared chip is 0.5px)"
+            )
+    return violations
+
+
+def check_pill_centering(css: str) -> list[str]:
+    """MISTAKES L957: flex-centered .pill; filter-pills top padding 8px 2px 0."""
+    violations: list[str] = []
+    pills = _css_rule_bodies(css, ".pill")
+    if not pills:
+        violations.append(".pill rule missing")
+    elif not any(
+        _declarations(body).get("display") == "flex"
+        and _declarations(body).get("align-items") == "center"
+        and _declarations(body).get("justify-content") == "center"
+        for body in pills
+    ):
+        violations.append(
+            ".pill must be flex-centered (display:flex; align-items:center; "
+            "justify-content:center)"
+        )
+
+    rows = _css_rule_bodies(css, ".filter-pills")
+    if not rows:
+        violations.append(".filter-pills rule missing")
+    elif not any(
+        _declarations(body).get("padding") == "8px 2px 0"
+        and _declarations(body).get("align-items") == "center"
+        for body in rows
+    ):
+        violations.append(
+            ".filter-pills must keep padding: 8px 2px 0 and align-items: center"
+        )
+
+    for body in _css_rule_bodies(css, ".pill.active"):
+        decls = _declarations(body)
+        for prop in ("height", "min-height", "padding"):
+            if prop in decls:
+                violations.append(f".pill.active must not change {prop}")
+
+    if not any(
+        _declarations(body).get("min-height") == "28px"
+        for body in _css_rule_bodies(css, ".album-search-filters .pill")
+    ):
+        violations.append(".album-search-filters .pill must keep min-height: 28px")
+    return violations
+
+
+def check_album_card_art_scope(css: str) -> list[str]:
+    """MISTAKES L997: height:100% scoped to .album-card-art-wrap; align-items:start."""
+    violations: list[str] = []
+    bare = _css_rule_bodies(css, ".album-card-art")
+    if not bare:
+        violations.append(".album-card-art rule missing")
+    else:
+        if not any(_declarations(body).get("aspect-ratio") == "1" for body in bare):
+            violations.append(".album-card-art must keep aspect-ratio: 1")
+        for body in bare:
+            if "height" in _declarations(body):
+                violations.append(
+                    "bare .album-card-art must not set height "
+                    "(scope to .album-card-art-wrap .album-card-art)"
+                )
+
+    scoped = _css_rule_bodies(css, ".album-card-art-wrap .album-card-art")
+    if not scoped:
+        violations.append(".album-card-art-wrap .album-card-art rule missing")
+    elif not any(
+        _declarations(body).get("height") == "100%"
+        and _declarations(body).get("object-fit") == "cover"
+        for body in scoped
+    ):
+        violations.append(
+            ".album-card-art-wrap .album-card-art must set height:100% and object-fit:cover"
+        )
+
+    for selector in (".album-grid", ".album-gallery"):
+        if not any(
+            _declarations(body).get("align-items") == "start"
+            for body in _css_rule_bodies(css, selector)
+        ):
+            violations.append(f"{selector} must set align-items: start")
+    return violations
+
+
 class TestTrackRowActionSpacing:
     """Source label + download icon sit in .track-actions on every track row."""
 
@@ -632,6 +802,109 @@ class TestTrackRowActionSpacing:
                     f"{selector} actions column {actions_col} is too narrow "
                     "for source label + gap + download icon"
                 )
+
+
+class TestCssContractCheckers:
+    """Pure checkers prove each MISTAKES.css prevention rule is enforced.
+
+    Every checker is fed the live stylesheet (must pass) and a minimal
+    violating snippet (must reject), so the parser is proven sensitive.
+    """
+
+    def test_shortcut_keycap_fill_contract(self):
+        css = (STATIC_DIR / "style.css").read_text()
+        assert check_shortcut_keycap_fill(css) == []
+        good = (
+            ".shortcuts-card { background: var(--bg-warm); }\n"
+            ".shortcuts-card .shortcut-keycap { background: var(--surface-active); }\n"
+        )
+        assert check_shortcut_keycap_fill(good) == []
+        bad = good.replace(
+            ".shortcut-keycap { background: var(--surface-active); }",
+            ".shortcut-keycap { background: var(--bg-warm); }",
+        )
+        assert check_shortcut_keycap_fill(bad), (
+            "checker must reject a keycap sharing the card fill"
+        )
+        missing = ".shortcuts-card { background: var(--bg-warm); }\n"
+        assert check_shortcut_keycap_fill(missing), (
+            "checker must reject a missing overlay keycap rule"
+        )
+
+    def test_track_actions_spacing_contract(self):
+        css = (STATIC_DIR / "style.css").read_text()
+        assert check_track_actions_spacing(css) == []
+        good = (
+            ".track-actions { display: flex; align-items: center; gap: 12px; }\n"
+            ".track { grid-template-columns: 40px 44px 1fr 1fr 72px 52px 44px 52px 84px 32px; }\n"
+            ".track-header { grid-template-columns: 40px 44px 1fr 1fr 72px 52px 44px 52px 84px 32px; }\n"
+            ".source-tag { letter-spacing: 0.5px; }\n"
+        )
+        assert check_track_actions_spacing(good) == []
+        assert check_track_actions_spacing(good.replace("gap: 12px", "gap: 0px")), (
+            "checker must reject a missing 12px flex gap"
+        )
+        assert check_track_actions_spacing(good.replace("84px 32px", "40px 32px")), (
+            "checker must reject a 40px actions column"
+        )
+        assert check_track_actions_spacing(
+            good + ".tidal-tag { letter-spacing: 1px; }\n"
+        ), "checker must reject a letter-spaced tidal label"
+        assert check_track_actions_spacing(
+            good.replace(".source-tag { letter-spacing: 0.5px; }",
+                         ".source-tag { letter-spacing: 1px; }")
+        ), "checker must reject widened shared-chip tracking"
+
+    def test_pill_centering_contract(self):
+        css = (STATIC_DIR / "style.css").read_text()
+        assert check_pill_centering(css) == []
+        good = (
+            ".pill { display: flex; align-items: center; justify-content: center; "
+            "padding: 6px 18px; min-height: 36px; }\n"
+            ".pill.active { color: var(--accent); background: var(--accent-dim); }\n"
+            ".filter-pills { padding: 8px 2px 0; align-items: center; }\n"
+            ".album-search-filters .pill { min-height: 28px; }\n"
+        )
+        assert check_pill_centering(good) == []
+        assert check_pill_centering(
+            good.replace(
+                "display: flex; align-items: center; justify-content: center;",
+                "display: block;",
+            )
+        ), "checker must reject an uncentered .pill"
+        assert check_pill_centering(
+            good.replace("padding: 8px 2px 0", "padding: 0 2px")
+        ), "checker must reject missing filter-pills top padding"
+        assert check_pill_centering(
+            good.replace(
+                ".pill.active { color: var(--accent); background: var(--accent-dim); }",
+                ".pill.active { padding: 10px 18px; }",
+            )
+        ), "checker must reject .pill.active changing padding"
+
+    def test_album_card_art_scope_contract(self):
+        css = (STATIC_DIR / "style.css").read_text()
+        js = read_gui_js()
+        assert check_album_card_art_scope(css) == []
+        assert "img.alt = item.name || '';" in js
+        assert "alt: a.name || ''" in js
+        good = (
+            ".album-card-art { width: 100%; aspect-ratio: 1; }\n"
+            ".album-card-art-wrap .album-card-art { height: 100%; object-fit: cover; }\n"
+            ".album-grid { align-items: start; }\n"
+            ".album-gallery { align-items: start; }\n"
+        )
+        assert check_album_card_art_scope(good) == []
+        assert check_album_card_art_scope(
+            good.replace(
+                ".album-card-art { width: 100%; aspect-ratio: 1; }",
+                ".album-card-art { width: 100%; height: 100%; aspect-ratio: 1; }",
+            )
+        ), "checker must reject an unscoped height:100% on bare .album-card-art"
+        assert check_album_card_art_scope(
+            good.replace(".album-grid { align-items: start; }",
+                         ".album-grid { align-items: stretch; }")
+        ), "checker must reject a stretched album grid"
 
 
 class TestNavBackControl:
