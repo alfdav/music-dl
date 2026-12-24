@@ -215,7 +215,7 @@ TIDAL_CDN_HOSTS  = {"audio.tidal.com", "sp-ad-cf.audio.tidal.com", ...}
 
 ## 7. Database Schema
 
-SQLite at `~/.config/music-dl/library.db`. Schema version 16, WAL mode, and a
+SQLite at `~/.config/music-dl/library.db`. Schema version 18, WAL mode, and a
 5-second busy timeout.
 
 ### Tables
@@ -267,6 +267,8 @@ Indexes: `idx_scanned_status`, `idx_scanned_isrc`, `idx_scanned_release_id`
 | `score`, `outcome` | INTEGER, TEXT | Current rubric result |
 | `evidence_json`, `vetoes_json`, `contradictions_json` | TEXT | Explainable assessment payloads |
 | `user_decision`, `canonical_title` | TEXT | Optional current local choice |
+| `album_pair` | TEXT | JSON artist and title of both albums, so the choice survives a folder change. `NULL` when the choice was made while either album was in several folders, because it then belongs to one folder |
+| `decided_at` | REAL | Unix timestamp of the choice; `NULL` when made before v18 |
 | `catalog_json` | TEXT | Independent TIDAL/MusicBrainz attempt and result state |
 | `evaluated_at` | REAL | Unix timestamp |
 
@@ -364,7 +366,7 @@ Normal downloads, playlist sync, bot download requests, and upgrade requests all
 
 ### Migrations
 
-Additive only. `open()` reads SQLite's native `PRAGMA user_version`: any database below the current `_SCHEMA_VERSION` (currently 16) runs these migrations up to it and records the current version in the same commit; current-schema opens configure their existing pragmas without rerunning migration writes.
+Additive only. `open()` reads SQLite's native `PRAGMA user_version`: any database below the current `_SCHEMA_VERSION` (currently 18) runs these migrations up to it and records the current version in the same commit; current-schema opens configure their existing pragmas without rerunning migration writes.
 
 1. **v1 → v2**: Add `album`, `duration`, `quality`, `format` columns to `scanned`
 2. **v2 → v3**: Add `play_count`, `last_played`, `genre` to `scanned`
@@ -381,8 +383,9 @@ Additive only. `open()` reads SQLite's native `PRAGMA user_version`: any databas
 13. **v13 → v14**: Add `metadata_source` (`embedded`, `inferred`, `unresolved`), `audio_digest`, and `audio_digest_kind` to `scanned`; run a one-time metadata self-heal that stamps complete rows `embedded` and marks `NULL`-identity, `unknown artist`/`unknown album`, `Track N`, and format-less `unreadable` rows for repair. The self-heal also reruns for ticket-249 v14 lineage that shipped digests without `stream_audio_digest`
 14. **v14 → v15**: Add nullable `stream_audio_digest` so verify can keep a tag-stripped BLAKE2b beside a Tier-0 `flac_md5` without clobbering it
 15. **v15 → v16**: Clear `release_stamps` and set `scanned.release_id = NULL` so the version-3 album grouping signature forces one full regroup. Also clear `stream_audio_digest` and legacy `stream_blake2b` primary digests because stream hashing gained a domain separator; `flac_md5` and other primary digest kinds survive unchanged. This resets derived cache and stamp state only; user data, scanned rows, and grouping decisions are untouched
-16. **Late additions**: Add `cover_url` and `quality` to `download_history`
-17. **Download jobs and favorites**: Create their tables and lookup indexes when absent
+16. **v16 → v18**: Add `album_pair` and `decided_at` to `album_grouping_assessments` so a grouping decision survives a folder change. The next full regroup fills in `album_pair` for existing decisions. Version 17 is skipped because unreleased builds used it for different columns
+17. **Late additions**: Add `cover_url` and `quality` to `download_history`
+18. **Download jobs and favorites**: Create their tables and lookup indexes when absent
 
 Pattern: check `PRAGMA table_info()`, `ALTER TABLE ADD COLUMN` if missing. Never destructive.
 

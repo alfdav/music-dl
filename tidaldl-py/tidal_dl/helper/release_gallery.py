@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import time
 from collections import Counter, defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -342,6 +344,17 @@ def _stamped_cards_page(
     return GalleryPage(cards=cards, total=total)
 
 
+def _album_identity(group: album_grouping.LocalAlbumGroup) -> tuple[str, str]:
+    """An album by artist and title, whatever folder it is in."""
+    return (group.album_artist or "", group.title)
+
+
+def _album_pair_key(
+    left: album_grouping.LocalAlbumGroup, right: album_grouping.LocalAlbumGroup,
+) -> str:
+    return json.dumps(sorted((_album_identity(left), _album_identity(right))), ensure_ascii=False)
+
+
 class ReleaseGallery:
     """Release cards over one LibraryDB. Reads never write; regroup is the commit."""
 
@@ -409,6 +422,7 @@ class ReleaseGallery:
             right_signature,
             decision=decision,
             canonical_title=canonical_title_value,
+            decided_at=time.time(),
         ):
             raise StaleAssessment("Grouping assessment is stale")
         # A new choice replaces the one saved through v1.8.1; left in place, the
@@ -443,6 +457,15 @@ class ReleaseGallery:
             if pair <= titles.keys()
         }
 
+    def _album_pair_decisions(self) -> dict[str, dict]:
+        """The newest decision about each pair of albums, whatever their folders."""
+        decided = [
+            row for row in self.db.list_grouping_assessments()
+            if row.get("user_decision") and row.get("album_pair")
+        ]
+        decided.sort(key=lambda row: (row["decided_at"] or 0.0, row["evaluated_at"]))
+        return {row["album_pair"]: row for row in decided}
+
     def _build_cards(
         self,
         rows: Sequence[dict] | None,
@@ -459,11 +482,28 @@ class ReleaseGallery:
         pending_saves: list[tuple] = []
         # Only a whole-library build sees every folder an old signature covered.
         carried = self._folderless_decisions(groups) if rows is None else {}
+        by_album = self._album_pair_decisions() if rows is None else {}
+        album_pairs: dict[frozenset[str], str] = {}
         title_counts = Counter(group.title for group in groups)
+        album_counts = Counter(_album_identity(group) for group in groups)
         for left, right in album_grouping.find_candidates(groups):
             stored = db.get_grouping_assessment(left.signature, right.signature)
+            direct = stored if stored and stored.get("user_decision") else None
+            # An album found in several folders may hold separate editions, so a
+            # decision about it stays with the folder it was made for.
+            newest = None
+            if rows is None and album_counts[_album_identity(left)] == album_counts[_album_identity(right)] == 1:
+                album_pair = _album_pair_key(left, right)
+                album_pairs[frozenset({left.signature, right.signature})] = album_pair
+                newest = by_album.get(album_pair)
             adopted = None
-            if not (stored and stored.get("user_decision")):
+            if direct:
+                # Tags changed back: the pair's own decision may be the older one.
+                if newest and (newest["decided_at"] or 0.0) > (direct["decided_at"] or 0.0):
+                    adopted = newest
+            elif newest and newest["decided_at"]:
+                adopted = newest
+            else:
                 adopted = carried.get(frozenset({left.title, right.title}))
                 # One title now split across folders may hold separate editions,
                 # so an old "group" choice no longer says which one it meant.
@@ -473,6 +513,7 @@ class ReleaseGallery:
                     and (title_counts[left.title] > 1 or title_counts[right.title] > 1)
                 ):
                     adopted = None
+                adopted = adopted or newest
             if adopted:
                 stored = {
                     **(stored or {}),
@@ -590,7 +631,11 @@ class ReleaseGallery:
                             right.signature,
                             decision=adopted["user_decision"],
                             canonical_title=adopted["canonical_title"],
+                            decided_at=adopted["decided_at"],
                         )
+                    album_pair = album_pairs.get(frozenset({left.signature, right.signature}))
+                    if album_pair and stored and stored.get("user_decision"):
+                        db.set_grouping_album_pair(left.signature, right.signature, album_pair)
                 db.stamp_release_ids(stamp_cards)
         cards = tuple(
             ReleaseCard(

@@ -129,21 +129,33 @@ class ScannedMixin:
         *,
         decision: str,
         canonical_title: str | None = None,
+        decided_at: float | None = None,
     ) -> bool:
         if decision not in {"group_together", "keep_separate"}:
             raise ValueError("Invalid grouping decision")
         assert self._conn
         cursor = self._conn.execute(
             """UPDATE album_grouping_assessments
-               SET user_decision = ?, canonical_title = ?
+               SET user_decision = ?, canonical_title = ?, album_pair = NULL, decided_at = ?
                WHERE pair_key = ?""",
             (
                 decision,
                 canonical_title if decision == "group_together" else None,
+                decided_at,
                 self.grouping_pair_key(left_signature, right_signature),
             ),
         )
         return cursor.rowcount == 1
+
+    def set_grouping_album_pair(
+        self, left_signature: str, right_signature: str, album_pair: str,
+    ) -> None:
+        """Record which two albums a stored Grouping Decision is about."""
+        assert self._conn
+        self._conn.execute(
+            "UPDATE album_grouping_assessments SET album_pair = ? WHERE pair_key = ?",
+            (album_pair, self.grouping_pair_key(left_signature, right_signature)),
+        )
 
     def clear_grouping_decision(self, left_signature: str, right_signature: str) -> None:
         assert self._conn

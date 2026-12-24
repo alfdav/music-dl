@@ -98,7 +98,7 @@ def _path_key_or_none(path: object) -> str | None:
 class LibraryDBCore:
     """Thin wrapper around a SQLite scan ledger."""
 
-    _SCHEMA_VERSION = 16
+    _SCHEMA_VERSION = 18
 
     def __init__(self, db_path: pathlib.Path) -> None:
         self._path = db_path
@@ -567,6 +567,14 @@ class LibraryDBCore:
             self._conn.execute(
                 "ALTER TABLE album_grouping_assessments ADD COLUMN coverage REAL"
             )
+        # v16 → v18: which two albums a Grouping Decision is about, and when it was
+        # made, so it survives a folder change. Regrouping fills album_pair in.
+        # 17 is skipped: unreleased builds used it for different columns.
+        for col, coltype in (("album_pair", "TEXT"), ("decided_at", "REAL")):
+            if col not in cols:
+                self._conn.execute(
+                    f"ALTER TABLE album_grouping_assessments ADD COLUMN {col} {coltype}"
+                )
         self._conn.execute(
             """CREATE TABLE IF NOT EXISTS release_stamps (
                 release_id TEXT PRIMARY KEY,
