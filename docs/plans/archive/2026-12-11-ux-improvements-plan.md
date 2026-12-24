@@ -1,5 +1,7 @@
 # UX Improvements Plan — music-dl Web/Desktop GUI
 
+> Status: implemented — archived 2026-12-23. Helpers live in `api.js` / `player.js` / `views.js` and are covered by `tidaldl-py/tests/ux-helpers.test.js` and `tidaldl-py/tests/test_static_assets.py`. This file is historical reference only.
+
 **Date:** 2026-12-11
 **Scope:** Frontend (`tidaldl-py/tidal_dl/gui/static/`), design system documentation (`tidaldl-py/docs/design-system.md`), and frontend/static tests (`tidaldl-py/tests/`).
 **Constraints:** Vanilla JS/CSS (no bundler), direct `<audio src="...">` playback (no Web Audio API), preserve sacred Home bento grid structure, SVG-only icons (no emoji), preserve all existing static/JS test contracts.

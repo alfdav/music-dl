@@ -89,3 +89,33 @@ def test_audit_is_deterministic_and_report_is_honest():
     assert "| file | lines | ~tokens | load-status | tests citing | verdict |" in report
     assert summary["total_tokens"] == sum(summary["tokens_by_status"].values())
     assert audit.extract_citations("MISTAKES.md", "MISTAKES.md L99") == (True, {99})
+
+
+def test_line_anchors_and_file_level_mentions_are_counted_separately():
+    audit = _load_audit()
+    result = audit.collect()
+    summary = audit.summarize(result)
+    rows = {row["file"]: row for row in result["rows"]}
+
+    # A doc cited only by path (no line anchor) is a file-level mention, not a
+    # line-level rule anchor.
+    assert rows["AGENTS.md"]["file_level_mentions"] == 1
+    assert rows["AGENTS.md"]["mutation_anchors"] == 0
+    assert rows["AGENTS.md"]["behavioral_anchors"] == 0
+    # A doc can be cited both ways: one test pins a line, another names the path.
+    assert rows["CONTRIBUTING.md"]["file_level_mentions"] == 1
+    assert rows["CONTRIBUTING.md"]["mutation_anchors"] == 1
+    for row in result["rows"]:
+        assert row["file_level_mentions"] in (0, 1)
+        assert row["behavioral_anchors"] >= 0
+    assert summary["enforcement_anchors"] == (
+        summary["mutation_anchors"] + summary["behavioral_anchors"]
+    )
+    assert summary["file_level_mentions"] == sum(
+        row["file_level_mentions"] for row in result["rows"]
+    )
+    assert summary["file_level_mentions"] > 0
+    report = audit.render_markdown(result, summary)
+    assert "Line-level rule anchors:" in report
+    assert "File-level doc mentions (no line anchor):" in report
+    assert "Rules-with-enforcement (distinct doc anchors)" not in report

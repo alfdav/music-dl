@@ -1,5 +1,7 @@
 # Performance Release (1.8.1) Implementation Plan
 
+> Status: implemented — archived 2026-12-23. Live rules are enforced by `tests/test_qa_performance.py` and `scripts/qa_performance.py`. This file is historical reference only.
+
 > **For agentic workers:** Work task-by-task, checkbox by checkbox. Each task is one
 > TDD cycle. Do not batch phases into one PR.
 
@@ -15,7 +17,7 @@ Nothing changes on-disk schema in this release.
 **Tech Stack:** Python 3.12/3.13 FastAPI + SQLite (`LibraryDB`), vanilla JS GUI, uv,
 PyInstaller sidecar + Tauri shell, GitHub Actions (`qa.yml`, `build-desktop.yml`).
 
-**Spec / evidence:** `docs/plans/2026-11-29-performance-audit-evidence.md` (measured
+**Spec / evidence:** `docs/plans/archive/2026-11-29-performance-audit-evidence.md` (measured
 numbers, subsystem audits, and what was disproven).
 
 ## Evidence this plan is built on
@@ -31,7 +33,7 @@ Measured against a consistent snapshot of the real library (`~/.config/music-dl/
 | CI fixture (1,000 albums), cold regroup | 8.27 s | 0.386 s |
 
 The CI probe's existing ceilings are 150 / 250 / 280 ms and it does not measure the
-gallery at all, so an 8.27 s cost passes CI today. `MISTAKES.md:877` records the same
+gallery at all, so an 8.27 s cost passes CI today. `MISTAKES.md:879` records the same
 class of stall at ~26 s in production.
 
 ## Release scope decision
