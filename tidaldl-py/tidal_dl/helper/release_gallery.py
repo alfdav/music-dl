@@ -419,8 +419,8 @@ class ReleaseGallery:
 
     def _folderless_decisions(
         self, groups: Sequence[album_grouping.LocalAlbumGroup],
-    ) -> dict[frozenset[str], tuple[str, str | None]]:
-        """Grouping Decisions saved through v1.8.1, keyed by pair of album titles."""
+    ) -> dict[frozenset[str], dict]:
+        """Assessments decided through v1.8.1, keyed by pair of album titles."""
         decided = {
             frozenset({row["left_signature"], row["right_signature"]}): row
             for row in self.db.list_grouping_assessments()
@@ -433,7 +433,7 @@ class ReleaseGallery:
             for title, signature in album_grouping.folderless_signatures(groups).items()
         }
         return {
-            frozenset(titles[signature] for signature in pair): (row["user_decision"], row.get("canonical_title"))
+            frozenset(titles[signature] for signature in pair): row
             for pair, row in decided.items()
             if pair <= titles.keys()
         }
@@ -464,12 +464,16 @@ class ReleaseGallery:
                 # so an old "group" choice no longer says which one it meant.
                 if (
                     adopted
-                    and adopted[0] == "group_together"
+                    and adopted["user_decision"] == "group_together"
                     and (title_counts[left.title] > 1 or title_counts[right.title] > 1)
                 ):
                     adopted = None
             if adopted:
-                stored = {**(stored or {}), "user_decision": adopted[0], "canonical_title": adopted[1]}
+                stored = {
+                    **(stored or {}),
+                    "user_decision": adopted["user_decision"],
+                    "canonical_title": adopted["canonical_title"],
+                }
             stored_rows[frozenset({left.signature, right.signature})] = stored
             cached_artwork = bool(stored and any(
                 item.get("code") == "artwork" for item in stored.get("evidence", [])
@@ -579,9 +583,13 @@ class ReleaseGallery:
                         db.set_grouping_decision(
                             left.signature,
                             right.signature,
-                            decision=adopted[0],
-                            canonical_title=adopted[1],
+                            decision=adopted["user_decision"],
+                            canonical_title=adopted["canonical_title"],
                         )
+                    # Retire the old choice once its pair is handled, or it could
+                    # override a newer one after the album's folder changes.
+                    if retired := carried.get(frozenset({left.title, right.title})):
+                        db.clear_grouping_decision(retired["left_signature"], retired["right_signature"])
                 db.stamp_release_ids(stamp_cards)
         cards = tuple(
             ReleaseCard(

@@ -102,6 +102,22 @@ def test_newer_decision_wins_over_the_carried_one(db):
     assert _names(gallery.regroup()) == ["Blue Nights"]
 
 
+def test_replaced_choice_does_not_return_after_a_folder_rename(db):
+    _add_album(db, "Blue Nights", "a")
+    _add_album(db, "Blue Nights!", "c")
+    _save_v181_decision(db, "group_together", "Blue Nights")
+    gallery = ReleaseGallery(db)
+    gallery.regroup()
+    left, right = (group.signature for group in album_grouping.build_local_album_groups(db.all_tracks()))
+    gallery.decide(left, right, "keep_separate")
+
+    for number in range(1, 6):
+        db.remove(f"/m/Zed/a/{number:02d}.flac")
+    _add_album(db, "Blue Nights", "renamed")
+
+    assert len(gallery.regroup()) == 2
+
+
 @pytest.mark.parametrize(("decision", "carried"), [("keep_separate", 2), ("group_together", 0)])
 def test_title_split_across_folders(db, decision, carried):
     """Only keep_separate is safe to apply to every folder an old title covered."""

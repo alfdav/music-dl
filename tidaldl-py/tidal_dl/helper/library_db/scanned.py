@@ -145,6 +145,15 @@ class ScannedMixin:
         )
         return cursor.rowcount == 1
 
+    def clear_grouping_decision(self, left_signature: str, right_signature: str) -> None:
+        assert self._conn
+        self._conn.execute(
+            """UPDATE album_grouping_assessments
+               SET user_decision = NULL, canonical_title = NULL
+               WHERE pair_key = ?""",
+            (self.grouping_pair_key(left_signature, right_signature),),
+        )
+
     def is_known(self, path: str) -> bool:
         """Return True if *path* has already been scanned."""
         assert self._conn
