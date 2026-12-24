@@ -28,6 +28,10 @@ TOKEN_FACTOR = 1.3
 # stale tracked entry exists.
 IGNORED_PREFIXES = ("context/", "openspec/", ".claude/", ".superpowers/", ".docs/")
 
+# Completed/historical plans moved out of the live doc tree. They are not
+# instruction-bearing: their rules live in tests, so they are not audited.
+ARCHIVED_PREFIXES = ("docs/plans/archive/",)
+
 # Generated changelog noise: reported as excluded rather than audited.
 EXCLUDED_FILES = {
     "tidaldl-py/updatelog.md": "generated changelog",
@@ -113,6 +117,8 @@ def tracked_files() -> list[str]:
 
 def is_instruction_bearing(path: str) -> bool:
     if any(path.startswith(prefix) for prefix in IGNORED_PREFIXES):
+        return False
+    if path.startswith(ARCHIVED_PREFIXES):
         return False
     name = path.rsplit("/", 1)[-1]
     if path in ("AGENTS.md", "CLAUDE.md", "CONTRIBUTING.md", "README.md", "MISTAKES.md"):
@@ -339,6 +345,12 @@ def collect() -> dict[str, object]:
             anchor for anchor, prov in anchor_provenance.items()
             if prov != "MUTATION-PROVEN"
         ]
+        behavioral_lines = sorted(
+            anchor for anchor in behavioral_anchors if anchor is not None
+        )
+        file_level_mentions = int(
+            any(anchor is None for anchor in anchor_provenance)
+        )
         if mutation_anchors:
             provenance = "MUTATION-PROVEN"
         elif behavioral_anchors:
@@ -356,8 +368,9 @@ def collect() -> dict[str, object]:
                 "cited_lines": sorted(cited_lines),
                 "provenance": provenance,
                 "mutation_lines": mutation_lines,
-                "mutation_anchors": len(mutation_anchors),
-                "behavioral_anchors": len(behavioral_anchors),
+                "mutation_anchors": len(mutation_lines),
+                "behavioral_anchors": len(behavioral_lines),
+                "file_level_mentions": file_level_mentions,
                 "verdict": verdict(status, len(citing), tokens),
             }
         )
@@ -382,6 +395,7 @@ def summarize(result: dict[str, object]) -> dict[str, object]:
     anchors = 0
     mutation_anchors = 0
     behavioral_anchors = 0
+    file_level_mentions = 0
     for row in rows:
         totals[row["status"]] += row["tokens"]
         files_by_status[row["status"]] += 1
@@ -389,6 +403,7 @@ def summarize(result: dict[str, object]) -> dict[str, object]:
             enforced_docs += 1
         mutation_anchors += row["mutation_anchors"]
         behavioral_anchors += row["behavioral_anchors"]
+        file_level_mentions += row["file_level_mentions"]
         anchors += row["mutation_anchors"] + row["behavioral_anchors"]
     candidates = [
         row
@@ -405,6 +420,7 @@ def summarize(result: dict[str, object]) -> dict[str, object]:
         "enforcement_anchors": anchors,
         "mutation_anchors": mutation_anchors,
         "behavioral_anchors": behavioral_anchors,
+        "file_level_mentions": file_level_mentions,
         "candidates": candidates,
     }
 
@@ -428,7 +444,10 @@ def render_markdown(result: dict[str, object], summary: dict[str, object]) -> st
         "than an asserted rule, and a rule can be enforced without the test naming "
         "the doc. `MUTATION-PROVEN` means the citing test file carries a mutation "
         "harness (a pure checker fed a synthetic violation); `ENFORCED` means a "
-        "behavioral test cites the rule; `NONE` means no citation was found."
+        "behavioral test cites the rule; `NONE` means no citation was found. "
+        "Line-level anchors (`file:line`, `L<n>`) and file-level mentions (the "
+        "doc path with no line number) are counted separately; the summary "
+        "reports line-level rule anchors only."
     )
     out.append("")
     out.append(
@@ -489,10 +508,13 @@ def render_markdown(result: dict[str, object], summary: dict[str, object]) -> st
     )
     out.append(f"- Docs with at least one citing test: {summary['enforced_docs']}")
     out.append(
-        f"- Rules-with-enforcement (distinct doc anchors): "
-        f"{summary['enforcement_anchors']} "
+        f"- Line-level rule anchors: {summary['enforcement_anchors']} "
         f"({summary['mutation_anchors']} mutation-proven, "
         f"{summary['behavioral_anchors']} behavioral)"
+    )
+    out.append(
+        f"- File-level doc mentions (no line anchor): "
+        f"{summary['file_level_mentions']}"
     )
     out.append(
         f"- Test files scanned: {len(result['tests_scanned'])}"

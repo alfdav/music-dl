@@ -1,6 +1,8 @@
 # Performance Audit — Evidence Base (2026-11-29)
 
-Companion to `docs/plans/2026-11-29-performance-release-plan.md`.
+> Status: implemented — archived 2026-12-23. Historical measurements; the live rules derived from this audit are enforced by `tests/test_qa_performance.py` and `scripts/qa_performance.py`. This file is historical reference only.
+
+Companion to `docs/plans/archive/2026-11-29-performance-release-plan.md`.
 
 Provenance is marked per item:
 
@@ -47,7 +49,7 @@ CI fixture (scripts/qa_performance.build_fixture, 10,000 tracks / 1,000 albums)
 
 **Trigger:** the fast `_stamped_album_cards` path only runs when `release_stamps_complete()`.
 Any added or changed scan row leaves `release_id` NULL, so the next gallery read takes the
-quadratic path. Production precedent: `MISTAKES.md:877` (~26 s skeleton).
+quadratic path. Production precedent: `MISTAKES.md:879` (~26 s skeleton).
 
 **Why CI never caught it:** `scripts/qa_performance.py` measures only `pagination`,
 `search`, `artists` (ceilings 150/250/280 ms). The gallery is not measured, so 8.27 s is
