@@ -446,9 +446,12 @@ def test_v16_migration_keeps_folder_aware_choice(tmp_path):
         assert row["decided_at"] is None
         assert migrated.is_favorite(path="/m/Zed/a/01.flac")
         assert migrated.get("/m/Zed/a/01.flac")["play_count"] == 1
-        assert _names(ReleaseGallery(migrated).regroup()) == [
-            "Blue Nights", "Blue Nights!",
-        ]
+        gallery = ReleaseGallery(migrated)
+        assert not gallery.is_stamped()  # the first library read regroups
+        assert _names(gallery.regroup()) == ["Blue Nights", "Blue Nights!"]
+        _rename_folder(migrated, "Blue Nights", "a", "renamed")
+        gallery.regroup()
+        assert _stored_decision(migrated, "Zed/renamed", "Zed/c") == "keep_separate"
     finally:
         migrated.close()
 
@@ -456,6 +459,6 @@ def test_v16_migration_keeps_folder_aware_choice(tmp_path):
     again.open()
     try:
         rows = again.list_grouping_assessments()
-        assert len(rows) == 1
+        assert {row["user_decision"] for row in rows} == {"keep_separate"}
     finally:
         again.close()

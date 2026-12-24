@@ -638,9 +638,12 @@ class LibraryDBCore:
         # read performs a one-time full regroup instead of serving stale v2 cards.
         # Also drop pre-domain-prefix stream digests (and legacy stream_blake2b
         # primary columns); flac_md5 and other primary kinds stay.
-        if prior_version < 16:
+        # v16 → v18: the same regroup fills album_pair in while the saved
+        # signatures still match the library.
+        if prior_version < 18:
             self._conn.execute("DELETE FROM release_stamps")
             self._conn.execute("UPDATE scanned SET release_id = NULL")
+        if prior_version < 16:
             self._conn.execute("UPDATE scanned SET stream_audio_digest = NULL")
             self._conn.execute(
                 """UPDATE scanned
