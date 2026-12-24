@@ -1,5 +1,7 @@
 # Hi-Res quality — live MediaInfo proof (owner Mac)
 
+**Status:** resolved — implemented for issue #188; archived 2026-12-23. Historical reference only.
+
 Issue #188. Shared path: `tidal_dl/download/streams.py` + `tidal_dl/download/quality.py`.
 Desktop and CLI both call `_get_stream_info`. No version bump, no tags, no binaries.
 

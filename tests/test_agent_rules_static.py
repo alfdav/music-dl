@@ -7,7 +7,7 @@ instead of a review. The doc anchors are:
   ``textContent`` / ``textEl()``; ``innerHTML`` only for static SVG icon constants.
 - ``tidaldl-py/docs/design-system.md:367``, ``CONTRIBUTING.md:68``,
   ``tidaldl-py/docs/backend-guide.md:832`` — no Web Audio API / signal processing.
-- ``tidaldl-py/docs/design-system.md:369`` — no emoji as icons, SVG only.
+- ``tidaldl-py/docs/design-system.md:369`` — no emoji pictographs as icons; typographic arrows/geometric glyphs are allowed.
 
 The checkers are pure functions over file text so they can be mutation-tested:
 each one is fed a synthetic violation (must be flagged) and a benign control
@@ -293,7 +293,7 @@ def test_static_files_have_no_emoji_icons():
         for lineno, emoji in find_emoji_icons(path.read_text(encoding="utf-8")):
             offenders.append(f"{path.relative_to(REPO_ROOT)}:{lineno}: {emoji!r}")
     assert not offenders, (
-        "No emoji as icons; SVG only (tidaldl-py/docs/design-system.md:369):\n"
+        "No emoji pictographs as icons (tidaldl-py/docs/design-system.md:369):\n"
         + "\n".join(offenders)
     )
 

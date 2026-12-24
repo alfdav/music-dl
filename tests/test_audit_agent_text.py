@@ -76,6 +76,16 @@ def test_verified_mappings_are_real_and_not_overclaimed():
             )
 
 
+def test_mutation_indicator_requires_executable_marker():
+    audit = _load_audit()
+    prose = '"""Mutation-proof note."""\n# Mutation-proof\nx = "Mutation-proof"\n'
+    assert not audit.MUTATION_INDICATOR.search(prose)
+    harness = 'assert hits, "checker failed to flag emoji icon"\n'
+    assert audit.MUTATION_INDICATOR.search(harness)
+    harness_class = "class TestCssContractCheckers:\n    pass\n"
+    assert audit.MUTATION_INDICATOR.search(harness_class)
+
+
 def test_audit_is_deterministic_and_report_is_honest():
     audit = _load_audit()
     # Determinism is checked on one snapshot: the working tree may be edited by

@@ -7,6 +7,7 @@ comes from. A failure here means a documented mistake has recurred.
 from __future__ import annotations
 
 import ast
+import concurrent.futures
 import inspect
 import re
 import textwrap
@@ -139,7 +140,7 @@ def test_playback_allowlist_exact_matches_db_before_validate_and_never_resolves_
 # ---------------------------------------------------------------------------
 
 
-def test_playback_path_only_runs_indexed_where_lookups():
+def test_playback_path_only_runs_indexed_where_lookups(tmp_path, monkeypatch):
     """MISTAKES.md L669: Indexed LibraryDB.get(path) / WHERE path = ? only.
     Never SELECT path FROM scanned without a WHERE on the playback path."""
     from tidal_dl.gui.api import library as library_api
@@ -154,10 +155,31 @@ def test_playback_path_only_runs_indexed_where_lookups():
                 if re.search(r"SELECT\s+path\s+FROM\s+scanned", value, re.IGNORECASE):
                     assert re.search(r"WHERE\s+path\s*=", value, re.IGNORECASE), value
 
-    helper = inspect.getsource(library_api._exact_scanned_path)
-    assert "library_db().get(path)" in helper
-    assert "SELECT path FROM scanned" not in helper
-    assert ".resolve(" not in helper
+    # Behavioral: the allowlist consults LibraryDB.get(path) and never resolves
+    # a request that has no allowlisted row.
+    get_calls: list[str] = []
+
+    class FakeDB:
+        def get(self, path):
+            get_calls.append(path)
+            return None
+
+    (tmp_path / "library.db").write_bytes(b"")
+    monkeypatch.setattr(library_api, "path_config_base", lambda: str(tmp_path))
+    monkeypatch.setattr(library_api, "library_db", lambda: FakeDB())
+
+    resolved_strings: list[str] = []
+    orig_resolve = Path.resolve
+
+    def spy_resolve(self, *args, **kwargs):
+        resolved_strings.append(str(self))
+        return orig_resolve(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "resolve", spy_resolve)
+
+    assert library_api._exact_scanned_path("/etc/passwd.wav") is None
+    assert get_calls == ["/etc/passwd.wav"]
+    assert "/etc/passwd.wav" not in resolved_strings
 
     get_source = inspect.getsource(LibraryDB.get)
     assert "WHERE path = ?" in get_source
@@ -229,15 +251,41 @@ def test_logout_clears_session_quality_cap_and_notice_flag(clear_singletons):
 # ---------------------------------------------------------------------------
 
 
-def test_quality_probe_shutdown_does_not_wait_for_hung_worker():
+def test_quality_probe_shutdown_does_not_wait_for_hung_worker(monkeypatch):
     """MISTAKES.md L197: shutdown(wait=False, cancel_futures=True). Unprobed
     stays fail-closed."""
-    from tidal_dl.config import Tidal
+    from tidal_dl.config import SOURCE_RESOLVE_TIMEOUT_SEC, Settings, Tidal
 
-    source = inspect.getsource(Tidal._probe_subscription_quality)
-    assert "pool.submit(_run_probe).result(timeout=" in source
-    assert re.search(r"pool\.shutdown\(\s*wait=False\s*,\s*cancel_futures=True\s*\)", source)
-    assert "wait=True" not in source
+    recorded: dict = {}
+
+    class FakeFuture:
+        def result(self, timeout=None):
+            recorded["result_timeout"] = timeout
+            raise TimeoutError("probe hung")
+
+    class FakePool:
+        def __init__(self, max_workers=None):
+            recorded["max_workers"] = max_workers
+
+        def submit(self, fn):
+            recorded["submitted"] = fn
+            return FakeFuture()
+
+        def shutdown(self, wait=None, cancel_futures=None):
+            recorded["shutdown"] = (wait, cancel_futures)
+
+    monkeypatch.setattr(concurrent.futures, "ThreadPoolExecutor", FakePool)
+
+    tidal = Tidal(Settings())
+    monkeypatch.setattr(tidal, "refresh_account_quality", lambda: "")
+    tidal.session_max_quality = None
+
+    tidal._probe_subscription_quality()
+
+    assert callable(recorded["submitted"])
+    assert recorded["result_timeout"] == SOURCE_RESOLVE_TIMEOUT_SEC
+    assert recorded["shutdown"] == (False, True)
+    assert tidal.session_max_quality is None
 
 
 # ---------------------------------------------------------------------------

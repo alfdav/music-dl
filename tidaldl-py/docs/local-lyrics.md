@@ -259,6 +259,8 @@ Behavior:
 
 ## Testing
 
+Enforcing tests: `tidaldl-py/tests/test_gui_lyrics_backend.py` (resolver/parser, including symlink exclusion in `tidaldl-py/tidal_dl/gui/lyrics_local.py`).
+
 - `tests/test_gui_lyrics_backend.py` — resolver + parser coverage
   (timestamps, offsets, BOM, encoding fallback, symlink rejection,
   embedded tag dispatch, mode selection, Tidal payload, local-first
