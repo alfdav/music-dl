@@ -301,6 +301,7 @@
       "title": "Pipes that exist",
       "items": [
         "Download and upgrade both reach dl.item via DownloadJobService",
+        "Job status transitions live in helper/job_status.py; DownloadJobService tracks CancelAllState",
         "Scan reads scanned; probe is session.search; register writes the new file"
       ]
     },

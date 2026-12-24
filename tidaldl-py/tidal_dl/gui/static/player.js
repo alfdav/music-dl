@@ -1935,6 +1935,12 @@ async function refreshStatusLights() {
   if (tidalEl) {
     try {
       const data = await api('/auth/status');
+      if (_loginState === 'pending') {
+        // A device-code flow is in flight: never re-arm the login click.
+        _renderLoginPendingLight(tidalEl);
+        if (accountEl) _renderAccountQualityChip(accountEl, null);
+        return;
+      }
       while (tidalEl.firstChild) tidalEl.removeChild(tidalEl.firstChild);
       const presentation = _tidalStatusPresentation(data);
       const dot = h('span', { className: 'connection-dot' + (presentation.dot ? ' ' + presentation.dot : '') });
@@ -1967,7 +1973,48 @@ async function refreshStatusLights() {
   }
 }
 
+// Login state machine, mirrors the server LoginState enum in gui/api/settings.py.
+// idle | pending | success | failed | timeout
+const _LOGIN_TRANSITIONS = {
+  idle: ['idle', 'pending', 'success', 'failed'],
+  pending: ['pending', 'success', 'failed', 'timeout', 'idle'],
+  success: ['idle', 'pending', 'success', 'failed'],
+  failed: ['idle', 'pending', 'failed', 'success'],
+  timeout: ['idle', 'pending', 'timeout', 'success', 'failed'],
+};
+
+function _loginNextState(current, next) {
+  const allowed = _LOGIN_TRANSITIONS[current];
+  if (!allowed || !allowed.includes(next)) return null;
+  return next;
+}
+
+let _loginState = 'idle';
 let _loginPoll = null;
+
+function _setLoginState(next) {
+  const resolved = _loginNextState(_loginState, next);
+  if (resolved === null) return false;
+  _loginState = resolved;
+  return true;
+}
+
+function _clearLoginPoll() {
+  if (_loginPoll) {
+    clearInterval(_loginPoll);
+    _loginPoll = null;
+  }
+}
+
+function _renderLoginPendingLight(tidalEl) {
+  if (!tidalEl) return;
+  while (tidalEl.firstChild) tidalEl.removeChild(tidalEl.firstChild);
+  const dot = h('span', { className: 'connection-dot disconnected' });
+  tidalEl.appendChild(dot);
+  tidalEl.appendChild(document.createTextNode('tidal \u00b7 waiting...'));
+  tidalEl.style.cursor = '';
+  tidalEl.onclick = null;
+}
 
 async function _refreshSearchAfterLogin() {
   if (!state.searchResults?.tidalAuthRequired) return;
@@ -2087,19 +2134,25 @@ function _dismissDeviceCodeModal() {
 }
 
 async function triggerLogin() {
+  // Single-flight: a pending device-code flow owns the modal and poll.
+  if (_loginState === 'pending') return;
+  _setLoginState('pending');
   const tidalEl = document.getElementById('connection-tidal');
   try {
     const data = await api('/auth/login', { method: 'POST', body: { confirm: true } });
     if (data.status === 'already_logged_in') {
+      _setLoginState('success');
       await _handleLoginSuccess();
       return;
     }
     if (data.auth_state === 'needs_attention' || data.status === 'needs_attention') {
+      _setLoginState('idle');
       toast('Session needs attention. Use Connect to sign in.', 'error');
       refreshStatusLights();
       return;
     }
     if (data.status === 'expired') {
+      _setLoginState('idle');
       toast('Tidal session could not be refreshed. Try again in a moment.', 'error');
       refreshStatusLights();
       return;
@@ -2116,36 +2169,38 @@ async function triggerLogin() {
     }
 
     // Update sidebar light to show waiting state
-    if (tidalEl) {
-      while (tidalEl.firstChild) tidalEl.removeChild(tidalEl.firstChild);
-      const dot = h('span', { className: 'connection-dot disconnected' });
-      tidalEl.appendChild(dot);
-      tidalEl.appendChild(document.createTextNode('tidal \u00b7 waiting...'));
-      tidalEl.onclick = null;
-    }
+    _renderLoginPendingLight(tidalEl);
     // Poll until login completes
-    if (_loginPoll) clearInterval(_loginPoll);
+    _clearLoginPoll();
     _loginPoll = setInterval(async () => {
+      const pollId = _loginPoll;
       try {
         const status = await api('/auth/login/status');
+        if (_loginPoll !== pollId) return; // superseded by a reset or a newer flow
         if (status.status === 'success') {
-          clearInterval(_loginPoll);
-          _loginPoll = null;
+          _clearLoginPoll();
+          _setLoginState('success');
           _dismissDeviceCodeModal();
           await _handleLoginSuccess();
         } else if (status.status === 'failed' || status.status === 'timeout') {
-          clearInterval(_loginPoll);
-          _loginPoll = null;
+          _clearLoginPoll();
+          _setLoginState(status.status);
           _dismissDeviceCodeModal();
           const msg = status.status === 'timeout'
             ? 'Tidal login timed out. Try Connect Tidal again.'
             : 'Tidal login failed. Try Connect Tidal again.';
           toast(msg, 'error');
           refreshStatusLights();
+        } else if (status.status === 'idle') {
+          _clearLoginPoll();
+          _setLoginState('idle');
+          _dismissDeviceCodeModal();
+          refreshStatusLights();
         }
       } catch (_) {
-        clearInterval(_loginPoll);
-        _loginPoll = null;
+        if (_loginPoll !== pollId) return;
+        _clearLoginPoll();
+        _setLoginState('failed');
         _dismissDeviceCodeModal();
         toast('Connection lost during login. Try Connect Tidal again.', 'error');
         refreshStatusLights();
@@ -2153,6 +2208,7 @@ async function triggerLogin() {
     }, 3000);
   } catch (err) {
     console.error('[music-dl] login failed:', err);
+    _setLoginState('failed');
     toast('Could not start Tidal login. Try Connect Tidal again.', 'error');
     refreshStatusLights();
   }

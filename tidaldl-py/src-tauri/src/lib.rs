@@ -52,13 +52,193 @@ struct HealthResponse {
     pid: Option<u32>,
 }
 
-#[derive(Default)]
-pub(crate) struct SidecarState {
-    child: Option<CommandChild>,
-    pid: Option<u32>,
-    base_url: Option<String>,
-    health_url: Option<String>,
+/// Lifecycle phase of the sidecar server. Each phase owns the data that is
+/// valid while the shell is in that phase.
+enum SidecarPhase {
+    /// Nothing is running and no spawn is in flight.
+    Stopped,
+    /// A spawn is reserved (`child: None`) or in flight (`child: Some`).
+    Spawning { child: Option<CommandChild> },
+    /// The bundled sidecar we spawned is ready.
+    OwnedReady {
+        child: CommandChild,
+        pid: u32,
+        base_url: String,
+        health_url: String,
+    },
+    /// A server process we did not spawn. `owns_child` is true only for an
+    /// adopted tauri-sidecar process, false for a browser-mode server.
+    AdoptedExternal {
+        pid: u32,
+        base_url: String,
+        health_url: String,
+        owns_child: bool,
+    },
+}
+
+struct AdoptedServer {
+    pid: u32,
+    base_url: String,
+    health_url: String,
     owns_child: bool,
+}
+
+pub(crate) struct SidecarState {
+    phase: SidecarPhase,
+}
+
+impl Default for SidecarState {
+    fn default() -> Self {
+        Self {
+            phase: SidecarPhase::Stopped,
+        }
+    }
+}
+
+impl SidecarState {
+    fn phase_name(&self) -> &'static str {
+        match self.phase {
+            SidecarPhase::Stopped => "stopped",
+            SidecarPhase::Spawning { .. } => "spawning",
+            SidecarPhase::OwnedReady { .. } => "owned_ready",
+            SidecarPhase::AdoptedExternal { .. } => "adopted_external",
+        }
+    }
+
+    fn base_url(&self) -> Option<&str> {
+        match &self.phase {
+            SidecarPhase::Stopped | SidecarPhase::Spawning { .. } => None,
+            SidecarPhase::OwnedReady { base_url, .. }
+            | SidecarPhase::AdoptedExternal { base_url, .. } => Some(base_url),
+        }
+    }
+
+    fn health_url(&self) -> Option<&str> {
+        match &self.phase {
+            SidecarPhase::Stopped | SidecarPhase::Spawning { .. } => None,
+            SidecarPhase::OwnedReady { health_url, .. }
+            | SidecarPhase::AdoptedExternal { health_url, .. } => Some(health_url),
+        }
+    }
+
+    fn is_owned(&self) -> bool {
+        match &self.phase {
+            SidecarPhase::Stopped => false,
+            SidecarPhase::Spawning { .. } | SidecarPhase::OwnedReady { .. } => true,
+            SidecarPhase::AdoptedExternal { owns_child, .. } => *owns_child,
+        }
+    }
+
+    /// Reserve the spawn slot. `replace` is true for restart (an owned server
+    /// is torn down first), false for start (a healthy server is left alone).
+    /// Callers hold the mutex, so the reservation is atomic with the check.
+    fn reserve_spawn(&mut self, replace: bool) -> Result<(), String> {
+        let probe_url = match &self.phase {
+            SidecarPhase::Stopped => None,
+            SidecarPhase::Spawning { .. } => return Err("Sidecar is already starting".into()),
+            SidecarPhase::OwnedReady { health_url, .. }
+            | SidecarPhase::AdoptedExternal { health_url, .. } => Some(health_url.clone()),
+        };
+        if let Some(url) = probe_url.as_deref() {
+            if !replace && health_url_is_ready(url) {
+                return Err("Daemon is already running".into());
+            }
+        }
+        if matches!(
+            self.phase,
+            SidecarPhase::AdoptedExternal {
+                owns_child: false,
+                ..
+            }
+        ) {
+            return Err("Daemon is external".into());
+        }
+        if !matches!(self.phase, SidecarPhase::Stopped) {
+            let _ = shutdown_owned_sidecar(self);
+        }
+        self.phase = SidecarPhase::Spawning { child: None };
+        Ok(())
+    }
+
+    /// Attach the freshly spawned child to the reserved spawn slot. Hands the
+    /// child back if the reservation was cancelled meanwhile.
+    fn register_spawned_child(&mut self, child: CommandChild) -> Result<(), CommandChild> {
+        match &mut self.phase {
+            SidecarPhase::Spawning { child: slot } if slot.is_none() => {
+                *slot = Some(child);
+                Ok(())
+            }
+            _ => Err(child),
+        }
+    }
+
+    /// Promote a still-registered spawn to OwnedReady. Fails if the spawn was
+    /// cancelled (stop, restart, or window destroy) while we waited.
+    fn commit_owned_ready(
+        &mut self,
+        pid: u32,
+        meta_pid: u32,
+        base_url: String,
+        health_url: String,
+    ) -> Result<(), String> {
+        let reserved = matches!(
+            &self.phase,
+            SidecarPhase::Spawning { child: Some(child) } if child.pid() == pid
+        );
+        if !reserved {
+            return Err("Sidecar start was cancelled".into());
+        }
+        let SidecarPhase::Spawning { child } =
+            std::mem::replace(&mut self.phase, SidecarPhase::Stopped)
+        else {
+            unreachable!("checked Spawning above");
+        };
+        self.phase = SidecarPhase::OwnedReady {
+            child: child.expect("checked Some above"),
+            pid: meta_pid,
+            base_url,
+            health_url,
+        };
+        Ok(())
+    }
+
+    /// Cancel an in-flight spawn for `pid`: move to Stopped and hand the child
+    /// back so the caller kills it. Returns None if another path already did.
+    fn cancel_spawn(&mut self, pid: u32) -> Option<CommandChild> {
+        let reserved = matches!(
+            &self.phase,
+            SidecarPhase::Spawning { child: Some(child) } if child.pid() == pid
+        );
+        if !reserved {
+            return None;
+        }
+        match std::mem::replace(&mut self.phase, SidecarPhase::Stopped) {
+            SidecarPhase::Spawning { child } => child,
+            _ => unreachable!("checked Spawning above"),
+        }
+    }
+
+    /// Release a reservation that never produced a child.
+    fn abandon_reservation(&mut self) {
+        if matches!(self.phase, SidecarPhase::Spawning { child: None }) {
+            self.phase = SidecarPhase::Stopped;
+        }
+    }
+
+    /// Adopt a running server. Only legal from Stopped; a busy lifecycle is
+    /// left untouched.
+    fn adopt_external(&mut self, server: AdoptedServer) -> Result<(), String> {
+        if !matches!(self.phase, SidecarPhase::Stopped) {
+            return Err("Sidecar lifecycle is busy".into());
+        }
+        self.phase = SidecarPhase::AdoptedExternal {
+            pid: server.pid,
+            base_url: server.base_url,
+            health_url: server.health_url,
+            owns_child: server.owns_child,
+        };
+        Ok(())
+    }
 }
 
 // Wrapper so we can manage CommandChild in Tauri state (needs Send + Sync)
@@ -295,29 +475,13 @@ fn wait_for_ready_metadata(expected_pid: Option<u32>) -> Result<DaemonMetadata, 
     Err("Timed out waiting for daemon readiness".to_string())
 }
 
-fn state_from_external_metadata(meta: DaemonMetadata) -> Result<SidecarState, String> {
+fn adopted_from_metadata(meta: DaemonMetadata) -> Result<AdoptedServer, String> {
     let base_url = metadata_base_url(&meta)?;
-    let owns_child = meta.mode == SIDECAR_MODE;
-    Ok(SidecarState {
-        child: None,
-        pid: Some(meta.pid),
-        base_url: Some(base_url),
-        health_url: Some(meta.health_url),
-        owns_child,
-    })
-}
-
-fn state_from_owned_child(
-    child: CommandChild,
-    meta: DaemonMetadata,
-) -> Result<SidecarState, String> {
-    let base_url = metadata_base_url(&meta)?;
-    Ok(SidecarState {
-        child: Some(child),
-        pid: Some(meta.pid),
-        base_url: Some(base_url),
-        health_url: Some(meta.health_url),
-        owns_child: true,
+    Ok(AdoptedServer {
+        pid: meta.pid,
+        base_url,
+        health_url: meta.health_url,
+        owns_child: meta.mode == SIDECAR_MODE,
     })
 }
 
@@ -399,7 +563,7 @@ fn navigation_url(base_url: &str, view: Option<&str>) -> String {
 
 fn sidecar_base_url(handle: &tauri::AppHandle) -> Option<String> {
     let sidecar = handle.try_state::<Sidecar>()?;
-    let base_url = sidecar.0.lock().ok()?.base_url.clone();
+    let base_url = sidecar.0.lock().ok()?.base_url().map(str::to_string);
     base_url
 }
 
@@ -576,61 +740,40 @@ fn kill_pid(pid: u32) -> Result<(), String> {
 }
 
 pub(crate) fn shutdown_owned_sidecar(state: &mut SidecarState) -> Result<(), String> {
-    if !state.owns_child {
-        return Ok(());
-    }
+    let previous = std::mem::replace(&mut state.phase, SidecarPhase::Stopped);
 
-    state.base_url = None;
-    state.health_url = None;
-    state.owns_child = false;
-
-    let child = state.child.take();
-    let pid = state.pid.take();
-    let mut error = None;
-
-    if let Some(child) = child {
-        let child_pid = child.pid();
-        if let Err(err) = kill_owned_sidecar(child) {
-            error = Some(err);
-        }
-        if pid != Some(child_pid) {
-            if let Some(pid) = pid {
+    match previous {
+        SidecarPhase::Stopped => Ok(()),
+        SidecarPhase::Spawning { child } => match child {
+            Some(child) => kill_owned_sidecar(child),
+            None => Ok(()),
+        },
+        SidecarPhase::OwnedReady { child, pid, .. } => {
+            let mut error = None;
+            let child_pid = child.pid();
+            if let Err(err) = kill_owned_sidecar(child) {
+                error = Some(err);
+            }
+            if pid != child_pid {
                 if let Err(err) = kill_pid(pid) {
                     error.get_or_insert(err);
                 }
             }
+            match error {
+                Some(error) => Err(error),
+                None => Ok(()),
+            }
         }
-    } else if let Some(pid) = pid {
-        if let Err(err) = kill_pid(pid) {
-            error = Some(err);
-        }
-    }
-
-    match error {
-        Some(error) => Err(error),
-        None => Ok(()),
-    }
-}
-
-fn spawn_and_wait_for_sidecar(app: &tauri::AppHandle) -> Result<SidecarState, String> {
-    let child = spawn_sidecar(app)?;
-    let pid = child.pid();
-
-    match wait_for_ready_metadata(Some(pid)) {
-        Ok(meta) => state_from_owned_child(child, meta),
-        Err(err) => {
-            let _ = kill_owned_sidecar(child);
-            Err(err)
+        SidecarPhase::AdoptedExternal {
+            pid, owns_child, ..
+        } => {
+            if owns_child {
+                kill_pid(pid)
+            } else {
+                Ok(())
+            }
         }
     }
-}
-
-fn sidecar_state_is_ready(state: &SidecarState) -> bool {
-    state
-        .health_url
-        .as_deref()
-        .map(health_url_is_ready)
-        .unwrap_or(false)
 }
 
 fn navigate_to(handle: &tauri::AppHandle, base_url: &str) {
@@ -803,16 +946,22 @@ fn launch_initial_sidecar(handle: tauri::AppHandle) {
                     && verified_stale_sidecar(&meta);
                 match decide_attach(meta.version.as_deref(), own_version, &meta.mode, verified) {
                     AttachDecision::Attach => {
-                        match state_from_external_metadata(meta) {
-                            Ok(state) => {
-                                let base_url = state.base_url.clone();
-                                if let Some(sidecar) = handle.try_state::<Sidecar>() {
-                                    *sidecar.0.lock().unwrap() = state;
-                                }
-
-                                if let Some(base_url) = base_url {
-                                    let view = take_launch_view(&handle);
-                                    navigate_to_view(&handle, &base_url, view.as_deref());
+                        match adopted_from_metadata(meta) {
+                            Ok(server) => {
+                                let base_url = server.base_url.clone();
+                                let adopted = handle.try_state::<Sidecar>().map(|sidecar| {
+                                    let mut guard = sidecar.0.lock().unwrap();
+                                    guard.adopt_external(server)
+                                });
+                                match adopted {
+                                    Some(Ok(())) => {
+                                        let view = take_launch_view(&handle);
+                                        navigate_to_view(&handle, &base_url, view.as_deref());
+                                    }
+                                    Some(Err(err)) => {
+                                        eprintln!("music-dl: not adopting running server: {err}");
+                                    }
+                                    None => {}
                                 }
                             }
                             Err(err) => show_loading_error(&handle, &err),
@@ -844,30 +993,37 @@ fn launch_initial_sidecar(handle: tauri::AppHandle) {
             }
         }
 
+        // Reserve the spawn slot atomically: a concurrent start/restart that
+        // already owns the lifecycle wins and we back off instead of double-
+        // spawning or killing its child.
+        let Some(sidecar) = handle.try_state::<Sidecar>() else {
+            return;
+        };
+        let reserved = {
+            let mut guard = sidecar.0.lock().unwrap();
+            guard.reserve_spawn(false)
+        };
+        if let Err(err) = reserved {
+            eprintln!("music-dl: skipping initial sidecar spawn: {err}");
+            return;
+        }
+
         let child = match spawn_sidecar(&handle) {
             Ok(child) => child,
             Err(err) => {
+                sidecar.0.lock().unwrap().abandon_reservation();
                 show_loading_error(&handle, &err);
                 return;
             }
         };
         let pid = child.pid();
 
-        if let Some(sidecar) = handle.try_state::<Sidecar>() {
+        let registered = {
             let mut guard = sidecar.0.lock().unwrap();
-            if guard.child.is_some() || guard.health_url.is_some() {
-                let _ = kill_owned_sidecar(child);
-                return;
-            }
-
-            *guard = SidecarState {
-                child: Some(child),
-                pid: None,
-                base_url: None,
-                health_url: None,
-                owns_child: true,
-            };
-        } else {
+            guard.register_spawned_child(child)
+        };
+        if let Err(child) = registered {
+            // Stop/restart cancelled the reservation before the child landed.
             let _ = kill_owned_sidecar(child);
             return;
         }
@@ -877,44 +1033,40 @@ fn launch_initial_sidecar(handle: tauri::AppHandle) {
                 let base_url = match metadata_base_url(&meta) {
                     Ok(base_url) => base_url,
                     Err(err) => {
+                        let cancelled = sidecar.0.lock().unwrap().cancel_spawn(pid);
+                        if let Some(child) = cancelled {
+                            let _ = kill_owned_sidecar(child);
+                        }
                         show_loading_error(&handle, &err);
                         return;
                     }
                 };
 
-                let mut should_navigate = false;
-                if let Some(sidecar) = handle.try_state::<Sidecar>() {
-                    let mut guard = sidecar.0.lock().unwrap();
-                    let current_pid = guard.child.as_ref().map(|child| child.pid());
-                    if guard.owns_child && current_pid == Some(pid) {
-                        guard.base_url = Some(base_url.clone());
-                        guard.health_url = Some(meta.health_url);
-                        guard.pid = Some(meta.pid);
-                        should_navigate = true;
+                let committed = sidecar.0.lock().unwrap().commit_owned_ready(
+                    pid,
+                    meta.pid,
+                    base_url.clone(),
+                    meta.health_url,
+                );
+                match committed {
+                    Ok(()) => {
+                        let view = take_launch_view(&handle);
+                        navigate_to_view(&handle, &base_url, view.as_deref());
                     }
-                }
-
-                if should_navigate {
-                    let view = take_launch_view(&handle);
-                    navigate_to_view(&handle, &base_url, view.as_deref());
+                    Err(err) => {
+                        // A stop/restart cancelled the spawn; that path owns
+                        // the outcome and already killed the child.
+                        eprintln!("music-dl: initial sidecar spawn did not commit: {err}");
+                    }
                 }
             }
             Err(err) => {
-                if let Some(sidecar) = handle.try_state::<Sidecar>() {
-                    let mut guard = sidecar.0.lock().unwrap();
-                    let current_pid = guard.child.as_ref().map(|child| child.pid());
-                    if guard.owns_child && current_pid == Some(pid) {
-                        if let Some(child) = guard.child.take() {
-                            let _ = kill_owned_sidecar(child);
-                        }
-                        guard.base_url = None;
-                        guard.health_url = None;
-                        guard.pid = None;
-                        guard.owns_child = false;
-                    }
+                let cancelled = sidecar.0.lock().unwrap().cancel_spawn(pid);
+                if let Some(child) = cancelled {
+                    let _ = kill_owned_sidecar(child);
+                    show_loading_error(&handle, &err);
                 }
-
-                show_loading_error(&handle, &err);
+                // Otherwise the spawn was cancelled by stop/restart; no error.
             }
         }
     });
@@ -922,49 +1074,110 @@ fn launch_initial_sidecar(handle: tauri::AppHandle) {
 
 // ── Sidecar lifecycle commands ───────────────────────────────────────────────
 
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+struct SidecarStatus {
+    /// Backward-compatible readiness flag: health endpoint answered ready.
+    ready: bool,
+    /// Explicit lifecycle phase: stopped | spawning | owned_ready | adopted_external.
+    phase: &'static str,
+    /// Whether the health endpoint is answering ready right now.
+    healthy: bool,
+    /// Whether the desktop shell owns the server process.
+    owned: bool,
+}
+
+fn sidecar_status_snapshot(state: &SidecarState) -> SidecarStatus {
+    let healthy = state.health_url().map(health_url_is_ready).unwrap_or(false);
+    SidecarStatus {
+        ready: healthy,
+        phase: state.phase_name(),
+        healthy,
+        owned: state.is_owned(),
+    }
+}
+
+fn stop_sidecar_state(state: &mut SidecarState) -> Result<(), String> {
+    match &state.phase {
+        SidecarPhase::Stopped => Err("Sidecar is not running".into()),
+        SidecarPhase::AdoptedExternal {
+            owns_child: false, ..
+        } => Err("Daemon is external".into()),
+        _ => shutdown_owned_sidecar(state),
+    }
+}
+
+fn spawn_owned_sidecar(
+    app: &tauri::AppHandle,
+    sidecar: &Mutex<SidecarState>,
+    replace: bool,
+) -> Result<(), String> {
+    {
+        let mut guard = sidecar.lock().unwrap();
+        guard.reserve_spawn(replace)?;
+    }
+
+    // Brief pause so a replaced server releases the port before we respawn.
+    thread::sleep(Duration::from_millis(500));
+
+    let child = match spawn_sidecar(app) {
+        Ok(child) => child,
+        Err(err) => {
+            sidecar.lock().unwrap().abandon_reservation();
+            return Err(err);
+        }
+    };
+    let pid = child.pid();
+
+    let registered = {
+        let mut guard = sidecar.lock().unwrap();
+        guard.register_spawned_child(child)
+    };
+    if let Err(child) = registered {
+        let _ = kill_owned_sidecar(child);
+        return Err("Sidecar start was cancelled".into());
+    }
+
+    let meta = match wait_for_ready_metadata(Some(pid)) {
+        Ok(meta) => meta,
+        Err(err) => {
+            let cancelled = sidecar.lock().unwrap().cancel_spawn(pid);
+            if let Some(child) = cancelled {
+                let _ = kill_owned_sidecar(child);
+            }
+            return Err(err);
+        }
+    };
+
+    let base_url = match metadata_base_url(&meta) {
+        Ok(base_url) => base_url,
+        Err(err) => {
+            let cancelled = sidecar.lock().unwrap().cancel_spawn(pid);
+            if let Some(child) = cancelled {
+                let _ = kill_owned_sidecar(child);
+            }
+            return Err(err);
+        }
+    };
+
+    let mut guard = sidecar.lock().unwrap();
+    guard.commit_owned_ready(pid, meta.pid, base_url, meta.health_url)
+}
+
 #[tauri::command]
-fn sidecar_status(sidecar: tauri::State<'_, Sidecar>) -> bool {
+fn sidecar_status(sidecar: tauri::State<'_, Sidecar>) -> SidecarStatus {
     let guard = sidecar.0.lock().unwrap();
-    sidecar_state_is_ready(&guard)
+    sidecar_status_snapshot(&guard)
 }
 
 #[tauri::command]
 fn stop_sidecar(sidecar: tauri::State<'_, Sidecar>) -> Result<(), String> {
     let mut guard = sidecar.0.lock().unwrap();
-
-    if guard.health_url.is_some() && !guard.owns_child {
-        return Err("Daemon is external".into());
-    }
-
-    if !guard.owns_child || (guard.child.is_none() && guard.pid.is_none()) {
-        return Err("Sidecar is not running".into());
-    }
-
-    shutdown_owned_sidecar(&mut guard)
+    stop_sidecar_state(&mut guard)
 }
 
 #[tauri::command]
 fn start_sidecar(app: tauri::AppHandle, sidecar: tauri::State<'_, Sidecar>) -> Result<(), String> {
-    {
-        let mut guard = sidecar.0.lock().unwrap();
-        if sidecar_state_is_ready(&guard) {
-            return Err("Daemon is already running".into());
-        }
-
-        let _ = shutdown_owned_sidecar(&mut guard);
-        guard.base_url = None;
-        guard.health_url = None;
-        guard.pid = None;
-        guard.owns_child = false;
-    }
-
-    thread::sleep(Duration::from_millis(500));
-
-    let state = spawn_and_wait_for_sidecar(&app)?;
-    let mut guard = sidecar.0.lock().unwrap();
-    *guard = state;
-
-    Ok(())
+    spawn_owned_sidecar(&app, &sidecar.0, false)
 }
 
 #[tauri::command]
@@ -972,27 +1185,7 @@ fn restart_sidecar(
     app: tauri::AppHandle,
     sidecar: tauri::State<'_, Sidecar>,
 ) -> Result<(), String> {
-    {
-        let mut guard = sidecar.0.lock().unwrap();
-        if guard.health_url.is_some() && !guard.owns_child {
-            return Err("Daemon is external".into());
-        }
-
-        let _ = shutdown_owned_sidecar(&mut guard);
-        guard.base_url = None;
-        guard.health_url = None;
-        guard.pid = None;
-        guard.owns_child = false;
-    }
-
-    // Brief pause so the port is freed before we respawn
-    thread::sleep(Duration::from_millis(500));
-
-    let state = spawn_and_wait_for_sidecar(&app)?;
-    let mut guard = sidecar.0.lock().unwrap();
-    *guard = state;
-
-    Ok(())
+    spawn_owned_sidecar(&app, &sidecar.0, true)
 }
 
 // ── App entry ────────────────────────────────────────────────────────────────
@@ -1252,20 +1445,22 @@ mod tests {
 
     #[test]
     fn updater_shutdown_uses_shared_owned_sidecar_cleanup() {
-        let mut state = SidecarState {
-            child: None,
-            pid: None,
-            base_url: Some("http://127.0.0.1:8766".to_string()),
-            health_url: Some("http://127.0.0.1:8766/api/server/health".to_string()),
-            owns_child: true,
-        };
+        let mut state = SidecarState::default();
+        state
+            .adopt_external(AdoptedServer {
+                pid: 4242,
+                base_url: "http://127.0.0.1:8766".to_string(),
+                health_url: "http://127.0.0.1:8766/api/server/health".to_string(),
+                owns_child: false,
+            })
+            .unwrap();
 
         shutdown_owned_sidecar(&mut state).unwrap();
 
-        assert!(state.child.is_none());
-        assert!(state.base_url.is_none());
-        assert!(state.health_url.is_none());
-        assert!(!state.owns_child);
+        assert_eq!(state.phase_name(), "stopped");
+        assert!(state.base_url().is_none());
+        assert!(state.health_url().is_none());
+        assert!(!state.is_owned());
 
         let updater_source = include_str!("updater.rs");
         assert!(updater_source.contains("shutdown_owned_sidecar(&mut guard)"));
@@ -1283,9 +1478,14 @@ mod tests {
             mode: SIDECAR_MODE.to_string(),
             version: Some("1.8.0".to_string()),
         };
-        let state = state_from_external_metadata(tauri).unwrap();
-        assert!(state.owns_child);
-        assert_eq!(state.pid, Some(4242));
+        let server = adopted_from_metadata(tauri).unwrap();
+        assert!(server.owns_child);
+        assert_eq!(server.pid, 4242);
+        let mut state = SidecarState::default();
+        state.adopt_external(server).unwrap();
+        assert_eq!(state.phase_name(), "adopted_external");
+        assert!(state.is_owned());
+        assert_eq!(state.base_url(), Some("http://127.0.0.1:8766"));
 
         let browser = DaemonMetadata {
             app: APP_NAME.to_string(),
@@ -1296,9 +1496,9 @@ mod tests {
             mode: BROWSER_MODE.to_string(),
             version: Some("1.8.0".to_string()),
         };
-        let state = state_from_external_metadata(browser).unwrap();
-        assert!(!state.owns_child);
-        assert_eq!(state.pid, Some(4242));
+        let server = adopted_from_metadata(browser).unwrap();
+        assert!(!server.owns_child);
+        assert_eq!(server.pid, 4242);
     }
 
     #[test]
@@ -1448,5 +1648,290 @@ mod tests {
             "music-dl-server-old",
             own_dir
         ));
+    }
+
+    // ── Sidecar lifecycle state machine ──────────────────────────────────────
+
+    fn adopted_server(port: u16, owns_child: bool) -> AdoptedServer {
+        AdoptedServer {
+            pid: 4242,
+            base_url: format!("http://127.0.0.1:{port}"),
+            health_url: format!("http://127.0.0.1:{port}/api/server/health"),
+            owns_child,
+        }
+    }
+
+    /// Port 1 on loopback is closed, so health probes fail fast.
+    fn closed_health_url() -> String {
+        "http://127.0.0.1:1/api/server/health".to_string()
+    }
+
+    fn fake_ready_health_server() -> (u16, thread::JoinHandle<()>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handle = thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 512];
+                let _ = stream.read(&mut buf);
+                let body = r#"{"app":"music-dl","status":"ready"}"#;
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(response.as_bytes());
+            }
+        });
+        (port, handle)
+    }
+
+    #[test]
+    fn legal_transitions_stopped_to_spawning_and_adopted() {
+        let mut state = SidecarState::default();
+        assert_eq!(state.phase_name(), "stopped");
+
+        state.reserve_spawn(false).unwrap();
+        assert_eq!(state.phase_name(), "spawning");
+        assert!(state.is_owned());
+        assert!(state.base_url().is_none());
+
+        stop_sidecar_state(&mut state).unwrap();
+        assert_eq!(state.phase_name(), "stopped");
+
+        state
+            .adopt_external(AdoptedServer {
+                pid: 4242,
+                base_url: "http://127.0.0.1:8766".to_string(),
+                health_url: closed_health_url(),
+                owns_child: false,
+            })
+            .unwrap();
+        assert_eq!(state.phase_name(), "adopted_external");
+        assert_eq!(state.base_url(), Some("http://127.0.0.1:8766"));
+        assert!(!state.is_owned());
+
+        // Restart-style reserve from Stopped is legal.
+        let mut stopped = SidecarState::default();
+        stopped.reserve_spawn(true).unwrap();
+        assert_eq!(stopped.phase_name(), "spawning");
+    }
+
+    #[test]
+    fn illegal_transitions_are_rejected() {
+        let mut state = SidecarState::default();
+
+        // No spawn can be committed without a registered child.
+        assert_eq!(
+            state
+                .commit_owned_ready(7, 7, "http://127.0.0.1:1".to_string(), closed_health_url())
+                .unwrap_err(),
+            "Sidecar start was cancelled"
+        );
+        assert!(state.cancel_spawn(7).is_none());
+
+        // Adopting a server while a spawn is in flight is rejected.
+        state.reserve_spawn(false).unwrap();
+        assert_eq!(
+            state.adopt_external(adopted_server(1, false)).unwrap_err(),
+            "Sidecar lifecycle is busy"
+        );
+        assert_eq!(state.phase_name(), "spawning");
+
+        // A second start/restart while spawning is rejected, not a kill.
+        assert_eq!(
+            state.reserve_spawn(false).unwrap_err(),
+            "Sidecar is already starting"
+        );
+        assert_eq!(
+            state.reserve_spawn(true).unwrap_err(),
+            "Sidecar is already starting"
+        );
+        assert_eq!(state.phase_name(), "spawning");
+
+        // A reservation with no registered child cannot be committed.
+        assert_eq!(
+            state
+                .commit_owned_ready(7, 7, "http://127.0.0.1:1".to_string(), closed_health_url())
+                .unwrap_err(),
+            "Sidecar start was cancelled"
+        );
+
+        // Adopting over an already-adopted server is rejected.
+        let mut adopted = SidecarState::default();
+        adopted.adopt_external(adopted_server(1, false)).unwrap();
+        assert_eq!(
+            adopted
+                .adopt_external(adopted_server(1, false))
+                .unwrap_err(),
+            "Sidecar lifecycle is busy"
+        );
+
+        // An external browser server cannot be started over or restarted.
+        assert_eq!(
+            adopted.reserve_spawn(false).unwrap_err(),
+            "Daemon is external"
+        );
+        assert_eq!(
+            adopted.reserve_spawn(true).unwrap_err(),
+            "Daemon is external"
+        );
+        assert_eq!(adopted.phase_name(), "adopted_external");
+    }
+
+    #[test]
+    fn boot_spawn_vs_start_race_losing_path_errors_cleanly() {
+        let mut state = SidecarState::default();
+        // Boot thread wins the reservation.
+        state.reserve_spawn(false).unwrap();
+
+        // start_sidecar and restart_sidecar now lose with a clear error.
+        assert_eq!(
+            state.reserve_spawn(false).unwrap_err(),
+            "Sidecar is already starting"
+        );
+        assert_eq!(
+            state.reserve_spawn(true).unwrap_err(),
+            "Sidecar is already starting"
+        );
+
+        // The boot reservation is intact and can still be committed.
+        assert!(state
+            .commit_owned_ready(7, 7, "http://127.0.0.1:1".to_string(), closed_health_url())
+            .is_err());
+        assert_eq!(state.phase_name(), "spawning");
+    }
+
+    #[test]
+    fn stop_during_boot_spawn_cancels_commit_without_dropping_the_child() {
+        let mut state = SidecarState::default();
+        state.reserve_spawn(false).unwrap();
+
+        // Stop during Spawning transitions to Stopped.
+        stop_sidecar_state(&mut state).unwrap();
+        assert_eq!(state.phase_name(), "stopped");
+
+        // The boot thread's late commit is rejected rather than overwriting.
+        assert_eq!(
+            state
+                .commit_owned_ready(7, 7, "http://127.0.0.1:1".to_string(), closed_health_url())
+                .unwrap_err(),
+            "Sidecar start was cancelled"
+        );
+        assert_eq!(state.phase_name(), "stopped");
+        assert!(state.cancel_spawn(7).is_none());
+    }
+
+    #[test]
+    fn stop_from_each_phase() {
+        // Stopped.
+        let mut state = SidecarState::default();
+        assert_eq!(
+            stop_sidecar_state(&mut state).unwrap_err(),
+            "Sidecar is not running"
+        );
+        assert_eq!(state.phase_name(), "stopped");
+
+        // Spawning.
+        state.reserve_spawn(false).unwrap();
+        stop_sidecar_state(&mut state).unwrap();
+        assert_eq!(state.phase_name(), "stopped");
+
+        // AdoptedExternal, browser server (not owned): refused.
+        state.adopt_external(adopted_server(1, false)).unwrap();
+        assert_eq!(
+            stop_sidecar_state(&mut state).unwrap_err(),
+            "Daemon is external"
+        );
+        assert_eq!(state.phase_name(), "adopted_external");
+
+        // AdoptedExternal, owned tauri sidecar: kills the adopted pid.
+        #[cfg(not(windows))]
+        {
+            let mut sleeper = std::process::Command::new("sleep")
+                .arg("30")
+                .spawn()
+                .unwrap();
+            let mut state = SidecarState::default();
+            state
+                .adopt_external(AdoptedServer {
+                    pid: sleeper.id(),
+                    base_url: "http://127.0.0.1:1".to_string(),
+                    health_url: closed_health_url(),
+                    owns_child: true,
+                })
+                .unwrap();
+
+            stop_sidecar_state(&mut state).unwrap();
+            assert_eq!(state.phase_name(), "stopped");
+
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                if sleeper.try_wait().unwrap().is_some() {
+                    break;
+                }
+                if Instant::now() > deadline {
+                    let _ = sleeper.kill();
+                    panic!("adopted pid was not terminated by stop");
+                }
+                thread::sleep(Duration::from_millis(50));
+            }
+        }
+    }
+
+    #[test]
+    fn status_distinguishes_stopped_spawning_and_unhealthy() {
+        let state = SidecarState::default();
+        assert_eq!(
+            sidecar_status_snapshot(&state),
+            SidecarStatus {
+                ready: false,
+                phase: "stopped",
+                healthy: false,
+                owned: false,
+            }
+        );
+
+        let mut state = SidecarState::default();
+        state.reserve_spawn(false).unwrap();
+        assert_eq!(
+            sidecar_status_snapshot(&state),
+            SidecarStatus {
+                ready: false,
+                phase: "spawning",
+                healthy: false,
+                owned: true,
+            }
+        );
+
+        // Adopted server whose health endpoint is down: phase and health differ.
+        let mut state = SidecarState::default();
+        state.adopt_external(adopted_server(1, false)).unwrap();
+        assert_eq!(
+            sidecar_status_snapshot(&state),
+            SidecarStatus {
+                ready: false,
+                phase: "adopted_external",
+                healthy: false,
+                owned: false,
+            }
+        );
+    }
+
+    #[test]
+    fn status_reports_ready_when_health_answers() {
+        let (port, handle) = fake_ready_health_server();
+        let mut state = SidecarState::default();
+        state.adopt_external(adopted_server(port, false)).unwrap();
+
+        assert_eq!(
+            sidecar_status_snapshot(&state),
+            SidecarStatus {
+                ready: true,
+                phase: "adopted_external",
+                healthy: true,
+                owned: false,
+            }
+        );
+        handle.join().unwrap();
     }
 }

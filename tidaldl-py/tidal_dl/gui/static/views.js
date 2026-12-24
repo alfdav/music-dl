@@ -6891,10 +6891,8 @@ async function _resetTidalConnection(container) {
   try {
     await api('/auth/reset', { method: 'POST' });
     _setRemotePlaybackUnavailable(false);
-    if (_loginPoll) {
-      clearInterval(_loginPoll);
-      _loginPoll = null;
-    }
+    _clearLoginPoll();
+    _setLoginState('idle');
     _dismissDeviceCodeModal();
     await loadAuthStatus(container);
     await refreshStatusLights();

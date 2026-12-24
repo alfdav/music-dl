@@ -1,10 +1,22 @@
 """Download history and job queue."""
 
+import logging
+
+from tidal_dl.helper.job_status import (
+    ACTIVE_JOB_STATUS_SQL,
+    ACTIVE_JOB_STATUS_VALUES,
+    CANCELLABLE_JOB_STATUS_SQL,
+    IN_PROGRESS_JOB_STATUS_SQL,
+    IN_PROGRESS_JOB_STATUS_VALUES,
+    JobStatus,
+    can_transition,
+    is_irrevocable_upgrade_indexing,
+)
 from tidal_dl.helper.library_db._common import *
 
-_ACTIVE_JOB_STATUSES = ("running", "indexing", "retrying", "paused")
+logger = logging.getLogger("music-dl.library_db")
+
 _FAILED_JOB_STATUSES = ("error", "unavailable", "interrupted")
-_TRACKED_JOB_STATUSES = ("queued", *_ACTIVE_JOB_STATUSES)
 
 
 def read_download_queue_diagnostics(
@@ -18,23 +30,23 @@ def read_download_queue_diagnostics(
     ``idx_download_jobs_status_created`` instead of scanning job history.
     Returns counts and timestamps only; never job payloads.
     """
-    placeholders = ", ".join("?" for _ in _TRACKED_JOB_STATUSES)
+    placeholders = ", ".join("?" for _ in ACTIVE_JOB_STATUS_VALUES)
     counts = {
         row["status"]: int(row["count"])
         for row in conn.execute(
             f"""SELECT status, COUNT(*) AS count FROM download_jobs
                 WHERE status IN ({placeholders}) GROUP BY status""",
-            _TRACKED_JOB_STATUSES,
+            ACTIVE_JOB_STATUS_VALUES,
         )
     }
     oldest_queued = conn.execute(
         "SELECT MIN(created_at) FROM download_jobs WHERE status = 'queued'"
     ).fetchone()[0]
-    active_placeholders = ", ".join("?" for _ in _ACTIVE_JOB_STATUSES)
+    active_placeholders = ", ".join("?" for _ in IN_PROGRESS_JOB_STATUS_VALUES)
     oldest_active = conn.execute(
         f"""SELECT MIN(started_at) FROM download_jobs
             WHERE status IN ({active_placeholders})""",
-        _ACTIVE_JOB_STATUSES,
+        IN_PROGRESS_JOB_STATUS_VALUES,
     ).fetchone()[0]
     failure_counts: dict[str, int] = {}
     last_failure_at = None
@@ -169,9 +181,9 @@ class DownloadsMixin:
         now = time.time()
         with self.write_transaction(immediate=True):
             active = self._conn.execute(
-                """SELECT 1 FROM download_jobs
+                f"""SELECT 1 FROM download_jobs
                    WHERE track_id = ?
-                     AND status IN ('queued', 'running', 'indexing', 'retrying', 'paused')
+                     AND status IN {ACTIVE_JOB_STATUS_SQL}
                    LIMIT 1""",
                 (track_id,),
             ).fetchone()
@@ -210,19 +222,61 @@ class DownloadsMixin:
         return dict(row) if row else None
 
     def update_download_job(self, job_id: int, **fields) -> None:
-        """Update allowed fields on one download job."""
+        """Update allowed fields on one download job.
+
+        Low-level setter used for seeding/diagnostics; it validates that any
+        requested status is a known ``JobStatus`` but does not enforce the
+        transition table. State-machine writes go through the guarded helpers
+        (``update_download_job_if_active``, ``complete_download_job``,
+        ``claim_next_download_job``).
+        """
         assert self._conn
         if not fields:
             return
         unknown = set(fields) - DOWNLOAD_JOB_FIELDS
         if unknown:
             raise ValueError(f"Unknown download job fields: {sorted(unknown)}")
+        if "status" in fields:
+            JobStatus(fields["status"])
         assignments = ", ".join(f"{key} = ?" for key in fields)
         with self.write_transaction():
             self._conn.execute(
                 f"UPDATE download_jobs SET {assignments} WHERE id = ?",
                 (*fields.values(), job_id),
             )
+
+    def _guard_status_transition(
+        self, job_id: int, new_status: str, *, allow_missing: bool = False
+    ) -> bool:
+        """Return True when the current row may legally move to *new_status*."""
+        assert self._conn
+        row = self._conn.execute(
+            "SELECT status, kind FROM download_jobs WHERE id = ?",
+            (job_id,),
+        ).fetchone()
+        if row is None:
+            return allow_missing
+        current_status = row["status"]
+        if current_status == new_status:
+            return True
+        if not can_transition(current_status, new_status):
+            logger.warning(
+                "Refusing illegal download job transition %s -> %s for job %s",
+                current_status,
+                new_status,
+                job_id,
+            )
+            return False
+        if new_status == JobStatus.CANCELLED.value and is_irrevocable_upgrade_indexing(
+            row["kind"], current_status
+        ):
+            logger.warning(
+                "Refusing to cancel irrevocable upgrade job %s at %s",
+                job_id,
+                current_status,
+            )
+            return False
+        return True
 
     def update_download_job_if_active(self, job_id: int, **fields) -> bool:
         """Conditionally update one job only while it remains in an active state."""
@@ -232,13 +286,20 @@ class DownloadsMixin:
         unknown = set(fields) - DOWNLOAD_JOB_FIELDS
         if unknown:
             raise ValueError(f"Unknown download job fields: {sorted(unknown)}")
+        new_status = fields.get("status")
+        if new_status is not None:
+            JobStatus(new_status)
         assignments = ", ".join(f"{key} = ?" for key in fields)
         with self.write_transaction(immediate=True):
+            if new_status is not None and not self._guard_status_transition(
+                job_id, str(new_status)
+            ):
+                return False
             cur = self._conn.execute(
                 f"""UPDATE download_jobs
                     SET {assignments}
                     WHERE id = ?
-                      AND status IN ('queued', 'running', 'indexing', 'retrying', 'paused')""",
+                      AND status IN {ACTIVE_JOB_STATUS_SQL}""",
                 (*fields.values(), job_id),
             )
             return cur.rowcount == 1
@@ -267,10 +328,13 @@ class DownloadsMixin:
         or finalized before this transaction acquired the write lock.
         """
         assert self._conn
+        JobStatus(job_status)
         actual_finished = time.time() if finished_at is None else finished_at
         with self.write_transaction(immediate=True):
+            if not self._guard_status_transition(job_id, str(job_status)):
+                return False
             cur = self._conn.execute(
-                """UPDATE download_jobs
+                f"""UPDATE download_jobs
                    SET status = ?,
                        progress = ?,
                        quality = COALESCE(?, quality),
@@ -278,7 +342,7 @@ class DownloadsMixin:
                        error = ?,
                        finished_at = ?
                    WHERE id = ?
-                     AND status IN ('queued', 'running', 'indexing', 'retrying', 'paused')""",
+                     AND status IN {ACTIVE_JOB_STATUS_SQL}""",
                 (
                     job_status,
                     progress,
@@ -327,6 +391,9 @@ class DownloadsMixin:
                 return None
 
             job_id = row["id"]
+            if not self._guard_status_transition(job_id, JobStatus.RUNNING.value):
+                self._conn.rollback()
+                return None
             cur = self._conn.execute(
                 """UPDATE download_jobs
                    SET status = 'running', started_at = COALESCE(started_at, ?)
@@ -349,9 +416,9 @@ class DownloadsMixin:
         now = time.time()
         with self.write_transaction():
             cur = self._conn.execute(
-                """UPDATE download_jobs
+                f"""UPDATE download_jobs
                    SET status = 'interrupted', finished_at = COALESCE(finished_at, ?)
-                   WHERE status IN ('running', 'indexing', 'retrying', 'paused')""",
+                   WHERE status IN {IN_PROGRESS_JOB_STATUS_SQL}""",
                 (now,),
             )
             return int(cur.rowcount)
@@ -360,9 +427,9 @@ class DownloadsMixin:
         """Return True if a track has active queued/running work."""
         assert self._conn
         row = self._conn.execute(
-            """SELECT 1 FROM download_jobs
+            f"""SELECT 1 FROM download_jobs
                WHERE track_id = ?
-                 AND status IN ('queued', 'running', 'indexing', 'retrying', 'paused')
+                 AND status IN {ACTIVE_JOB_STATUS_SQL}
                LIMIT 1""",
             (track_id,),
         ).fetchone()
@@ -372,8 +439,8 @@ class DownloadsMixin:
         """Return count of queued or in-progress jobs."""
         assert self._conn
         row = self._conn.execute(
-            """SELECT COUNT(*) FROM download_jobs
-               WHERE status IN ('queued', 'running', 'indexing', 'retrying', 'paused')"""
+            f"""SELECT COUNT(*) FROM download_jobs
+               WHERE status IN {ACTIVE_JOB_STATUS_SQL}"""
         ).fetchone()
         return int(row[0])
 
@@ -399,8 +466,8 @@ class DownloadsMixin:
             rows = self._conn.execute(
                 f"""SELECT id, track_id FROM download_jobs
                     WHERE track_id IN ({placeholders})
-                      AND status IN ('queued', 'running', 'indexing', 'retrying', 'paused')
-                      AND NOT (kind = 'upgrade' AND status = 'indexing')
+                      AND status IN {ACTIVE_JOB_STATUS_SQL}
+                      AND {CANCELLABLE_JOB_STATUS_SQL}
                     ORDER BY id""",
                 tuple(unique_ids),
             ).fetchall()
@@ -445,8 +512,8 @@ class DownloadsMixin:
                 )
             active_rows = self._conn.execute(
                 f"""SELECT id, track_id FROM download_jobs
-                    WHERE status IN ('running', 'indexing', 'retrying', 'paused')
-                      AND NOT (kind = 'upgrade' AND status = 'indexing')
+                    WHERE status IN {IN_PROGRESS_JOB_STATUS_SQL}
+                      AND {CANCELLABLE_JOB_STATUS_SQL}
                       AND id IN ({placeholders})
                     ORDER BY id""",
                 tuple(unique_ids),
@@ -478,8 +545,8 @@ class DownloadsMixin:
                 )
             active_rows = self._conn.execute(
                 f"""SELECT DISTINCT track_id FROM download_jobs
-                    WHERE status IN ('running', 'indexing', 'retrying', 'paused')
-                      AND NOT (kind = 'upgrade' AND status = 'indexing')
+                    WHERE status IN {IN_PROGRESS_JOB_STATUS_SQL}
+                      AND {CANCELLABLE_JOB_STATUS_SQL}
                       AND track_id IN ({placeholders})""",
                 tuple(unique_ids),
             ).fetchall()
@@ -505,22 +572,43 @@ class DownloadsMixin:
         with self.write_transaction(immediate=True):
             if max_job_id is not None:
                 cur = self._conn.execute(
-                    """UPDATE download_jobs
+                    f"""UPDATE download_jobs
                        SET status = 'cancelled', finished_at = ?
                        WHERE id <= ?
-                         AND status IN ('queued', 'running', 'indexing', 'retrying', 'paused')
-                         AND NOT (kind = 'upgrade' AND status = 'indexing')""",
+                         AND status IN {ACTIVE_JOB_STATUS_SQL}
+                         AND {CANCELLABLE_JOB_STATUS_SQL}""",
                     (now, int(max_job_id)),
                 )
             else:
                 cur = self._conn.execute(
-                    """UPDATE download_jobs
+                    f"""UPDATE download_jobs
                        SET status = 'cancelled', finished_at = ?
-                       WHERE status IN ('queued', 'running', 'indexing', 'retrying', 'paused')
-                         AND NOT (kind = 'upgrade' AND status = 'indexing')""",
+                       WHERE status IN {ACTIVE_JOB_STATUS_SQL}
+                         AND {CANCELLABLE_JOB_STATUS_SQL}""",
                     (now,),
                 )
             return int(cur.rowcount)
+
+    def has_cancellable_download_jobs(self, *, max_job_id: int | None = None) -> bool:
+        """Return True when any job within *max_job_id* is still cancellable."""
+        assert self._conn
+        if max_job_id is not None:
+            row = self._conn.execute(
+                f"""SELECT 1 FROM download_jobs
+                   WHERE id <= ?
+                     AND status IN {ACTIVE_JOB_STATUS_SQL}
+                     AND {CANCELLABLE_JOB_STATUS_SQL}
+                   LIMIT 1""",
+                (int(max_job_id),),
+            ).fetchone()
+        else:
+            row = self._conn.execute(
+                f"""SELECT 1 FROM download_jobs
+                   WHERE status IN {ACTIVE_JOB_STATUS_SQL}
+                     AND {CANCELLABLE_JOB_STATUS_SQL}
+                   LIMIT 1"""
+            ).fetchone()
+        return row is not None
 
     def download_queue_diagnostics(self, *, failed_since: float | None = None) -> dict:
         """Queue evidence for diagnostics; see :func:`read_download_queue_diagnostics`."""
@@ -531,8 +619,8 @@ class DownloadsMixin:
         """Return current running jobs and queued count for API snapshots."""
         assert self._conn
         rows = self._conn.execute(
-            """SELECT * FROM download_jobs
-               WHERE status IN ('running', 'indexing', 'retrying', 'paused')
+            f"""SELECT * FROM download_jobs
+               WHERE status IN {IN_PROGRESS_JOB_STATUS_SQL}
                ORDER BY created_at, id"""
         ).fetchall()
         queued = self._conn.execute(

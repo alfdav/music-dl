@@ -660,7 +660,21 @@ function loadTidalResetHelpers(deps = {}) {
 
   if (!helperSource) throw new Error('Tidal reset helpers not found');
 
-  return new Function(
+  let poll = deps.initialPoll === undefined ? 42 : deps.initialPoll;
+  const clearIntervalFn = deps.clearInterval || (() => {});
+  const clearLoginPoll = deps.clearLoginPoll || (() => {
+    if (poll) {
+      clearIntervalFn(poll);
+      poll = null;
+    }
+  });
+  const loginStateCalls = [];
+  const setLoginState = deps.setLoginState || (next => {
+    loginStateCalls.push(next);
+    return true;
+  });
+
+  const helpers = new Function(
     'api',
     'clearInterval',
     '_dismissDeviceCodeModal',
@@ -668,20 +682,23 @@ function loadTidalResetHelpers(deps = {}) {
     'refreshStatusLights',
     'toast',
     '_setRemotePlaybackUnavailable',
-    'initialPoll',
-    `let _loginPoll = initialPoll;
-${helperSource[0]}
-return { _authStateCanReset, _resetTidalConnection, getLoginPoll: () => _loginPoll };`,
+    '_clearLoginPoll',
+    '_setLoginState',
+    `${helperSource[0]}
+return { _authStateCanReset, _resetTidalConnection };`,
   )(
     deps.api || (async () => ({})),
-    deps.clearInterval || (() => {}),
+    clearIntervalFn,
     deps.dismiss || (() => {}),
     deps.loadAuthStatus || (async () => {}),
     deps.refreshStatusLights || (async () => {}),
     deps.toast || (() => {}),
     deps.clearRemote || (() => {}),
-    deps.initialPoll === undefined ? 42 : deps.initialPoll,
+    clearLoginPoll,
+    setLoginState,
   );
+
+  return { ...helpers, getLoginPoll: () => poll, loginStateCalls };
 }
 
 function wireTidalResetButton(deps = {}) {
@@ -859,6 +876,7 @@ describe('Tidal connection reset decisions', () => {
     expect(calls).toContainEqual(['refreshStatusLights']);
     expect(calls).toContainEqual(['toast', 'Tidal connection reset', 'success']);
     expect(helpers.getLoginPoll()).toBe(null);
+    expect(helpers.loginStateCalls).toEqual(['idle']);
   });
 
   test('failure keeps rendered status and reports error', async () => {

@@ -4141,9 +4141,11 @@ def test_race_upgrade_before_and_after_irrevocable_indexing(tmp_path):
         assert svc_b._cancelled_job_ids == set()
 
         # Reset status to running for normal execution through INDEXING -> DONE and verify no cancelled event.
+        # This is a test-only state rollback (indexing -> running is not a legal
+        # lifecycle transition), so it bypasses the guarded transition helper.
         db_r = svc_b._open_db()
         try:
-            db_r.update_download_job_if_active(job_b.id, status="running", progress=0)
+            db_r.update_download_job(job_b.id, status="running", progress=0)
         finally:
             db_r.close()
         retry_entered_b.set()  # already done for on_register_b
