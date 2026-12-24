@@ -30,7 +30,7 @@ IGNORED_PREFIXES = ("context/", "openspec/", ".claude/", ".superpowers/", ".docs
 
 # Completed/historical plans moved out of the live doc tree. They are not
 # instruction-bearing: their rules live in tests, so they are not audited.
-ARCHIVED_PREFIXES = ("docs/plans/archive/",)
+ARCHIVED_PREFIXES = ("docs/plans/archive/", "tidaldl-py/docs/archive/")
 
 # Generated changelog noise: reported as excluded rather than audited.
 EXCLUDED_FILES = {
@@ -96,10 +96,14 @@ VERIFIED_MAPPINGS: tuple[tuple[str, str, tuple[int, ...], str], ...] = (
     ),
 )
 
-# A citing test file is mutation-proven only if it contains one of these
-# harness markers (a pure checker fed a synthetic violation and a control).
+# A citing test file is mutation-proven only if it contains an executable
+# harness marker: a checker test class, or an assert carrying a synthetic-
+# violation message. Bare prose ("Mutation-proof" in a docstring) does not
+# count.
 MUTATION_INDICATOR = re.compile(
-    r"Mutation-proof|TestCssContractCheckers|checker must reject|checker failed to flag",
+    r"\bclass\s+TestCssContractCheckers\b"
+    r"|\bassert\s[^;]{0,300}?,\s*\(?\s*[fFrRbB]{0,2}[\"'][^\"']*"
+    r"(?:checker must reject|checker failed to flag)",
     re.IGNORECASE,
 )
 

@@ -816,7 +816,7 @@
 
 **Root cause:** `.track-actions` is a 40px grid column holding both the source-tag and a 40px `.dl-btn`, with `display: flex` and no `gap`.
 
-**Prevention:** Flex-gap the actions cluster using the 12px track-row rhythm. Size the actions column for label + gap + icon (84px). Do not letter-space `tidal`. Cover with a CSS contract test.
+**Prevention:** Flex-gap the actions cluster using the 12px track-row rhythm. Size the actions column for label + gap + icon (84px). No extra letter-spacing on `.tidal-tag`; the shared `.source-tag` chip keeps its 0.5px tracking. Cover with a CSS contract test.
 
 ## 2026-08-31 — History stayed on the old card after a successful download
 

@@ -1,3 +1,8 @@
+"""Backend tests for local lyrics: tidaldl-py/docs/local-lyrics.md.
+
+Locks sidecar discovery and symlink exclusion in tidal_dl/gui/lyrics_local.py.
+"""
+
 from pathlib import Path
 
 
