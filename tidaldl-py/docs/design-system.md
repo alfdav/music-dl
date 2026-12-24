@@ -350,8 +350,8 @@ padding: 0;
 
 ## 8. Security Conventions
 
-- All user data flows through `textContent` / `textEl()` — never `innerHTML`
-- `innerHTML` only for static SVG icon constants
+- All user data flows through `textContent` / `textEl()` — never `innerHTML` (enforced by `find_innerhtml` in [`tests/test_agent_rules_static.py`](../../tests/test_agent_rules_static.py))
+- `innerHTML` only for static SVG icon constants (enforced by `test_innerhtml_allowlist_entries_are_static_and_current` in the same file)
 - CSRF token via `<meta name="csrf-token">`, sent as `X-CSRF-Token` header
 - Global 409 handler for operation-in-progress conflicts
 
@@ -364,6 +364,6 @@ padding: 0;
 3. **No new sections or labels.** Data gets fresher silently — no "This Week" / "All Time" headers.
 4. **Two formats only.** Image tiles (Format A) and stat tiles (Format B). Everything must be one or the other.
 5. **Symmetry is non-negotiable.** Visual balance calms anxiety. Never break it.
-6. **Audio path is sacred.** No Web Audio API, no signal processing — bit-perfect to DAC.
+6. **Audio path is sacred.** No Web Audio API, no signal processing — bit-perfect to DAC. (enforced by `find_webaudio` in [`tests/test_agent_rules_static.py`](../../tests/test_agent_rules_static.py))
 7. **Copy must sound human.** Warm, not mechanical or corporate.
-8. **No emoji as icons.** SVG only.
+8. **No emoji as icons.** SVG only. (enforced by `find_emoji_icons` in [`tests/test_agent_rules_static.py`](../../tests/test_agent_rules_static.py))

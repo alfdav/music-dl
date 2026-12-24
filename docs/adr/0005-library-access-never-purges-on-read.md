@@ -10,3 +10,5 @@ The GUI library access seam yields a live `LibraryDB` handle and never mutates r
 ## Consequences
 
 GUI routes, duplicates, and cleanup call `library_db()` and do not close the returned handle; `invalidate_library_db()` and `shutdown_library_db()` own cache lifecycle. Download workers and playlist sync remain caller-owned handles with their own close discipline. Tests that need purge call the maintenance operation directly.
+
+Enforced by: [`tidaldl-py/tests/test_adr_invariants.py`](../../tidaldl-py/tests/test_adr_invariants.py) (`TestAdr0005LibraryAccessNeverPurgesOnRead`).
