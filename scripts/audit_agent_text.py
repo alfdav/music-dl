@@ -55,7 +55,7 @@ VERIFIED_MAPPINGS: tuple[tuple[str, str, tuple[int, ...], str], ...] = (
     (
         "tests/test_agent_rules_static.py",
         "tidaldl-py/docs/backend-guide.md",
-        (832,),
+        (835,),
         "MUTATION-PROVEN",
     ),
     (

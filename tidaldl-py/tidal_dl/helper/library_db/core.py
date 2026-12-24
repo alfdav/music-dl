@@ -98,7 +98,7 @@ def _path_key_or_none(path: object) -> str | None:
 class LibraryDBCore:
     """Thin wrapper around a SQLite scan ledger."""
 
-    _SCHEMA_VERSION = 16
+    _SCHEMA_VERSION = 17
 
     def __init__(self, db_path: pathlib.Path) -> None:
         self._path = db_path
@@ -638,6 +638,78 @@ class LibraryDBCore:
                 """UPDATE scanned
                    SET audio_digest = NULL, audio_digest_kind = NULL
                    WHERE audio_digest_kind = 'stream_blake2b'"""
+            )
+
+        # v16 → v17: keep Grouping Decisions when a folder change rewrites the
+        # pair signatures. Store the album titles beside each pair and when the
+        # choice was made; legacy rows are backfilled from the current v3 and
+        # frozen v1 folderless signatures.
+        cols = {r["name"] for r in self._conn.execute(
+            "PRAGMA table_info(album_grouping_assessments)"
+        )}
+        for col, coltype in (
+            ("left_title", "TEXT"),
+            ("right_title", "TEXT"),
+            ("decided_at", "REAL"),
+        ):
+            if col not in cols:
+                self._conn.execute(
+                    f"ALTER TABLE album_grouping_assessments ADD COLUMN {col} {coltype}"
+                )
+        if prior_version < 17:
+            self._backfill_grouping_decision_titles()
+
+    def _backfill_grouping_decision_titles(self) -> None:
+        """Fill pre-v17 grouping assessment titles from their stored signatures."""
+        assert self._conn
+        assessment_cols = {
+            r["name"]
+            for r in self._conn.execute("PRAGMA table_info(album_grouping_assessments)")
+        }
+        if not {
+            "pair_key", "left_signature", "right_signature", "left_title", "right_title",
+        } <= assessment_cols:
+            return
+        scanned_cols = {
+            r["name"] for r in self._conn.execute("PRAGMA table_info(scanned)")
+        }
+        if not {"path", "album", "status", "missing_since"} <= scanned_cols:
+            return
+        from tidal_dl.helper import album_grouping
+        from tidal_dl.helper.library_scanner import visible_scanned_path_sql
+
+        rows = [
+            dict(row)
+            for row in self._conn.execute(
+                f"""SELECT * FROM scanned
+                    WHERE status != 'unreadable' AND missing_since IS NULL
+                      AND {visible_scanned_path_sql()}"""
+            )
+        ]
+        groups = album_grouping.build_local_album_groups(rows)
+        v3_titles = {group.signature: group.title for group in groups}
+        v1_titles = {
+            signature: title
+            for title, signature in album_grouping.folderless_signatures(groups).items()
+        }
+        pending = self._conn.execute(
+            """SELECT pair_key, left_signature, right_signature
+               FROM album_grouping_assessments
+               WHERE left_title IS NULL AND right_title IS NULL"""
+        ).fetchall()
+        for row in pending:
+            left_signature, right_signature = row["left_signature"], row["right_signature"]
+            if left_signature in v3_titles and right_signature in v3_titles:
+                left_title, right_title = v3_titles[left_signature], v3_titles[right_signature]
+            elif left_signature in v1_titles and right_signature in v1_titles:
+                left_title, right_title = v1_titles[left_signature], v1_titles[right_signature]
+            else:
+                continue
+            self._conn.execute(
+                """UPDATE album_grouping_assessments
+                   SET left_title = ?, right_title = ?
+                   WHERE pair_key = ?""",
+                (left_title, right_title, row["pair_key"]),
             )
 
     def check_alive(self) -> bool:

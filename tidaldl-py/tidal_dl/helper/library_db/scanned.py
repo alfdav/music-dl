@@ -129,30 +129,31 @@ class ScannedMixin:
         *,
         decision: str,
         canonical_title: str | None = None,
+        left_title: str | None = None,
+        right_title: str | None = None,
+        decided_at: float | None = None,
     ) -> bool:
         if decision not in {"group_together", "keep_separate"}:
             raise ValueError("Invalid grouping decision")
         assert self._conn
         cursor = self._conn.execute(
             """UPDATE album_grouping_assessments
-               SET user_decision = ?, canonical_title = ?
+               SET user_decision = ?,
+                   canonical_title = ?,
+                   left_title = COALESCE(?, left_title),
+                   right_title = COALESCE(?, right_title),
+                   decided_at = COALESCE(?, decided_at)
                WHERE pair_key = ?""",
             (
                 decision,
                 canonical_title if decision == "group_together" else None,
+                left_title,
+                right_title,
+                decided_at,
                 self.grouping_pair_key(left_signature, right_signature),
             ),
         )
         return cursor.rowcount == 1
-
-    def clear_grouping_decision(self, left_signature: str, right_signature: str) -> None:
-        assert self._conn
-        self._conn.execute(
-            """UPDATE album_grouping_assessments
-               SET user_decision = NULL, canonical_title = NULL
-               WHERE pair_key = ?""",
-            (self.grouping_pair_key(left_signature, right_signature),),
-        )
 
     def is_known(self, path: str) -> bool:
         """Return True if *path* has already been scanned."""

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from collections import Counter, defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -409,39 +410,74 @@ class ReleaseGallery:
             right_signature,
             decision=decision,
             canonical_title=canonical_title_value,
+            left_title=left.title,
+            right_title=right.title,
+            decided_at=time.time(),
         ):
             raise StaleAssessment("Grouping assessment is stale")
-        # A new choice replaces the one saved through v1.8.1; left in place, the
-        # old one would return when a folder change gives the pair new signatures.
-        replaced = self._folderless_decisions(tuple(groups.values())).get(frozenset({left.title, right.title}))
-        if replaced:
-            self.db.clear_grouping_decision(replaced["left_signature"], replaced["right_signature"])
         self.db.commit()
         # Full-library regroup is the commit point: a pair decision can change
         # components that transitively touch other Local Album Groups, so every
         # release_id stamp must be rewritten together.
         self.regroup()
 
-    def _folderless_decisions(
-        self, groups: Sequence[album_grouping.LocalAlbumGroup],
+    def _title_pair_decisions(
+        self,
+        groups: Sequence[album_grouping.LocalAlbumGroup],
     ) -> dict[frozenset[str], dict]:
-        """Assessments decided through v1.8.1, keyed by pair of album titles."""
-        decided = {
-            frozenset({row["left_signature"], row["right_signature"]}): row
-            for row in self.db.list_grouping_assessments()
-            if row.get("user_decision")
-        }
-        if not decided:
-            return {}
-        titles = {
-            signature: title
-            for title, signature in album_grouping.folderless_signatures(groups).items()
-        }
-        return {
-            frozenset(titles[signature] for signature in pair): row
-            for pair, row in decided.items()
-            if pair <= titles.keys()
-        }
+        """Decided assessments keyed by unordered pair of stored album titles.
+
+        A folder change rewrites the pair signatures, so the title pair is the
+        stable identity. The newest non-null ``decided_at`` wins; legacy rows
+        with a NULL timestamp apply only when no timed row exists for the pair.
+        A row is legacy folderless only when its signatures match the frozen
+        v1 folderless signatures of its titles: a migrated v3 row also has a
+        NULL timestamp, but it names one folder.
+        """
+        v1_signatures = album_grouping.folderless_signatures(groups)
+        by_pair: dict[frozenset[str], list[dict]] = defaultdict(list)
+        for row in self.db.list_grouping_assessments():
+            if not row.get("user_decision"):
+                continue
+            left_title = row.get("left_title")
+            right_title = row.get("right_title")
+            if not left_title or not right_title:
+                continue
+            v1_left = v1_signatures.get(left_title)
+            v1_right = v1_signatures.get(right_title)
+            legacy_folderless = (
+                v1_left is not None
+                and v1_right is not None
+                and frozenset({row["left_signature"], row["right_signature"]})
+                == frozenset({v1_left, v1_right})
+            )
+            by_pair[frozenset({left_title, right_title})].append({
+                **row,
+                "legacy_folderless": legacy_folderless,
+            })
+        resolved: dict[frozenset[str], dict] = {}
+        for pair, rows in by_pair.items():
+            timed = [row for row in rows if row.get("decided_at") is not None]
+            candidates = timed or rows
+            winner = max(candidates, key=lambda row: (
+                row.get("decided_at") if row.get("decided_at") is not None else -1.0,
+                row.get("evaluated_at") or 0.0,
+                row["pair_key"],
+            ))
+            if (
+                not winner["legacy_folderless"]
+                and winner.get("decided_at") is None
+                and any(
+                    row["legacy_folderless"]
+                    and row["user_decision"] == winner["user_decision"]
+                    for row in rows
+                )
+            ):
+                # The regroup copied a legacy decision onto the current v3 pair;
+                # it keeps the legacy folderless scope.
+                winner = {**winner, "legacy_folderless": True}
+            resolved[pair] = winner
+        return resolved
 
     def _build_cards(
         self,
@@ -458,21 +494,38 @@ class ReleaseGallery:
         stored_rows = {}
         pending_saves: list[tuple] = []
         # Only a whole-library build sees every folder an old signature covered.
-        carried = self._folderless_decisions(groups) if rows is None else {}
+        carried = self._title_pair_decisions(groups) if rows is None else {}
         title_counts = Counter(group.title for group in groups)
         for left, right in album_grouping.find_candidates(groups):
             stored = db.get_grouping_assessment(left.signature, right.signature)
+            direct = stored if stored and stored.get("user_decision") else None
+            candidate = carried.get(frozenset({left.title, right.title}))
             adopted = None
-            if not (stored and stored.get("user_decision")):
-                adopted = carried.get(frozenset({left.title, right.title}))
-                # One title now split across folders may hold separate editions,
-                # so an old "group" choice no longer says which one it meant.
-                if (
-                    adopted
-                    and adopted["user_decision"] == "group_together"
-                    and (title_counts[left.title] > 1 or title_counts[right.title] > 1)
+            if candidate is not None and candidate["pair_key"] != (direct or {}).get("pair_key"):
+                split_title = title_counts[left.title] > 1 or title_counts[right.title] > 1
+                carry = False
+                if candidate.get("legacy_folderless"):
+                    # Legacy folderless rows: keep_separate applies to every
+                    # folder; an old "group" choice no longer says which
+                    # folder it meant once one title spans several folders.
+                    if not (candidate["user_decision"] == "group_together" and split_title):
+                        carry = True
+                elif not split_title:
+                    # A folder-specific choice (new or migrated v3) names one
+                    # folder pair; do not spread it to another folder that now
+                    # shares a title.
+                    carry = True
+                # A timed choice beats a legacy direct row, and the newest timed
+                # choice wins when a folder change restored an older pair.
+                if carry and (
+                    direct is None
+                    or direct.get("decided_at") is None
+                    or (
+                        candidate.get("decided_at") is not None
+                        and candidate["decided_at"] >= direct["decided_at"]
+                    )
                 ):
-                    adopted = None
+                    adopted = candidate
             if adopted:
                 stored = {
                     **(stored or {}),
@@ -590,6 +643,9 @@ class ReleaseGallery:
                             right.signature,
                             decision=adopted["user_decision"],
                             canonical_title=adopted["canonical_title"],
+                            left_title=left.title,
+                            right_title=right.title,
+                            decided_at=adopted.get("decided_at"),
                         )
                 db.stamp_release_ids(stamp_cards)
         cards = tuple(

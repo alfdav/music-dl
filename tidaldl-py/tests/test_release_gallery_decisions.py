@@ -1,5 +1,7 @@
 """Grouping Decisions saved through v1.8.1 survive the folder-aware signatures."""
 
+import sqlite3
+
 import pytest
 
 from tidal_dl.helper import album_grouping
@@ -21,7 +23,7 @@ def db(tmp_path):
     library.close()
 
 
-def _add_album(db, title, folder):
+def _add_album(db, title, folder, *, isrc_prefix="USABC26"):
     for number in range(1, 6):
         db.record(
             f"/m/Zed/{folder}/{number:02d}.flac",
@@ -29,7 +31,7 @@ def _add_album(db, title, folder):
             artist="Zed",
             title=f"T{number}",
             album=title,
-            isrc=f"USABC26000{number:02d}",
+            isrc=f"{isrc_prefix}000{number:02d}",
             duration=180 + number,
             track_number=number,
             quality="44100Hz/16bit",
@@ -39,13 +41,44 @@ def _add_album(db, title, folder):
     db.commit()
 
 
+def _remove_album(db, folder):
+    for number in range(1, 6):
+        db.remove(f"/m/Zed/{folder}/{number:02d}.flac")
+    db.commit()
+
+
+def _rename_folder(db, title, old_folder, new_folder, *, isrc_prefix="USABC26"):
+    _remove_album(db, old_folder)
+    _add_album(db, title, new_folder, isrc_prefix=isrc_prefix)
+
+
+def _strip_v17_columns(db_path):
+    conn = sqlite3.connect(str(db_path))
+    try:
+        for column in ("left_title", "right_title", "decided_at"):
+            conn.execute(
+                f"ALTER TABLE album_grouping_assessments DROP COLUMN {column}"
+            )
+        conn.execute("PRAGMA user_version = 16")
+        conn.commit()
+    finally:
+        conn.close()
+
+
 def _save_v181_decision(db, decision, canonical_title=None):
     left, right = V181_SIGNATURES.values()
     db.save_grouping_assessment(
         left_signature=left, right_signature=right, score=50, outcome="review",
         evidence=[], vetoes=[], contradictions=[],
     )
-    assert db.set_grouping_decision(left, right, decision=decision, canonical_title=canonical_title)
+    assert db.set_grouping_decision(
+        left,
+        right,
+        decision=decision,
+        canonical_title=canonical_title,
+        left_title="Blue Nights",
+        right_title="Blue Nights!",
+    )
     db.commit()
 
 
@@ -150,3 +183,233 @@ def test_title_split_across_folders(db, decision, carried):
         if row["user_decision"] and {row["left_signature"], row["right_signature"]} <= current
     ]
     assert len(decided) == carried
+
+
+def test_group_together_stays_after_a_folder_rename(db):
+    _add_album(db, "Blue Nights", "a")
+    _add_album(db, "Blue Nights!", "c")
+    gallery = ReleaseGallery(db)
+    gallery.regroup()
+    left, right = (
+        group.signature for group in album_grouping.build_local_album_groups(db.all_tracks())
+    )
+    gallery.decide(left, right, "group_together", "Blue Nights")
+
+    _rename_folder(db, "Blue Nights", "a", "renamed")
+
+    cards = gallery.regroup()
+    assert _names(cards) == ["Blue Nights"]
+    assert {
+        assessment["user_decision"]
+        for card in cards
+        for assessment in card.assessments
+    } == {"group_together"}
+
+
+def test_keep_separate_stays_after_a_folder_rename(db):
+    _add_album(db, "Blue Nights", "a")
+    _add_album(db, "Blue Nights!", "c")
+    gallery = ReleaseGallery(db)
+    gallery.regroup()
+    left, right = (
+        group.signature for group in album_grouping.build_local_album_groups(db.all_tracks())
+    )
+    gallery.decide(left, right, "keep_separate")
+
+    _rename_folder(db, "Blue Nights", "a", "renamed")
+
+    cards = gallery.regroup()
+    assert _names(cards) == ["Blue Nights", "Blue Nights!"]
+    assert {
+        assessment["user_decision"]
+        for card in cards
+        for assessment in card.assessments
+    } == {"keep_separate"}
+
+
+def test_newer_choice_wins_after_tags_revert_and_folder_rename(db):
+    """Bugbot sequence: tags change, choose again, tags revert, rename folder."""
+    _add_album(db, "Blue Nights", "a", isrc_prefix="USABC26")
+    _add_album(db, "Blue Nights!", "c", isrc_prefix="USABC26")
+    _save_v181_decision(db, "group_together", "Blue Nights")
+    gallery = ReleaseGallery(db)
+    assert _names(gallery.regroup()) == ["Blue Nights"]
+
+    # Tags change, so the pair gets new signatures.
+    _remove_album(db, "a")
+    _remove_album(db, "c")
+    _add_album(db, "Blue Nights", "a", isrc_prefix="USXYZ26")
+    _add_album(db, "Blue Nights!", "c", isrc_prefix="USXYZ26")
+    gallery.regroup()
+
+    left, right = (
+        group.signature for group in album_grouping.build_local_album_groups(db.all_tracks())
+    )
+    gallery.decide(left, right, "keep_separate")
+
+    # Tags revert: the old signature pair returns with its legacy row.
+    _remove_album(db, "a")
+    _remove_album(db, "c")
+    _add_album(db, "Blue Nights", "a", isrc_prefix="USABC26")
+    _add_album(db, "Blue Nights!", "c", isrc_prefix="USABC26")
+    assert _names(gallery.regroup()) == ["Blue Nights", "Blue Nights!"]
+
+    _rename_folder(db, "Blue Nights", "a", "renamed")
+    assert _names(gallery.regroup()) == ["Blue Nights", "Blue Nights!"]
+
+
+def test_new_choice_is_not_carried_when_a_title_splits_across_folders(db):
+    _add_album(db, "Blue Nights", "a")
+    _add_album(db, "Blue Nights!", "c")
+    gallery = ReleaseGallery(db)
+    gallery.regroup()
+    left, right = (
+        group.signature for group in album_grouping.build_local_album_groups(db.all_tracks())
+    )
+    gallery.decide(left, right, "group_together", "Blue Nights")
+    assert len(gallery.regroup()) == 1
+
+    _add_album(db, "Blue Nights", "a2")
+    cards = gallery.regroup()
+
+    assert len(cards) == 2
+    groups = {
+        group.album_root_folder: group
+        for group in album_grouping.build_local_album_groups(db.all_tracks())
+    }
+    split_pair = db.get_grouping_assessment(
+        groups["/m/Zed/a2"].signature, groups["/m/Zed/c"].signature,
+    )
+    assert split_pair["user_decision"] is None
+
+
+def test_v16_migration_keeps_v181_choice_and_backfills_titles(tmp_path):
+    db_path = tmp_path / "v16-v181.db"
+    db = LibraryDB(db_path)
+    db.open()
+    _add_album(db, "Blue Nights", "a")
+    _add_album(db, "Blue Nights!", "c")
+    _save_v181_decision(db, "group_together", "Blue Nights")
+    db.add_favorite(path="/m/Zed/a/01.flac", artist="Zed", title="T1", album="Blue Nights")
+    db.increment_play("/m/Zed/a/01.flac")
+    db.commit()
+    db.close()
+
+    _strip_v17_columns(db_path)
+
+    migrated = LibraryDB(db_path)
+    migrated.open()
+    try:
+        rows = migrated.list_grouping_assessments()
+        assert len(rows) == 1
+        assert rows[0]["user_decision"] == "group_together"
+        assert rows[0]["canonical_title"] == "Blue Nights"
+        assert {rows[0]["left_title"], rows[0]["right_title"]} == {
+            "Blue Nights", "Blue Nights!",
+        }
+        assert rows[0]["decided_at"] is None
+        assert migrated.is_favorite(path="/m/Zed/a/01.flac")
+        assert migrated.get("/m/Zed/a/01.flac")["play_count"] == 1
+    finally:
+        migrated.close()
+
+    again = LibraryDB(db_path)
+    again.open()
+    try:
+        rows = again.list_grouping_assessments()
+        assert len(rows) == 1
+        assert {rows[0]["left_title"], rows[0]["right_title"]} == {
+            "Blue Nights", "Blue Nights!",
+        }
+        assert _names(ReleaseGallery(again).regroup()) == ["Blue Nights"]
+    finally:
+        again.close()
+
+
+def test_migrated_v3_keep_separate_does_not_spread_when_a_title_splits(tmp_path):
+    """A migrated 1.8.2 row names one folder pair, so it must not spread."""
+    db_path = tmp_path / "v16-v3-split.db"
+    db = LibraryDB(db_path)
+    db.open()
+    _add_album(db, "Blue Nights", "a")
+    _add_album(db, "Blue Nights!", "c")
+    gallery = ReleaseGallery(db)
+    gallery.regroup()
+    left, right = (
+        group.signature for group in album_grouping.build_local_album_groups(db.all_tracks())
+    )
+    gallery.decide(left, right, "keep_separate")
+    db.close()
+
+    _strip_v17_columns(db_path)
+
+    migrated = LibraryDB(db_path)
+    migrated.open()
+    try:
+        row = migrated.get_grouping_assessment(left, right)
+        assert row["decided_at"] is None
+
+        _add_album(migrated, "Blue Nights", "a2")
+        cards = ReleaseGallery(migrated).regroup()
+
+        assert _names(cards) == ["Blue Nights", "Blue Nights", "Blue Nights!"]
+        groups = {
+            group.album_root_folder: group
+            for group in album_grouping.build_local_album_groups(migrated.all_tracks())
+        }
+        split_pair = migrated.get_grouping_assessment(
+            groups["/m/Zed/a2"].signature, groups["/m/Zed/c"].signature,
+        )
+        assert split_pair["user_decision"] is None
+        original_pair = migrated.get_grouping_assessment(
+            groups["/m/Zed/a"].signature, groups["/m/Zed/c"].signature,
+        )
+        assert original_pair["user_decision"] == "keep_separate"
+    finally:
+        migrated.close()
+
+
+def test_v16_migration_keeps_v3_choice_and_backfills_titles(tmp_path):
+    db_path = tmp_path / "v16-v3.db"
+    db = LibraryDB(db_path)
+    db.open()
+    _add_album(db, "Blue Nights", "a")
+    _add_album(db, "Blue Nights!", "c")
+    gallery = ReleaseGallery(db)
+    gallery.regroup()
+    left, right = (
+        group.signature for group in album_grouping.build_local_album_groups(db.all_tracks())
+    )
+    gallery.decide(left, right, "keep_separate")
+    db.add_favorite(path="/m/Zed/a/01.flac", artist="Zed", title="T1", album="Blue Nights")
+    db.increment_play("/m/Zed/a/01.flac")
+    db.commit()
+    db.close()
+
+    _strip_v17_columns(db_path)
+
+    migrated = LibraryDB(db_path)
+    migrated.open()
+    try:
+        row = migrated.get_grouping_assessment(left, right)
+        assert row["user_decision"] == "keep_separate"
+        assert {row["left_title"], row["right_title"]} == {"Blue Nights", "Blue Nights!"}
+        assert row["decided_at"] is None
+        assert migrated.is_favorite(path="/m/Zed/a/01.flac")
+        assert migrated.get("/m/Zed/a/01.flac")["play_count"] == 1
+        assert _names(ReleaseGallery(migrated).regroup()) == [
+            "Blue Nights", "Blue Nights!",
+        ]
+    finally:
+        migrated.close()
+
+    again = LibraryDB(db_path)
+    again.open()
+    try:
+        rows = again.list_grouping_assessments()
+        assert len(rows) == 1
+        assert {rows[0]["left_title"], rows[0]["right_title"]} == {
+            "Blue Nights", "Blue Nights!",
+        }
+    finally:
+        again.close()

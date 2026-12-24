@@ -6,7 +6,7 @@ instead of a review. The doc anchors are:
 - ``tidaldl-py/docs/design-system.md:353-354`` — user data goes through
   ``textContent`` / ``textEl()``; ``innerHTML`` only for static SVG icon constants.
 - ``tidaldl-py/docs/design-system.md:367``, ``CONTRIBUTING.md:68``,
-  ``tidaldl-py/docs/backend-guide.md:832`` — no Web Audio API / signal processing.
+  ``tidaldl-py/docs/backend-guide.md:835`` — no Web Audio API / signal processing.
 - ``tidaldl-py/docs/design-system.md:369`` — no emoji pictographs as icons; typographic arrows/geometric glyphs are allowed.
 
 The checkers are pure functions over file text so they can be mutation-tested:
@@ -173,7 +173,7 @@ def find_webaudio(text: str) -> list[tuple[int, str]]:
     """Return (line, identifier) for every Web Audio API use outside comments.
 
     Enforces tidaldl-py/docs/design-system.md:367, CONTRIBUTING.md:68, and
-    tidaldl-py/docs/backend-guide.md:832.
+    tidaldl-py/docs/backend-guide.md:835.
     """
     stripped = _strip_js_comments(text)
     hits: list[tuple[int, str]] = []
@@ -273,7 +273,7 @@ def test_innerhtml_allowlist_entries_are_static_and_current():
 
 
 def test_static_files_have_no_webaudio():
-    """tidaldl-py/docs/design-system.md:367, CONTRIBUTING.md:68, backend-guide.md:832."""
+    """tidaldl-py/docs/design-system.md:367, CONTRIBUTING.md:68, backend-guide.md:835."""
     offenders: list[str] = []
     for path in _static_files():
         if path.suffix not in SCRIPT_SUFFIXES:

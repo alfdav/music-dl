@@ -1038,7 +1038,7 @@ class TestMigration:
         assert "audio_digest" in cols
         assert "audio_digest_kind" in cols
         assert "stream_audio_digest" in cols
-        assert LibraryDB._SCHEMA_VERSION == 16
+        assert LibraryDB._SCHEMA_VERSION == 17
         assert (
             db._conn.execute("PRAGMA user_version").fetchone()[0]
             == LibraryDB._SCHEMA_VERSION
@@ -1091,7 +1091,7 @@ class TestMigration:
             assert "audio_digest" in cols
             assert "audio_digest_kind" in cols
             assert "stream_audio_digest" in cols
-            assert db._conn.execute("PRAGMA user_version").fetchone()[0] == 16
+            assert db._conn.execute("PRAGMA user_version").fetchone()[0] == LibraryDB._SCHEMA_VERSION
             row = db.get("/nas/Album/01 Track.flac")
             assert row["metadata_source"] == "embedded"
             assert row["audio_digest"] is None
@@ -1105,7 +1105,7 @@ class TestMigration:
         db2 = LibraryDB(db_path)
         db2.open()
         try:
-            assert db2._conn.execute("PRAGMA user_version").fetchone()[0] == 16
+            assert db2._conn.execute("PRAGMA user_version").fetchone()[0] == LibraryDB._SCHEMA_VERSION
             row2 = db2.get("/nas/Album/01 Track.flac")
             assert row2["audio_digest"] is None
             assert row2["stream_audio_digest"] is None
@@ -1163,7 +1163,7 @@ class TestMigration:
             assert "audio_digest" in cols
             assert "audio_digest_kind" in cols
             assert "stream_audio_digest" in cols
-            assert db2._conn.execute("PRAGMA user_version").fetchone()[0] == 16
+            assert db2._conn.execute("PRAGMA user_version").fetchone()[0] == LibraryDB._SCHEMA_VERSION
             a = db2.get("/a.flac")
             assert a["metadata_source"] == "embedded"
             assert a["metadata_complete"] == 1
@@ -1213,7 +1213,7 @@ class TestMigration:
             cols = {r["name"] for r in db._conn.execute("PRAGMA table_info(scanned)")}
             assert "metadata_source" in cols
             assert "stream_audio_digest" in cols
-            assert db._conn.execute("PRAGMA user_version").fetchone()[0] == 16
+            assert db._conn.execute("PRAGMA user_version").fetchone()[0] == LibraryDB._SCHEMA_VERSION
             row = db.get("/nas/Album/01 Track.flac")
             assert row["audio_digest"] == "ab" * 16
             assert row["audio_digest_kind"] == "flac_md5"
@@ -1225,7 +1225,7 @@ class TestMigration:
         db2 = LibraryDB(db_path)
         db2.open()
         try:
-            assert db2._conn.execute("PRAGMA user_version").fetchone()[0] == 16
+            assert db2._conn.execute("PRAGMA user_version").fetchone()[0] == LibraryDB._SCHEMA_VERSION
             row2 = db2.get("/nas/Album/01 Track.flac")
             assert row2["audio_digest"] == "ab" * 16
             assert row2["stream_audio_digest"] is None
@@ -1297,7 +1297,7 @@ class TestMigration:
         db2 = LibraryDB(db_path)
         db2.open()
         try:
-            assert db2._conn.execute("PRAGMA user_version").fetchone()[0] == 16
+            assert db2._conn.execute("PRAGMA user_version").fetchone()[0] == LibraryDB._SCHEMA_VERSION
             assert db2._conn.execute("SELECT COUNT(*) FROM release_stamps").fetchone()[0] == 0
             a = db2.get("/music/a.flac")
             assert a["release_id"] is None
@@ -1332,7 +1332,7 @@ class TestMigration:
         db4 = LibraryDB(db_path)
         db4.open()
         try:
-            assert db4._conn.execute("PRAGMA user_version").fetchone()[0] == 16
+            assert db4._conn.execute("PRAGMA user_version").fetchone()[0] == LibraryDB._SCHEMA_VERSION
             assert db4.get("/music/a.flac")["release_id"] == "release:new-v3-id"
             assert db4._conn.execute("SELECT COUNT(*) FROM release_stamps").fetchone()[0] == 1
         finally:
