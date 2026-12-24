@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -411,11 +411,37 @@ class ReleaseGallery:
             canonical_title=canonical_title_value,
         ):
             raise StaleAssessment("Grouping assessment is stale")
+        # A new choice replaces the one saved through v1.8.1; left in place, the
+        # old one would return when a folder change gives the pair new signatures.
+        replaced = self._folderless_decisions(tuple(groups.values())).get(frozenset({left.title, right.title}))
+        if replaced:
+            self.db.clear_grouping_decision(replaced["left_signature"], replaced["right_signature"])
         self.db.commit()
         # Full-library regroup is the commit point: a pair decision can change
         # components that transitively touch other Local Album Groups, so every
         # release_id stamp must be rewritten together.
         self.regroup()
+
+    def _folderless_decisions(
+        self, groups: Sequence[album_grouping.LocalAlbumGroup],
+    ) -> dict[frozenset[str], dict]:
+        """Assessments decided through v1.8.1, keyed by pair of album titles."""
+        decided = {
+            frozenset({row["left_signature"], row["right_signature"]}): row
+            for row in self.db.list_grouping_assessments()
+            if row.get("user_decision")
+        }
+        if not decided:
+            return {}
+        titles = {
+            signature: title
+            for title, signature in album_grouping.folderless_signatures(groups).items()
+        }
+        return {
+            frozenset(titles[signature] for signature in pair): row
+            for pair, row in decided.items()
+            if pair <= titles.keys()
+        }
 
     def _build_cards(
         self,
@@ -431,8 +457,28 @@ class ReleaseGallery:
         assessments = {}
         stored_rows = {}
         pending_saves: list[tuple] = []
+        # Only a whole-library build sees every folder an old signature covered.
+        carried = self._folderless_decisions(groups) if rows is None else {}
+        title_counts = Counter(group.title for group in groups)
         for left, right in album_grouping.find_candidates(groups):
             stored = db.get_grouping_assessment(left.signature, right.signature)
+            adopted = None
+            if not (stored and stored.get("user_decision")):
+                adopted = carried.get(frozenset({left.title, right.title}))
+                # One title now split across folders may hold separate editions,
+                # so an old "group" choice no longer says which one it meant.
+                if (
+                    adopted
+                    and adopted["user_decision"] == "group_together"
+                    and (title_counts[left.title] > 1 or title_counts[right.title] > 1)
+                ):
+                    adopted = None
+            if adopted:
+                stored = {
+                    **(stored or {}),
+                    "user_decision": adopted["user_decision"],
+                    "canonical_title": adopted["canonical_title"],
+                }
             stored_rows[frozenset({left.signature, right.signature})] = stored
             cached_artwork = bool(stored and any(
                 item.get("code") == "artwork" for item in stored.get("evidence", [])
@@ -463,7 +509,7 @@ class ReleaseGallery:
             pair = frozenset({left.signature, right.signature})
             assessments[pair] = assessment
             payload = _assessment_payload(assessment, titles)
-            pending_saves.append((left, right, assessment, stored, payload))
+            pending_saves.append((left, right, assessment, stored, payload, adopted))
         components, clique_review = album_grouping.accepted_components(groups, assessments)
         card_dicts: list[dict] = []
         stamp_cards: list[dict] = []
@@ -526,7 +572,7 @@ class ReleaseGallery:
             with db.write_transaction(immediate=True):
                 if rows is None:
                     db.clear_release_ids()
-                for left, right, assessment, stored, payload in pending_saves:
+                for left, right, assessment, stored, payload, adopted in pending_saves:
                     db.save_grouping_assessment(
                         left_signature=left.signature,
                         right_signature=right.signature,
@@ -538,6 +584,13 @@ class ReleaseGallery:
                         catalog=stored.get("catalog") if stored else None,
                         coverage=payload["coverage"],
                     )
+                    if adopted:
+                        db.set_grouping_decision(
+                            left.signature,
+                            right.signature,
+                            decision=adopted["user_decision"],
+                            canonical_title=adopted["canonical_title"],
+                        )
                 db.stamp_release_ids(stamp_cards)
         cards = tuple(
             ReleaseCard(
