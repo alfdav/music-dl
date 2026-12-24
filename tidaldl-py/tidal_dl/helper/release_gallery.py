@@ -411,6 +411,11 @@ class ReleaseGallery:
             canonical_title=canonical_title_value,
         ):
             raise StaleAssessment("Grouping assessment is stale")
+        # A new choice replaces the one saved through v1.8.1; left in place, the
+        # old one would return when a folder change gives the pair new signatures.
+        replaced = self._folderless_decisions(tuple(groups.values())).get(frozenset({left.title, right.title}))
+        if replaced:
+            self.db.clear_grouping_decision(replaced["left_signature"], replaced["right_signature"])
         self.db.commit()
         # Full-library regroup is the commit point: a pair decision can change
         # components that transitively touch other Local Album Groups, so every
@@ -586,10 +591,6 @@ class ReleaseGallery:
                             decision=adopted["user_decision"],
                             canonical_title=adopted["canonical_title"],
                         )
-                    # Retire the old choice once its pair is handled, or it could
-                    # override a newer one after the album's folder changes.
-                    if retired := carried.get(frozenset({left.title, right.title})):
-                        db.clear_grouping_decision(retired["left_signature"], retired["right_signature"])
                 db.stamp_release_ids(stamp_cards)
         cards = tuple(
             ReleaseCard(
