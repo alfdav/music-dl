@@ -568,7 +568,7 @@ class LibraryDBCore:
                 "ALTER TABLE album_grouping_assessments ADD COLUMN coverage REAL"
             )
         # v16 → v18: which two albums a Grouping Decision is about, and when it was
-        # made, so it survives a folder change. Regrouping fills album_pair in.
+        # made, so it survives a folder change. Regrouping keeps album_pair current.
         # 17 is skipped: unreleased builds used it for different columns.
         for col, coltype in (("album_pair", "TEXT"), ("decided_at", "REAL")):
             if col not in cols:
@@ -638,18 +638,32 @@ class LibraryDBCore:
         # read performs a one-time full regroup instead of serving stale v2 cards.
         # Also drop pre-domain-prefix stream digests (and legacy stream_blake2b
         # primary columns); flac_md5 and other primary kinds stay.
-        # v16 → v18: the same regroup fills album_pair in while the saved
-        # signatures still match the library.
-        if prior_version < 18:
+        if prior_version < 16:
             self._conn.execute("DELETE FROM release_stamps")
             self._conn.execute("UPDATE scanned SET release_id = NULL")
-        if prior_version < 16:
             self._conn.execute("UPDATE scanned SET stream_audio_digest = NULL")
             self._conn.execute(
                 """UPDATE scanned
                    SET audio_digest = NULL, audio_digest_kind = NULL
                    WHERE audio_digest_kind = 'stream_blake2b'"""
             )
+
+        # v16 → v18: older signatures ignore folders and need no album_pair.
+        if prior_version in (16, 17):
+            self._backfill_album_pairs()
+
+    def _backfill_album_pairs(self) -> None:
+        """Name the albums of saved Grouping Decisions while their signatures still match."""
+        decided = [row for row in self.list_grouping_assessments() if row["user_decision"]]
+        if not decided:
+            return
+        from tidal_dl.helper import album_grouping
+
+        pairs = album_grouping.AlbumPairs(album_grouping.build_local_album_groups(self.all_tracks()))
+        for row in decided:
+            left, right = row["left_signature"], row["right_signature"]
+            if album_pair := pairs.key(left, right):
+                self.set_grouping_album_pair(left, right, album_pair)
 
     def check_alive(self) -> bool:
         """Probe the connection without raising; False means reopen."""

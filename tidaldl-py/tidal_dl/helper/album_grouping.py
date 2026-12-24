@@ -295,6 +295,25 @@ def folderless_signatures(groups: Iterable[LocalAlbumGroup]) -> dict[str, str]:
     return signatures
 
 
+class AlbumPairs:
+    """Names two Local Album Groups by artist and title, whatever their folders."""
+
+    def __init__(self, groups: Iterable[LocalAlbumGroup]) -> None:
+        self._albums = {group.signature: (group.album_artist or "", group.title) for group in groups}
+        self._folders = Counter(self._albums.values())
+
+    def key(self, left_signature: str, right_signature: str) -> str | None:
+        """None when either album is missing or in several folders.
+
+        Several folders may hold separate editions, so a Grouping Decision about
+        one of them stays with that folder.
+        """
+        albums = [self._albums.get(left_signature), self._albums.get(right_signature)]
+        if any(album is None or self._folders[album] > 1 for album in albums):
+            return None
+        return json.dumps(sorted(albums), ensure_ascii=False)
+
+
 def _provider_values(group: LocalAlbumGroup, *, confirmed: bool = False) -> set[tuple[str, str]]:
     rows = group.rows
     pairs = {

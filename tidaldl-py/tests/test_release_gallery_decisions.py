@@ -446,9 +446,8 @@ def test_v16_migration_keeps_folder_aware_choice(tmp_path):
         assert row["decided_at"] is None
         assert migrated.is_favorite(path="/m/Zed/a/01.flac")
         assert migrated.get("/m/Zed/a/01.flac")["play_count"] == 1
+        # The rename can reach the library before anything regroups.
         gallery = ReleaseGallery(migrated)
-        assert not gallery.is_stamped()  # the first library read regroups
-        assert _names(gallery.regroup()) == ["Blue Nights", "Blue Nights!"]
         _rename_folder(migrated, "Blue Nights", "a", "renamed")
         gallery.regroup()
         assert _stored_decision(migrated, "Zed/renamed", "Zed/c") == "keep_separate"
