@@ -219,22 +219,19 @@ def album_root_folder(path: str | None) -> str:
     return _normalize_folder_path(parent)
 
 
-def _group_signature(
+def _signature_payload(
     title: str,
     rows: tuple[dict, ...],
     slots: tuple[RecordingSlot, ...],
     album_artist: str | None,
-    root_folder: str = "",
-) -> str:
+) -> dict[str, object]:
     fields = (
         "release_date", "track_total", "disc_total", "musicbrainz_release_id",
         "musicbrainz_release_group_id", "provider_namespace", "provider_album_id", "barcode",
     )
-    payload = {
-        "version": 3,
+    return {
         "exact_album": title,
         "album": normalize_text(title),
-        "album_root_folder": root_folder,
         "album_artist": album_artist,
         "release": {
             field_name: sorted({str(row[field_name]) for row in rows if row.get(field_name) not in (None, "")})
@@ -242,7 +239,20 @@ def _group_signature(
         },
         "slots": [list(slot.key) for slot in slots],
     }
-    return _canonical_json_hash(payload)
+
+
+def _group_signature(
+    title: str,
+    rows: tuple[dict, ...],
+    slots: tuple[RecordingSlot, ...],
+    album_artist: str | None,
+    root_folder: str = "",
+) -> str:
+    return _canonical_json_hash({
+        "version": 3,
+        "album_root_folder": root_folder,
+        **_signature_payload(title, rows, slots, album_artist),
+    })
 
 
 def build_local_album_groups(rows: Iterable[dict]) -> list[LocalAlbumGroup]:
@@ -265,6 +275,24 @@ def build_local_album_groups(rows: Iterable[dict]) -> list[LocalAlbumGroup]:
             signature=_group_signature(title, ordered, slots, album_artist, root_folder),
         ))
     return groups
+
+
+def folderless_signatures(groups: Iterable[LocalAlbumGroup]) -> dict[str, str]:
+    """Map each exact album title to the signature stored through v1.8.1.
+
+    Those releases grouped by title alone, so Local Album Groups that now differ
+    only by folder shared one signature. The payload is frozen: it exists to find
+    Grouping Decisions saved under it.
+    """
+    members: dict[str, list[dict]] = defaultdict(list)
+    for group in groups:
+        members[group.title].extend(group.rows)
+    signatures: dict[str, str] = {}
+    for title, rows in members.items():
+        ordered = tuple(sorted(rows, key=lambda row: str(row.get("path") or "")))
+        payload = _signature_payload(title, ordered, _cluster_slots(ordered), _album_artist(ordered))
+        signatures[title] = _canonical_json_hash({"version": 1, **payload})
+    return signatures
 
 
 def _provider_values(group: LocalAlbumGroup, *, confirmed: bool = False) -> set[tuple[str, str]]:
