@@ -1990,13 +1990,12 @@ async function _handleLoginSuccess() {
 }
 
 function _openExternal(url) {
-  // Prefer Tauri shell plugin (opens user's default browser), fall back to window.open
+  // window.open does nothing in the desktop app, so show the link if the shell plugin fails.
   if (_isTauri() && window.__TAURI__?.core?.invoke) {
-    window.__TAURI__.core.invoke('plugin:shell|open', { path: url, with: '' })
-      .catch(() => window.open(url, '_blank'));
-  } else {
-    window.open(url, '_blank');
+    return window.__TAURI__.core.invoke('plugin:shell|open', { path: url })
+      .catch(() => toast('Could not open your browser. Go to ' + url, 'error', 15000));
   }
+  window.open(url, '_blank');
 }
 
 function _fallbackCopyText(text) {

@@ -211,33 +211,6 @@ jobs:
             tidaldl-py/src-tauri/target/${{ matrix.target }}/release/bundle/msi/*.msi.sig
           if-no-files-found: error
 
-      # ── Attach to release if tagged ──────────────────────────────
-      - name: Upload Linux assets to release
-        if: runner.os == 'Linux' && startsWith(github.ref, 'refs/tags/')
-        uses: softprops/action-gh-release@v3
-        with:
-          files: |
-            tidaldl-py/src-tauri/target/${{ matrix.target }}/release/bundle/appimage/*.AppImage
-            tidaldl-py/src-tauri/target/${{ matrix.target }}/release/bundle/appimage/*.AppImage.sig
-            tidaldl-py/src-tauri/target/${{ matrix.target }}/release/bundle/deb/*.deb
-
-      - name: Upload macOS assets to release
-        if: runner.os == 'macOS' && startsWith(github.ref, 'refs/tags/')
-        uses: softprops/action-gh-release@v3
-        with:
-          files: |
-            tidaldl-py/src-tauri/target/${{ matrix.target }}/release/bundle/macos/*.app.tar.gz
-            tidaldl-py/src-tauri/target/${{ matrix.target }}/release/bundle/macos/*.app.tar.gz.sig
-            tidaldl-py/src-tauri/target/${{ matrix.target }}/release/bundle/dmg/*.dmg
-
-      - name: Upload Windows MSI to release
-        if: runner.os == 'Windows' && startsWith(github.ref, 'refs/tags/')
-        uses: softprops/action-gh-release@v3
-        with:
-          files: |
-            tidaldl-py/src-tauri/target/${{ matrix.target }}/release/bundle/msi/*.msi
-            tidaldl-py/src-tauri/target/${{ matrix.target }}/release/bundle/msi/*.msi.sig
-
   publish-manifest:
     if: startsWith(github.ref, 'refs/tags/')
     needs: [build]
@@ -319,12 +292,21 @@ jobs:
           echo "Generated latest.json:"
           cat latest.json
 
-      - name: Upload latest.json to release
+      # The app announces a release as soon as it is public. This is the only
+      # step that touches the release: the action uploads to a draft, then
+      # publishes it, so users never see one with files missing.
+      - name: Publish release
         uses: softprops/action-gh-release@v3
         with:
-          files: latest.json
-
-      - name: Apply release notes
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh release edit "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" --notes-file RELEASE_NOTES.md
+          body_path: RELEASE_NOTES.md
+          fail_on_unmatched_files: true
+          files: |
+            artifacts/**/*.AppImage
+            artifacts/**/*.AppImage.sig
+            artifacts/**/*.deb
+            artifacts/**/*.app.tar.gz
+            artifacts/**/*.app.tar.gz.sig
+            artifacts/**/*.dmg
+            artifacts/**/*.msi
+            artifacts/**/*.msi.sig
+            latest.json

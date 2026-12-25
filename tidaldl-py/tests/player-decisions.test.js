@@ -1228,3 +1228,60 @@ describe('waveform pulse loop', () => {
     expect(bars[2].classList.added.has('wf-active')).toBe(true);
   });
 });
+
+function loadOpenExternal({ invoke, open, toast }) {
+  const helperSource = playerSource.match(/function _openExternal\(url\) \{[\s\S]*?\n\}/);
+  if (!helperSource) throw new Error('_openExternal not found');
+
+  const window = { open };
+  if (invoke) window.__TAURI__ = { core: { invoke } };
+  return new Function(
+    'window', '_isTauri', 'toast',
+    `${helperSource[0]}\nreturn _openExternal;`,
+  )(window, () => !!invoke, toast);
+}
+
+describe('opening external links', () => {
+  const url = 'https://github.com/alfdav/music-dl/releases/tag/v1.8.2';
+
+  test('desktop asks for the default browser without naming a program', async () => {
+    const calls = [];
+    const openExternal = loadOpenExternal({
+      invoke: async (cmd, args) => { calls.push([cmd, args]); },
+      open: () => { throw new Error('window.open is a no-op in the desktop app'); },
+      toast: () => { throw new Error('unexpected toast'); },
+    });
+
+    await openExternal(url);
+
+    // The shell plugin rejects any unknown program name, including ''.
+    expect(calls).toEqual([['plugin:shell|open', { path: url }]]);
+  });
+
+  test('desktop shows the link when the browser cannot be opened', async () => {
+    const toasts = [];
+    const openExternal = loadOpenExternal({
+      invoke: async () => { throw new Error('denied'); },
+      open: () => { throw new Error('window.open is a no-op in the desktop app'); },
+      toast: (message, type) => toasts.push([message, type]),
+    });
+
+    await openExternal(url);
+
+    expect(toasts).toHaveLength(1);
+    expect(toasts[0][0]).toContain(url);
+    expect(toasts[0][1]).toBe('error');
+  });
+
+  test('web opens a new tab', () => {
+    const opened = [];
+    const openExternal = loadOpenExternal({
+      open: (...args) => opened.push(args),
+      toast: () => {},
+    });
+
+    openExternal(url);
+
+    expect(opened).toEqual([[url, '_blank']]);
+  });
+});
