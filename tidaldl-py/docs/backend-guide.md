@@ -223,7 +223,7 @@ TIDAL_CDN_HOSTS  = {"audio.tidal.com", "sp-ad-cf.audio.tidal.com", ...}
 
 ## 7. Database Schema
 
-SQLite at `~/.config/music-dl/library.db`. Schema version 18, WAL mode, and a
+SQLite at `~/.config/music-dl/library.db`. Schema version 19, WAL mode, and a
 5-second busy timeout.
 
 ### Tables
@@ -394,6 +394,7 @@ Additive only. `open()` reads SQLite's native `PRAGMA user_version`: any databas
 14. **v14 → v15**: Add nullable `stream_audio_digest` so verify can keep a tag-stripped BLAKE2b beside a Tier-0 `flac_md5` without clobbering it
 15. **v15 → v16**: Clear `release_stamps` and set `scanned.release_id = NULL` so the version-3 album grouping signature forces one full regroup. Also clear `stream_audio_digest` and legacy `stream_blake2b` primary digests because stream hashing gained a domain separator; `flac_md5` and other primary digest kinds survive unchanged. This resets derived cache and stamp state only; user data, scanned rows, and grouping decisions are untouched
 16. **v16 → v18**: Add `album_pair` and `decided_at` to `album_grouping_assessments` so a grouping decision survives a folder change. Fill in `album_pair` for decisions whose signatures still match the library. Version 17 is skipped because unreleased builds used it for different columns
+17. **v18 → v19**: Clear `release_stamps` and set `scanned.release_id = NULL` so the same-album grouping rule forces one full regroup. This resets derived card state only; user data, scanned rows, and grouping decisions are untouched
 17. **Late additions**: Add `cover_url` and `quality` to `download_history`
 18. **Download jobs and favorites**: Create their tables and lookup indexes when absent
 
