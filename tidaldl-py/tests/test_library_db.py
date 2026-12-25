@@ -1038,7 +1038,7 @@ class TestMigration:
         assert "audio_digest" in cols
         assert "audio_digest_kind" in cols
         assert "stream_audio_digest" in cols
-        assert LibraryDB._SCHEMA_VERSION == 18
+        assert LibraryDB._SCHEMA_VERSION == 19
         assert (
             db._conn.execute("PRAGMA user_version").fetchone()[0]
             == LibraryDB._SCHEMA_VERSION
@@ -1231,6 +1231,26 @@ class TestMigration:
             assert row2["stream_audio_digest"] is None
         finally:
             db2.close()
+
+    def test_v18_to_v19_clears_release_cards_for_one_regroup(self, tmp_path):
+        """The same-album rule changes cards, so warm stamps must not survive."""
+        db = LibraryDB(tmp_path / "v18.db")
+        db.open()
+        db.record("/music/a.flac", status="tagged", artist="Artist", title="Song", album="Album")
+        db._conn.execute("UPDATE scanned SET release_id = 'release:old'")
+        db._conn.execute(
+            "INSERT INTO release_stamps (release_id, name, member_titles_json) VALUES ('release:old', 'Album', '[]')"
+        )
+        db._conn.execute("PRAGMA user_version = 18")
+        db.commit()
+        db.close()
+
+        db.open()
+        try:
+            assert db.get("/music/a.flac")["release_id"] is None
+            assert db._conn.execute("SELECT count(*) FROM release_stamps").fetchone()[0] == 0
+        finally:
+            db.close()
 
     def test_v15_to_v16_clears_release_stamps_and_release_ids(self, tmp_path):
         """Signature v3 invalidates warm release cards; migration forces full regroup."""
