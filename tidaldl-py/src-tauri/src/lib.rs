@@ -144,13 +144,17 @@ impl SidecarState {
                 return Err("Daemon is already running".into());
             }
         }
-        if matches!(
-            self.phase,
-            SidecarPhase::AdoptedExternal {
-                owns_child: false,
-                ..
-            }
-        ) {
+        // Start may take over from an external server that stopped answering.
+        // Restart may not: the shell never kills a server it does not own.
+        if replace
+            && matches!(
+                self.phase,
+                SidecarPhase::AdoptedExternal {
+                    owns_child: false,
+                    ..
+                }
+            )
+        {
             return Err("Daemon is external".into());
         }
         if !matches!(self.phase, SidecarPhase::Stopped) {
@@ -1800,16 +1804,16 @@ mod tests {
             "Sidecar lifecycle is busy"
         );
 
-        // An external browser server cannot be started over or restarted.
-        assert_eq!(
-            adopted.reserve_spawn(false).unwrap_err(),
-            "Daemon is external"
-        );
+        // An external browser server cannot be restarted from the shell.
         assert_eq!(
             adopted.reserve_spawn(true).unwrap_err(),
             "Daemon is external"
         );
         assert_eq!(adopted.phase_name(), "adopted_external");
+
+        // Once it stops answering, Start launches the bundled sidecar.
+        adopted.reserve_spawn(false).unwrap();
+        assert_eq!(adopted.phase_name(), "spawning");
     }
 
     #[test]

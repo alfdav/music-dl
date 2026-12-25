@@ -9,7 +9,6 @@ from tidalapi.media import Quality
 from tidal_dl.config import (
     IllegalSessionTransitionError,
     SessionMode,
-    SessionPoisonedError,
     reset_singletons,
 )
 from tidal_dl.constants import ATMOS_CLIENT_ID, ATMOS_CLIENT_SECRET, ATMOS_REQUEST_QUALITY
@@ -115,37 +114,58 @@ class TestAtmosAuthFailure:
         assert tidal.is_atmos_session is False
 
 
-class TestPoisonedDetection:
+class TestPoisonedRecovery:
+    """A failed restore may be a network blip, so it must not end the session."""
+
     def _poison(self, tidal):
         tidal.login_token = MagicMock(side_effect=[False, False])
         assert tidal.switch_to_atmos_session() is False
         assert tidal.session_mode is SessionMode.POISONED
 
-    def test_ensure_session_max_quality_raises(self, tidal):
+    def test_next_normal_track_recovers(self, tidal):
         self._poison(tidal)
+        tidal.login_token = MagicMock(return_value=True)
 
-        with pytest.raises(SessionPoisonedError):
-            tidal.ensure_session_max_quality()
+        assert tidal.restore_normal_session() is True
 
-    def test_switch_after_poisoned_raises(self, tidal):
+        tidal.login_token.assert_called_once()
+        assert tidal.session_mode is SessionMode.NORMAL
+        assert tidal.session.config.client_id == "orig-id"
+
+    def test_next_atmos_track_recovers(self, tidal):
         self._poison(tidal)
+        tidal.login_token = MagicMock(return_value=True)
 
-        with pytest.raises(SessionPoisonedError):
-            tidal.switch_to_atmos_session()
+        assert tidal.switch_to_atmos_session() is True
 
-    def test_restore_after_poisoned_raises(self, tidal):
+        assert tidal.session_mode is SessionMode.ATMOS
+        assert tidal.session.config.client_id == ATMOS_CLIENT_ID
+
+    def test_failed_retry_stays_poisoned(self, tidal):
         self._poison(tidal)
+        tidal.login_token = MagicMock(return_value=False)
 
-        with pytest.raises(SessionPoisonedError):
-            tidal.restore_normal_session()
+        assert tidal.restore_normal_session() is False
+        assert tidal.switch_to_atmos_session() is False
 
-    def test_login_token_after_poisoned_raises(self, tidal):
-        # Use the real login_token (not the mock) to prove the guard fires.
+        assert tidal.session_mode is SessionMode.POISONED
+
+    def test_quality_check_neither_raises_nor_probes(self, tidal):
+        self._poison(tidal)
+        tidal._probe_subscription_quality = MagicMock()
+
+        assert tidal.ensure_session_max_quality() is None
+
+        tidal._probe_subscription_quality.assert_not_called()
+
+    def test_login_token_can_reload_the_stored_session(self, tidal):
         tidal._session_mode = SessionMode.POISONED
         tidal.token_from_storage = True
+        tidal.data.token_type = "Bearer"
+        tidal.data.access_token = "access"
+        tidal.session.load_oauth_session.return_value = True
 
-        with pytest.raises(SessionPoisonedError):
-            tidal.login_token()
+        assert tidal.login_token() is True
 
     def test_logout_resets_poisoned_to_normal(self, tidal):
         self._poison(tidal)
@@ -166,9 +186,3 @@ class TestIllegalTransitions:
             tidal._transition_session_mode(SessionMode.ATMOS)
 
         assert tidal.session_mode is SessionMode.POISONED
-
-    def test_is_atmos_setter_rejects_poisoned_reset(self, tidal):
-        tidal._session_mode = SessionMode.POISONED
-
-        with pytest.raises(IllegalSessionTransitionError):
-            tidal.is_atmos_session = False

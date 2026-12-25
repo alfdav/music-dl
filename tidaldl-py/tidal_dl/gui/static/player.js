@@ -1936,7 +1936,7 @@ async function refreshStatusLights() {
     try {
       const data = await api('/auth/status');
       if (_loginState === 'pending') {
-        // A device-code flow is in flight: never re-arm the login click.
+        // A device-code flow is in flight: keep the waiting light.
         _renderLoginPendingLight(tidalEl);
         if (accountEl) _renderAccountQualityChip(accountEl, null);
         return;
@@ -1991,6 +1991,7 @@ function _loginNextState(current, next) {
 
 let _loginState = 'idle';
 let _loginPoll = null;
+let _loginPrompt = null; // code and link of the pending flow, to show again
 
 function _setLoginState(next) {
   const resolved = _loginNextState(_loginState, next);
@@ -2004,6 +2005,7 @@ function _clearLoginPoll() {
     clearInterval(_loginPoll);
     _loginPoll = null;
   }
+  _loginPrompt = null;
 }
 
 function _renderLoginPendingLight(tidalEl) {
@@ -2012,8 +2014,8 @@ function _renderLoginPendingLight(tidalEl) {
   const dot = h('span', { className: 'connection-dot disconnected' });
   tidalEl.appendChild(dot);
   tidalEl.appendChild(document.createTextNode('tidal \u00b7 waiting...'));
-  tidalEl.style.cursor = '';
-  tidalEl.onclick = null;
+  tidalEl.style.cursor = 'pointer';
+  tidalEl.onclick = triggerLogin; // shows the code again, never starts a second flow
 }
 
 async function _refreshSearchAfterLogin() {
@@ -2133,8 +2135,11 @@ function _dismissDeviceCodeModal() {
 }
 
 async function triggerLogin() {
-  // Single-flight: a pending device-code flow owns the modal and poll.
-  if (_loginState === 'pending') return;
+  // Single-flight: while a login is pending, show its code again.
+  if (_loginState === 'pending') {
+    if (_loginPrompt) _showDeviceCodeModal(_loginPrompt.code, _loginPrompt.uri);
+    return;
+  }
   _setLoginState('pending');
   const tidalEl = document.getElementById('connection-tidal');
   try {
@@ -2171,6 +2176,7 @@ async function triggerLogin() {
     _renderLoginPendingLight(tidalEl);
     // Poll until login completes
     _clearLoginPoll();
+    if (data.user_code) _loginPrompt = { code: data.user_code, uri: data.verification_uri };
     _loginPoll = setInterval(async () => {
       const pollId = _loginPoll;
       try {

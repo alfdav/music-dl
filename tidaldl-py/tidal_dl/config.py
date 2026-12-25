@@ -292,20 +292,16 @@ class SessionMode(Enum):
     POISONED = auto()
 
 
-class SessionPoisonedError(RuntimeError):
-    """The session holds credentials that cannot be trusted; restart required."""
-
-
 class IllegalSessionTransitionError(RuntimeError):
     """A session-mode transition was attempted that the state machine forbids."""
 
 
-# Legal session-mode transitions. POISONED is terminal: credentials are in an
-# indeterminate state, so the only recovery is a fresh session (logout/restart).
+# Legal session-mode transitions. POISONED means the last restore could not log
+# in. That can be a network blip, so the next track retries the restore.
 _SESSION_TRANSITIONS: dict[SessionMode, frozenset[SessionMode]] = {
     SessionMode.NORMAL: frozenset({SessionMode.ATMOS, SessionMode.POISONED}),
     SessionMode.ATMOS: frozenset({SessionMode.NORMAL, SessionMode.POISONED}),
-    SessionMode.POISONED: frozenset(),
+    SessionMode.POISONED: frozenset({SessionMode.NORMAL}),
 }
 
 
@@ -452,13 +448,6 @@ class Tidal(BaseConfig[ModelToken]):
         if target is not self.session_mode:
             self._transition_session_mode(target)
 
-    def _ensure_not_poisoned(self, operation: str) -> None:
-        if self.session_mode is SessionMode.POISONED:
-            raise SessionPoisonedError(
-                f"Cannot {operation}: session credentials are poisoned after a failed Atmos restore. "
-                "Restart the application to establish a fresh session."
-            )
-
     def _apply_atmos_credentials(self) -> None:
         self.session.config.client_id = ATMOS_CLIENT_ID
         self.session.config.client_secret = ATMOS_CLIENT_SECRET
@@ -489,7 +478,7 @@ class Tidal(BaseConfig[ModelToken]):
             self._apply_atmos_credentials()
         elif target is SessionMode.NORMAL:
             self._apply_normal_credentials()
-        # POISONED leaves the live credentials untouched: they are the poison.
+        # POISONED leaves the credentials untouched until a restore succeeds.
         self._session_mode = target
 
     def settings_apply(self, settings: Settings | None = None) -> bool:
@@ -655,7 +644,6 @@ class Tidal(BaseConfig[ModelToken]):
         Returns:
             bool: True if the session was restored.
         """
-        self._ensure_not_poisoned("load a token")
         self.is_pkce = do_pkce
         result = False
 
@@ -932,9 +920,10 @@ class Tidal(BaseConfig[ModelToken]):
         Returns:
             bool: True if successful or already in Atmos mode.
         """
-        self._ensure_not_poisoned("switch to Atmos")
         if self.is_atmos_session:
             return True
+        if self.session_mode is SessionMode.POISONED and not self.restore_normal_session():
+            return False
 
         _console.print("[cyan]Switching session context to Dolby Atmos...[/cyan]")
         self._transition_session_mode(SessionMode.ATMOS)
@@ -956,8 +945,7 @@ class Tidal(BaseConfig[ModelToken]):
         Returns:
             bool: True if successful or already in normal mode.
         """
-        self._ensure_not_poisoned("restore the normal session")
-        if not self.is_atmos_session and not force:
+        if self.session_mode is SessionMode.NORMAL and not force:
             return True
 
         _console.print("[cyan]Restoring session context to Normal...[/cyan]")
@@ -969,7 +957,7 @@ class Tidal(BaseConfig[ModelToken]):
 
         if not self.login_token(do_pkce=self.is_pkce):
             _console.print(
-                "[yellow]Warning:[/yellow] Restoring original session failed. Please restart the application."
+                "[yellow]Warning:[/yellow] Restoring original session failed. The next track will retry."
             )
             self._transition_session_mode(SessionMode.POISONED)
             return False
@@ -1040,14 +1028,10 @@ class Tidal(BaseConfig[ModelToken]):
         here so ``session_max_quality`` is set before the Hi-Res gate. Unprobed
         stays fail-closed; that is what bit a Lossless-only Tidal Web login.
         """
-        # Duck-typed callers (tests, mixins) may not carry the state machine,
-        # so read session_mode defensively rather than calling _ensure_not_poisoned.
-        if getattr(self, "session_mode", SessionMode.NORMAL) is SessionMode.POISONED:
-            raise SessionPoisonedError(
-                "Cannot probe session quality: session credentials are poisoned after a failed Atmos "
-                "restore. Restart the application to establish a fresh session."
-            )
-        if getattr(self, "session_max_quality", None) is None:
+        # A poisoned session is not logged in, so a probe could only fail.
+        # Duck-typed callers may not carry the state machine.
+        poisoned = getattr(self, "session_mode", SessionMode.NORMAL) is SessionMode.POISONED
+        if getattr(self, "session_max_quality", None) is None and not poisoned:
             self._probe_subscription_quality()
         return getattr(self, "session_max_quality", None)
 
@@ -1185,7 +1169,7 @@ class Tidal(BaseConfig[ModelToken]):
             self.original_client_secret = original_client_secret
             self.data = ModelToken()
             self.token_from_storage = False
-            # Fresh session object: a full reset is the only escape from POISONED.
+            # Fresh session object, so any earlier mode no longer applies.
             self._session_mode = SessionMode.NORMAL
             self._active_key_index = 0
             self.api_cache.clear()
