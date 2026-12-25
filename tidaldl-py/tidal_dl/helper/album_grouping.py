@@ -18,6 +18,10 @@ from tidal_dl.helper.release_identity import fold as normalize_text
 _ISRC = re.compile(r"^[A-Z]{2}[A-Z0-9]{3}[0-9]{7}$")
 # Identical to library_scanner._DISC_FOLDER (duplicated to avoid an import cycle).
 _DISC_SUBFOLDER = re.compile(r"^(?:cd|disc|disk)[\s._-]*\d+$", re.IGNORECASE)
+# Bracketed years and catalog ids, such as "(2011)" or "[123456789]", in folder names.
+_NUMERIC_BRACKET = re.compile(r"[\(\[]\s*(\d+)\s*[\)\]]")
+_LIVE_MARKER = re.compile(r"\b(?:en vivo|live)\b")
+_DISC_WORDS = re.compile(r"\b(?:cd|disc|disk) ?\d+\b")
 _QUALITY_BIT_DEPTH = re.compile(r"(?i)(\d+)\s*Hz\s*/\s*(\d+)\s*bit")
 
 
@@ -467,18 +471,94 @@ def _conflict(
     return observed, confirmed
 
 
-def _group_edition_tokens(group: LocalAlbumGroup) -> frozenset[str]:
-    folders = (
-        [group.album_root_folder]
-        if group.album_root_folder
-        else [album_root_folder(row.get("path")) for row in group.rows if row.get("path")]
-    )
-    folder_names = {
-        PurePosixPath(folder.replace("\\", "/")).name
-        for folder in folders
-        if folder
-    }
-    return edition_tokens(group.title, *sorted(folder_names))
+def _group_folder_name(group: LocalAlbumGroup) -> str:
+    return PurePosixPath(group.album_root_folder).name
+
+
+def _edition_conflict(left: LocalAlbumGroup, right: LocalAlbumGroup) -> bool:
+    """Whether the titles and root folder names mark two different editions."""
+    tokens: list[set[str]] = []
+    years: list[set[str]] = []
+    for group in (left, right):
+        names = (group.title, _group_folder_name(group))
+        years.append({
+            number for name in names for number in _NUMERIC_BRACKET.findall(name)
+            if edition_tokens(number)
+        })
+        tokens.append(set(edition_tokens(*(_NUMERIC_BRACKET.sub(" ", name) for name in names))))
+    # A bracketed year is a release date, so it only conflicts with another year.
+    if all(years) and years[0].isdisjoint(years[1]):
+        return True
+    differing = tokens[0] ^ tokens[1]
+    if differing == {"live"}:
+        return not _same_live_recordings(left, right)
+    return bool(differing)
+
+
+def _same_live_recordings(left: LocalAlbumGroup, right: LocalAlbumGroup) -> bool:
+    """Whether the smaller group's songs are all in the other, so a live marker is only missing.
+
+    One ISRC can be reused for a live take, so lengths must agree as well, and
+    at least half of the songs must share an ISRC.
+    """
+    smaller, larger = sorted((left, right), key=lambda group: len(group.slots))
+    available = list(larger.slots)
+    isrc_matches = 0
+    for slot in smaller.slots:
+        same_length = [
+            other for other in available
+            if slot.duration is not None
+            and other.duration is not None
+            and abs(slot.duration - other.duration) <= 5
+        ]
+        match = next((other for other in same_length if slot.isrcs & other.isrcs), None)
+        if match:
+            isrc_matches += 1
+        else:
+            match = next((other for other in same_length if slot.key[1] and slot.key[1] == other.key[1]), None)
+        if match is None:
+            return False
+        available.remove(match)
+    return len(smaller.slots) >= 3 and isrc_matches >= max(2, len(smaller.slots) / 2)
+
+
+def _title_without_live(group: LocalAlbumGroup) -> str:
+    title = normalize_text(group.title)
+    return normalize_text(_LIVE_MARKER.sub(" ", title)) or title
+
+
+def _album_folder_label(group: LocalAlbumGroup) -> str | None:
+    """What an album's own folder adds to the album title, or None for other folders.
+
+    Playlist folders and quality subfolders say nothing about the album. A folder
+    belongs to the album when it carries the title or sits in the artist's folder.
+    """
+    title = _title_without_live(group)
+    folder = normalize_text(_NUMERIC_BRACKET.sub(" ", _group_folder_name(group)))
+    folder = normalize_text(_DISC_WORDS.sub(" ", folder))
+    folder = normalize_text(_LIVE_MARKER.sub(" ", folder)) or folder
+    artist = group.album_artist or ""
+    named = f" {title} " in f" {folder} "
+    in_artist_folder = normalize_text(PurePosixPath(group.album_root_folder).parent.name) == artist
+    if not named and not in_artist_folder:
+        return None
+    label = f" {folder} ".replace(f" {title} ", " ", 1) if named else folder
+    return normalize_text(label).removeprefix(artist).strip()
+
+
+def _same_album(left: LocalAlbumGroup, right: LocalAlbumGroup) -> bool:
+    """Whether two folders hold one album by title and artist, even with no song in common.
+
+    Edition, quality, and identifier conflicts are vetoes, checked separately.
+    """
+    if not left.album_artist or left.album_artist != right.album_artist:
+        return False
+    if _is_placeholder_album(left.title) or _is_placeholder_album(right.title):
+        return False
+    if _title_without_live(left) != _title_without_live(right):
+        return False
+    labels = (_album_folder_label(left), _album_folder_label(right))
+    return None in labels or labels[0] == labels[1]
 
 
 def _lossless_bit_depth_tier(group: LocalAlbumGroup) -> int | None:
@@ -550,7 +630,7 @@ def _slot_single_audio_digest(slot: RecordingSlot) -> tuple[str, str] | None:
 def _vetoes(left: LocalAlbumGroup, right: LocalAlbumGroup) -> tuple[list[Veto], list[str]]:
     vetoes: list[Veto] = []
     contradictions: list[str] = []
-    if _group_edition_tokens(left) != _group_edition_tokens(right):
+    if _edition_conflict(left, right):
         vetoes.append(Veto(
             "edition_token_conflict",
             "Album titles or root folders carry conflicting edition tokens",
@@ -629,6 +709,7 @@ def decide_outcome(
     matched: int = 0,
     coverage: float = 0.0,
     direct_identity: bool = False,
+    same_album: bool = False,
     vetoes: Iterable[Veto] = (),
     contradictions: Iterable[str] = (),
     user_decision: str | None = None,
@@ -639,6 +720,8 @@ def decide_outcome(
         return "auto_group"
     if tuple(contradictions):
         return "review"
+    if same_album:
+        return "auto_group"
     if score >= 85:
         if direct_identity or (source_count >= 2 and matched >= 3 and coverage >= 0.9):
             return "auto_group"
@@ -728,6 +811,7 @@ def assess_pair(
         matched=matched,
         coverage=coverage,
         direct_identity=direct_identity,
+        same_album=_same_album(left, right),
         vetoes=vetoes,
         contradictions=contradictions,
         user_decision=user_decision,
