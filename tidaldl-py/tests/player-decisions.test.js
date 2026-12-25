@@ -1285,3 +1285,140 @@ describe('opening external links', () => {
     expect(opened).toEqual([[url, '_blank']]);
   });
 });
+
+function loadLoginStateMachine() {
+  const marker = 'function _loginNextState(current, next) {';
+  const helperSource = playerSource.match(
+    /const _LOGIN_TRANSITIONS = \{[\s\S]*?\n\};\n\nfunction _loginNextState\(current, next\) \{[\s\S]*?\n\}/,
+  );
+  if (!helperSource) throw new Error('login state machine helpers not found');
+  return new Function(`${helperSource[0]}\nreturn { _LOGIN_TRANSITIONS, _loginNextState };`)();
+}
+
+function loadRefreshStatusLights({ loginState, authData }) {
+  const helperSource = playerSource.match(
+    /async function refreshStatusLights\(\) \{[\s\S]*?\n\}\n/,
+  );
+  if (!helperSource) throw new Error('refreshStatusLights not found');
+
+  const children = [];
+  const tidalEl = {
+    style: {},
+    onclick: 'stale-handler',
+    firstChild: null,
+    appendChild(node) { children.push(node); },
+    removeChild() {},
+  };
+  const documentStub = {
+    createTextNode(text) { return { text }; },
+    getElementById(id) {
+      if (id === 'connection-tidal') return tidalEl;
+      return null;
+    },
+  };
+  const h = (tag, props) => ({ tag, ...props });
+  const calls = [];
+  const triggerLoginStub = function triggerLogin() {};
+  const fn = new Function(
+    'api',
+    'document',
+    'h',
+    '_tidalStatusPresentation',
+    '_renderAccountQualityChip',
+    '_renderLoginPendingLight',
+    'triggerLogin',
+    '_loginState',
+    `${helperSource[0]}\nreturn refreshStatusLights;`,
+  )(
+    async () => authData,
+    documentStub,
+    h,
+    () => ({ label: 'log in', dot: 'disconnected' }),
+    () => {},
+    el => calls.push(['pendingLight', el]),
+    triggerLoginStub,
+    loginState,
+  );
+
+  return { fn, tidalEl, children, calls, triggerLoginStub };
+}
+
+describe('login state machine', () => {
+  test('mirrors server transitions and includes timeout', () => {
+    const { _LOGIN_TRANSITIONS, _loginNextState } = loadLoginStateMachine();
+    expect(_LOGIN_TRANSITIONS.pending).toContain('timeout');
+    expect(_loginNextState('idle', 'pending')).toBe('pending');
+    expect(_loginNextState('pending', 'success')).toBe('success');
+    expect(_loginNextState('pending', 'failed')).toBe('failed');
+    expect(_loginNextState('pending', 'timeout')).toBe('timeout');
+    expect(_loginNextState('pending', 'idle')).toBe('idle');
+    expect(_loginNextState('timeout', 'idle')).toBe('idle');
+    expect(_loginNextState('idle', 'timeout')).toBe(null);
+    expect(_loginNextState('timeout', 'failed')).toBe('failed');
+    expect(_loginNextState('success', 'failed')).toBe('failed');
+    expect(_loginNextState('success', 'timeout')).toBe(null);
+    expect(_loginNextState('bogus', 'idle')).toBe(null);
+  });
+
+  test('refreshStatusLights keeps the pending waiting light and never re-arms login', async () => {
+    const { fn, tidalEl, calls, triggerLoginStub } = loadRefreshStatusLights({
+      loginState: 'pending',
+      authData: { logged_in: false, auth_state: 'not_configured' },
+    });
+
+    await fn();
+
+    expect(calls).toEqual([['pendingLight', tidalEl]]);
+    expect(tidalEl.onclick).not.toBe(triggerLoginStub);
+  });
+
+  test('connecting again while a login is pending shows the code again', async () => {
+    const source = playerSource.match(
+      /let _loginState = 'idle';[\s\S]*?\n\}\n\nasync function _refreshSearchAfterLogin/,
+    )[0].replace(/\nasync function _refreshSearchAfterLogin$/, '');
+    const trigger = playerSource.match(/async function triggerLogin\(\) \{[\s\S]*?\n\}\n/)[0];
+    const { _loginNextState } = loadLoginStateMachine();
+    const shown = [];
+    const requests = [];
+    const triggerLogin = new Function(
+      '_loginNextState', 'api', 'document', 'setInterval', 'clearInterval',
+      '_showDeviceCodeModal', '_openExternal', 'toast', 'refreshStatusLights', 'console',
+      `${source}\n${trigger}\nreturn triggerLogin;`,
+    )(
+      _loginNextState,
+      async path => {
+        requests.push(path);
+        return { status: 'pending', user_code: 'ABCDE', verification_uri: 'https://link.tidal.com/ABCDE' };
+      },
+      { getElementById: () => null },
+      () => 1,
+      () => {},
+      (code, uri) => shown.push([code, uri]),
+      () => {},
+      () => { throw new Error('unexpected toast'); },
+      () => {},
+      console,
+    );
+
+    await triggerLogin();
+    await triggerLogin(); // the user closed the dialog and pressed Connect again
+
+    expect(requests).toEqual(['/auth/login']);
+    expect(shown).toEqual([
+      ['ABCDE', 'https://link.tidal.com/ABCDE'],
+      ['ABCDE', 'https://link.tidal.com/ABCDE'],
+    ]);
+  });
+
+  test('refreshStatusLights arms triggerLogin when idle and logged out', async () => {
+    const { fn, tidalEl, calls, triggerLoginStub } = loadRefreshStatusLights({
+      loginState: 'idle',
+      authData: { logged_in: false, auth_state: 'not_configured' },
+    });
+
+    await fn();
+
+    expect(calls).toEqual([]);
+    expect(tidalEl.onclick).toBe(triggerLoginStub);
+  });
+});

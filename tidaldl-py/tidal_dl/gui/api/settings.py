@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import threading
 import time
+from enum import Enum
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -496,44 +497,111 @@ def _local_auth_status(tidal: Tidal) -> dict:
     return _auth_status_payload(True, username, "credentials_ready", _cached_account_quality(tidal))
 
 
-_login_lock = threading.Lock()
-_login_state = {"status": "idle"}  # idle | pending | success | failed
+class LoginState(str, Enum):
+    IDLE = "idle"
+    PENDING = "pending"
+    SUCCESS = "success"
+    FAILED = "failed"
+    TIMEOUT = "timeout"
+
+
+# Allowed transitions. Terminal states return to idle via reset, or start a
+# fresh pending flow when the user retries.
+_LOGIN_TRANSITIONS: dict[LoginState, frozenset[LoginState]] = {
+    LoginState.IDLE: frozenset({LoginState.IDLE, LoginState.PENDING, LoginState.SUCCESS, LoginState.FAILED}),
+    LoginState.PENDING: frozenset({
+        LoginState.PENDING,
+        LoginState.SUCCESS,
+        LoginState.FAILED,
+        LoginState.TIMEOUT,
+        LoginState.IDLE,
+    }),
+    LoginState.SUCCESS: frozenset({
+        LoginState.IDLE,
+        LoginState.PENDING,
+        LoginState.SUCCESS,
+        LoginState.FAILED,
+    }),
+    LoginState.FAILED: frozenset({LoginState.IDLE, LoginState.PENDING, LoginState.FAILED, LoginState.SUCCESS}),
+    LoginState.TIMEOUT: frozenset({
+        LoginState.IDLE,
+        LoginState.PENDING,
+        LoginState.TIMEOUT,
+        LoginState.SUCCESS,
+        LoginState.FAILED,
+    }),
+}
+
+# Reentrant so the single state writer can be called from code already
+# holding _login_lock (auth_login, auth_reset, _wait_for_login).
+_login_lock = threading.RLock()
+_login_state = {"status": LoginState.IDLE.value}
 _login_generation = 0
 
 
-def _replace_login_state(status: str) -> None:
-    _login_state.clear()
-    _login_state.update({"status": status})
+def _login_transition_allowed(current: str, target: LoginState) -> bool:
+    try:
+        current_state = LoginState(current)
+    except ValueError:
+        return False
+    return target in _LOGIN_TRANSITIONS[current_state]
+
+
+def _set_login_state(status: str, *, generation: int | None = None, **fields) -> bool:
+    """Single writer for _login_state.
+
+    With ``generation`` the write is a worker completion: it applies only while
+    that generation is still current, and does not bump the generation.
+    Without it the write starts a new lifecycle and bumps _login_generation so
+    any in-flight worker completion becomes stale.
+    """
+    global _login_generation
+    target = LoginState(status)
+    with _login_lock:
+        if generation is not None and generation != _login_generation:
+            return False
+        if not _login_transition_allowed(_login_state.get("status", LoginState.IDLE.value), target):
+            return False
+        if generation is None:
+            _login_generation += 1
+        _login_state.clear()
+        _login_state.update({"status": target.value, **fields})
+        return True
+
+
+def _begin_login_generation() -> int:
+    """Start a new login lifecycle and return its generation."""
+    global _login_generation
+    with _login_lock:
+        _login_generation += 1
+        return _login_generation
 
 
 def _wait_for_login(tidal: Tidal, future, generation: int) -> None:
     try:
         future.result(timeout=300)  # 5 min timeout
     except TimeoutError:
-        status = "timeout"
+        _set_login_state(LoginState.TIMEOUT.value, generation=generation)
+        return
     except Exception:
-        status = "failed"
-    else:
-        with _login_lock:
-            if generation != _login_generation:
-                return
-            try:
-                status = "success" if tidal.login_finalize() else "failed"
-            except Exception:
-                status = "failed"
-            _replace_login_state(status)
+        _set_login_state(LoginState.FAILED.value, generation=generation)
         return
 
     with _login_lock:
-        if generation == _login_generation:
-            _replace_login_state(status)
+        if generation != _login_generation:
+            return
+        try:
+            status = LoginState.SUCCESS.value if tidal.login_finalize() else LoginState.FAILED.value
+        except Exception:
+            status = LoginState.FAILED.value
+        _set_login_state(status, generation=generation)
 
 
 def _mark_already_logged_in(tidal: Tidal) -> dict:
     refresh_quality = getattr(tidal, "refresh_account_quality", None)
     if callable(refresh_quality):
         refresh_quality()
-    _login_state["status"] = "success"
+    _set_login_state(LoginState.SUCCESS.value)
     return {"status": "already_logged_in"}
 
 
@@ -548,7 +616,6 @@ def auth_login(  # noqa: B008
     confirm: bool = False,
 ) -> dict:
     """Reuse a persisted refresh_token. Device-code starts only with confirm=true."""
-    global _login_generation
     body_confirm = payload.confirm if isinstance(payload, AuthLoginRequest) else False
     confirmed = bool(confirm or body_confirm)
     with _login_lock:
@@ -562,9 +629,9 @@ def auth_login(  # noqa: B008
             return _mark_already_logged_in(tidal)
 
         if _persisted_refresh_token(tidal) and outcome != REFRESH_REJECTED:
-            if _login_state.get("status") == "pending":
+            if _login_state.get("status") == LoginState.PENDING.value:
                 return _login_state.copy()
-            _login_state["status"] = "idle"
+            _set_login_state(LoginState.IDLE.value)
             return {"status": "expired", "auth_state": "expired"}
 
         if not _persisted_refresh_token(tidal):
@@ -574,7 +641,7 @@ def auth_login(  # noqa: B008
             except Exception:
                 pass
 
-        if _login_state["status"] == "pending":
+        if _login_state.get("status") == LoginState.PENDING.value:
             return _login_state.copy()
 
         if not confirmed:
@@ -590,17 +657,16 @@ def auth_login(  # noqa: B008
             if uri and not uri.startswith("http"):
                 uri = "https://" + uri
 
-            _login_generation += 1
-            generation = _login_generation
-            _login_state.clear()
-            _login_state.update({
-                "status": "pending",
-                "verification_uri": uri,
-                "user_code": link_login.user_code,
-                "expires_in": link_login.expires_in,
-            })
+            generation = _begin_login_generation()
+            _set_login_state(
+                LoginState.PENDING.value,
+                generation=generation,
+                verification_uri=uri,
+                user_code=link_login.user_code,
+                expires_in=link_login.expires_in,
+            )
         except Exception as exc:
-            _login_state["status"] = "failed"
+            _set_login_state(LoginState.FAILED.value)
             raise HTTPException(status_code=500, detail=f"Login failed: {exc}") from exc
 
     threading.Thread(target=_wait_for_login, args=(tidal, future, generation), daemon=True).start()
@@ -643,7 +709,6 @@ def auth_account(tidal: Tidal = Depends(get_tidal_instance)) -> dict:
 @router.post("/auth/reset")
 def auth_reset(tidal: Tidal = Depends(get_tidal_instance)) -> dict:
     """Remove local OAuth credentials without starting a provider request."""
-    global _login_generation
     if token_refresh_in_flight():
         raise HTTPException(
             status_code=409,
@@ -656,8 +721,7 @@ def auth_reset(tidal: Tidal = Depends(get_tidal_instance)) -> dict:
         except Exception as exc:
             raise HTTPException(status_code=500, detail="Could not reset Tidal connection") from exc
         _clear_refresh_backoff()
-        _login_generation += 1
-        _replace_login_state("idle")
+        _set_login_state(LoginState.IDLE.value)
     return {"status": "reset", "auth_state": "not_configured"}
 
 

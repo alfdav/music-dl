@@ -1,6 +1,6 @@
 # Tidal login v2 — audit and design
 
-**Status:** design spec only. This pull request does not change auth code, bump a version, or ship a binary.
+**Status:** partly implemented. Phase 0/1 shipped and tested: crash-safe atomic writes (`tidaldl-py/tidal_dl/helper/atomic_io.py`), single-flight refresh, and no auto-login while a refresh token exists — locked by `tidaldl-py/tests/test_tidal_auth_phase01.py` and `tidaldl-py/tests/test_token_refresh.py`. Not implemented: keychain/encrypted-file storage (H1; the only keychain use today is the Plex token in `tidaldl-py/tidal_dl/playlist_sync/plex_token.py`, and no keyring package is a project dependency) and the login screen. Remaining phases: see *Phased rollout*.
 
 **Audience:** the first two sections are for anyone. The rest is for the person who implements this.
 
@@ -37,9 +37,9 @@ These are not negotiable. Every v2 task must keep them.
 
 ---
 
-## How login works today
+## How login worked before v2
 
-This is the map the findings refer to. Paths are from the repo root. Line numbers are as of `master` at the time of this audit.
+This is the map the findings refer to, as of `master` at audit time. Paths are from the repo root. Phase 0/1 have since shipped (see Status); where behavior differs today it is noted inline.
 
 ### Where the token lives
 
@@ -56,13 +56,13 @@ If `~/.config/music-dl` does not exist and `~/.config/tidal-dl` does, the whole 
 
 The file is a JSON object with `token_type`, `access_token`, `refresh_token`, `expiry_time`, and `account_quality` (`tidaldl-py/tidal_dl/model/cfg.py:237-242`). Those fields are **plaintext**. There is no keychain, no encryption, and no Windows Credential Manager.
 
-After a successful `token_persist()`, the process tries `chmod 0o600` (`tidaldl-py/tidal_dl/config.py:545-546`). Other writes go through `BaseConfig.save()` (`config.py:92-106`), which does **not** set permissions. A brand-new file created by `read()` → `save()` follows the process umask (often world-readable `0644` until the next persist).
+At audit time, only `token_persist()` tried `chmod 0o600` (`tidaldl-py/tidal_dl/config.py:545-546`); other writes went through `BaseConfig.save()` (`config.py:92-106`), which did **not** set permissions, so a new file followed the process umask. Since phase 1, every write goes through `atomic_write_text(..., mode=0o600)` (`tidaldl-py/tidal_dl/helper/atomic_io.py`, called from `BaseConfig.save()` at `config.py:123`), so the file is `0600` from creation and a crash cannot truncate it (C1).
 
 ### The happy path (one seat)
 
 1. User taps **Log in to Tidal** / **Connect Tidal**. The UI `POST`s `/api/auth/login`.
-2. The server tries to refresh any saved refresh token first (`tidaldl-py/tidal_dl/gui/api/settings.py:508-526`). If that works, it returns `already_logged_in` and no new Tidal device is created.
-3. Only if there is **no** refresh token, or Tidal **rejects** the refresh, does the server call `session.login_oauth()` (`settings.py:528-560`). That is a new device-code seat.
+2. The server tries to refresh any saved refresh token first (`tidaldl-py/tidal_dl/gui/api/settings.py`, `auth_login`). If that works, it returns `already_logged_in` and no new Tidal device is created.
+3. At audit time, a missing or rejected refresh token was enough to call `session.login_oauth()` (`settings.py:528-560`). Since phase 0, `login_oauth()` runs only when the request carries `confirm=true` — the UI's explicit Connect action (`player.js`, `triggerLogin`); otherwise a missing or rejected refresh returns `needs_attention` (C2). That call is a new device-code seat.
 4. The UI shows the code and opens the browser (`tidaldl-py/tidal_dl/gui/static/player.js:1927-1993`).
 5. Tokens are written to `token.json` via `login_finalize()` → `token_persist()` (`config.py:519-543`).
 6. Later, sidecar start, a 30-minute keepalive thread, `TokenRefreshMiddleware`, `GET /auth/status`, and `call_tidal` on 401 all try to **refresh**, not log in again. Sidecar start uses `allow_interactive_login=False` (`tidaldl-py/tidal_dl/gui/__init__.py:69-90`). A Tauri update is tested to leave `token.json` alone (`tidaldl-py/tests/test_gui_lifespan.py:182-247`).
@@ -76,7 +76,7 @@ After a successful `token_persist()`, the process tries `chmod 0o600` (`tidaldl-
 | Signed in | Sidebar: green dot + username, or just "connected" if the name is empty. Settings: same, plus a quality badge (Hi-Res / Lossless) if `account_quality` is cached. No plan. No last-refresh time. No device / seat name. |
 | Session expired | Banner: "Tidal session expired." + **Re-connect**. Chip: "connection expired". (`player.js:42-45`, `2551-2563`) |
 | Transient refresh failure | Toast: "Tidal session could not be refreshed. Try again in a moment." if `/auth/login` returns `expired`. (`player.js:1979-1982`) |
-| 401 on download/search | Toast: "Tidal login required — opening sign-in…" and the UI **starts login by itself**. (`tidaldl-py/tidal_dl/gui/static/api.js:489-496`) |
+| 401 on download/search | At audit time: toast "Tidal login required — opening sign-in…" and the UI **started login by itself** (`tidaldl-py/tidal_dl/gui/static/api.js:489-496`). Since phase 0: toast "Session needs attention. Use Connect to sign in." and the UI does **not** start login (`api.js`, `apiTidal`). |
 | Reset | Button "Reset Tidal connection" on connected / expired / unavailable. Confirm: "Reset the saved Tidal connection? You will need to log in again." One **Continue** click. No typed confirm. No mention of a new Tidal device / seat. (`tidaldl-py/tidal_dl/gui/static/views.js:5351-5407`) |
 
 The user cannot tell **which Tidal device or seat** this machine is. The API never returns a device id.
@@ -496,6 +496,7 @@ Manual (desktop, once per OS) before calling phase 2 done:
 7. **How many seats has Tidal actually flagged as risky?** That number decides how loud the Sign out / Connect copy should be.
 8. **After a successful keychain migrate, how long do we keep `token.json.bak-migrate-*`?** Recommendation: delete after the next successful refresh, or after 7 days, whichever comes first.
 9. **Atmos / API-key rotation** (`config.py:381-420`, `601-622`) uses other client ids with the same refresh token. Has Tidal ever counted those as extra devices? If yes, v2 should freeze on the client id that first succeeded and never rotate while a refresh token lives.
+10. **Login-client picker for Hi-Res.** Tidal Web API key `[0]` accepts a Hi-Res request and silently delivers CD, so a Hi-Res-capable OAuth client may be needed. A future picker (overlap with this spec) could choose it; `config.py` `session_max_quality` and `_probe_subscription_quality` are in-memory probes only today, and no picker is implemented. Repro detail: `tidaldl-py/docs/archive/hires-quality-repro.md` (issue #188).
 
 ---
 

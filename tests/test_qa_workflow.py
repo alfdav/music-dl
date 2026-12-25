@@ -491,3 +491,15 @@ def test_final_scorer_fails_closed_and_live_latency_is_summary_only():
 def test_final_scorer_does_not_hide_infrastructure_failures():
     scorer = step_block(job_block(workflow_text(), "qa"), "Write enforcing QA score")
     assert "continue-on-error" not in scorer
+
+
+def test_final_qa_job_scores_with_enforce_and_never_advisory():
+    block = job_block(workflow_text(), "qa")
+    scorer = step_block(block, "Write enforcing QA score")
+    # The score script and --enforce must land in the same command: an advisory
+    # run (no --enforce) is what let master stay green over real failures.
+    assert "scripts/qa_score.py" in scorer
+    assert "--enforce" in scorer
+    assert "--advisory" not in block
+    # Nothing in the final gate may swallow a failure as advisory.
+    assert "continue-on-error" not in block

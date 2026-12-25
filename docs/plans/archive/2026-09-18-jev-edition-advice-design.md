@@ -1,7 +1,9 @@
 # Design: Jev edition advice in music-dl Clean Up
 
+> Status: implemented — archived 2026-12-23. Live rules are enforced by `tidaldl-py/tests/test_edition_advice_policy.py` and the other `test_edition_advice_*.py` tests; the user doc is `tidaldl-py/docs/djai-edition-advice.md`. This file is historical reference only.
+
 Date: 2026-09-18  
-Status: approved + planned 2026-09-18; plan in 2026-09-18-jev-edition-advice-plan.md  
+Status: approved + planned 2026-09-18; plan in `docs/plans/archive/2026-09-18-jev-edition-advice-plan.md`  
 Owner: Techmarine  
 
 User docs: `tidaldl-py/docs/djai-edition-advice.md` — evidence-based from the verified TypeSafe key-access note dated 2026-09-18 (`docs/plans/2026-09-18-typesafe-key-access-verified.md`). Enablement is a DJAI module, not a Settings toggle.  
