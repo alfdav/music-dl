@@ -18,12 +18,12 @@ describe('routes', () => {
 
   test('keeps encoded deep links', () => {
     expect(normalizeView(buildArtistView('AC/DC'))).toBe('artist:AC%2FDC');
-    expect(normalizeView(buildArtistView('Carlos Vives', 3628717))).toBe(
-      'artist:Carlos%20Vives:3628717',
+    expect(normalizeView(buildArtistView('Mateo Rios', 1000001))).toBe(
+      'artist:Mateo%20Rios:1000001',
     );
-    expect(parseArtistView('artist:Carlos%20Vives:3628717')).toEqual({
-      name: 'Carlos Vives',
-      tidalId: '3628717',
+    expect(parseArtistView('artist:Mateo%20Rios:1000001')).toEqual({
+      name: 'Mateo Rios',
+      tidalId: '1000001',
     });
     expect(normalizeView(buildLocalAlbumView('A Tribe Called Quest', 'Midnight Marauders'))).toBe(
       'localalbum:A%20Tribe%20Called%20Quest:Midnight%20Marauders',

@@ -41,10 +41,10 @@ def _seed(db: LibraryDB, path: Path | str, *, artist: str, title: str, album: st
 def test_path_under_music_roots_rejects_qa_cache_path(tmp_path: Path) -> None:
     music = tmp_path / "Volumes" / "Music"
     music.mkdir(parents=True)
-    qa = tmp_path / "Users" / "hackbook" / ".cache" / "tactica" / "music-dl-pr149-qa"
-    leftover = qa / "Sting" / "The Last Ship.flac"
+    qa = tmp_path / "Users" / "example" / ".cache" / "qa-cache" / "music-dl-pr149-qa"
+    leftover = qa / "Rowan" / "The Long Tide.flac"
 
-    assert library_scanner.path_under_music_roots(music / "Sting" / "keep.flac", [music]) is True
+    assert library_scanner.path_under_music_roots(music / "Rowan" / "keep.flac", [music]) is True
     assert library_scanner.path_under_music_roots(leftover, [music]) is False
 
 
@@ -81,8 +81,8 @@ def test_drop_stale_keeps_missing_file_under_root_and_play_history(tmp_path: Pat
 def test_drop_stale_removes_path_outside_root_and_leaves_disk_file(tmp_path: Path) -> None:
     music = tmp_path / "Volumes" / "Music"
     music.mkdir(parents=True)
-    qa = tmp_path / "Users" / "hackbook" / ".cache" / "tactica" / "music-dl-pr149-qa"
-    leftover = qa / "Sting" / "The Last Ship (Live at the Rijksmuseum).flac"
+    qa = tmp_path / "Users" / "example" / ".cache" / "qa-cache" / "music-dl-pr149-qa"
+    leftover = qa / "Rowan" / "The Long Tide (Live at the Town Hall).flac"
     _write_wav(leftover)
 
     db = LibraryDB(tmp_path / "library.db")
@@ -90,9 +90,9 @@ def test_drop_stale_removes_path_outside_root_and_leaves_disk_file(tmp_path: Pat
     _seed(
         db,
         leftover,
-        artist="Sting",
-        title="Night Watch",
-        album="The Last Ship (Live at the Rijksmuseum)",
+        artist="Rowan",
+        title="Night Harbor",
+        album="The Long Tide (Live at the Town Hall)",
     )
     db.commit()
 
@@ -107,11 +107,11 @@ def test_drop_stale_removes_path_outside_root_and_leaves_disk_file(tmp_path: Pat
 
 def test_drop_stale_keeps_missing_row_when_root_is_unmounted(tmp_path: Path) -> None:
     music = tmp_path / "Volumes" / "Music"
-    missing = music / "Sting" / "Night Watch.flac"
+    missing = music / "Rowan" / "Night Harbor.flac"
 
     db = LibraryDB(tmp_path / "library.db")
     db.open()
-    _seed(db, missing, artist="Sting", title="Night Watch")
+    _seed(db, missing, artist="Rowan", title="Night Harbor")
     db.commit()
 
     dropped = library_scanner.drop_stale_library_rows(db, [music])
@@ -130,8 +130,8 @@ def test_library_search_and_recents_drop_unrooted_without_sync(tmp_path: Path, m
     keep = music / "Local" / "Album" / "keep.flac"
     missing = music / "Local" / "Album" / "gone.flac"
     leftover = (
-        tmp_path / "Users" / "hackbook" / ".cache" / "tactica" / "music-dl-pr149-qa"
-        / "Sting" / "The Last Ship (Live at the Rijksmuseum).flac"
+        tmp_path / "Users" / "example" / ".cache" / "qa-cache" / "music-dl-pr149-qa"
+        / "Rowan" / "The Long Tide (Live at the Town Hall).flac"
     )
     _write_wav(keep)
     leftover.parent.mkdir(parents=True, exist_ok=True)
@@ -139,15 +139,15 @@ def test_library_search_and_recents_drop_unrooted_without_sync(tmp_path: Path, m
     db = LibraryDB(tmp_path / "library.db")
     db.open()
     _seed(db, keep, artist="Local", title="Keep")
-    _seed(db, missing, artist="Local", title="Gone Night Watch")
+    _seed(db, missing, artist="Local", title="Gone Night Harbor")
     _seed(
         db,
         leftover,
-        artist="Sting",
-        title="Night Watch",
-        album="The Last Ship (Live at the Rijksmuseum)",
+        artist="Rowan",
+        title="Night Harbor",
+        album="The Long Tide (Live at the Town Hall)",
     )
-    db.log_play_event(path=str(leftover), artist="Sting", duration=1, played_at=200)
+    db.log_play_event(path=str(leftover), artist="Rowan", duration=1, played_at=200)
     db.log_play_event(path=str(keep), artist="Local", duration=1, played_at=100)
     db.log_play_event(path=str(missing), artist="Local", duration=1, played_at=50)
     db.commit()
@@ -179,14 +179,14 @@ def test_library_search_and_recents_drop_unrooted_without_sync(tmp_path: Path, m
     assert str(keep) in after_recents
     assert missing_plays == 1
 
-    search = library_api.library_search(q="Night Watch", type="tracks", limit=20)
+    search = library_api.library_search(q="Night Harbor", type="tracks", limit=20)
     search_titles = {track["name"] for track in search["tracks"]}
     db = LibraryDB(tmp_path / "library.db")
     db.open()
     paths = db.known_paths()
     db.close()
 
-    assert "Night Watch" not in search_titles
+    assert "Night Harbor" not in search_titles
     assert str(keep) in paths
     assert str(missing) in paths
     assert str(leftover) not in paths
@@ -232,14 +232,14 @@ def test_drop_stale_treats_isdir_oserror_as_unmounted(tmp_path: Path, monkeypatc
     music = tmp_path / "music"
     keep = music / "Artist" / "Album" / "keep.flac"
     missing = music / "Artist" / "Album" / "gone.flac"
-    leftover = tmp_path / "qa-cache" / "Sting" / "Night Watch.flac"
+    leftover = tmp_path / "qa-cache" / "Rowan" / "Night Harbor.flac"
     _write_wav(keep)
 
     db = LibraryDB(tmp_path / "library.db")
     db.open()
     _seed(db, keep, artist="Artist", title="Keep")
     _seed(db, missing, artist="Artist", title="Gone")
-    _seed(db, leftover, artist="Sting", title="Night Watch")
+    _seed(db, leftover, artist="Rowan", title="Night Harbor")
     db.commit()
 
     def boom(_self) -> bool:
@@ -263,13 +263,13 @@ def test_library_search_survives_root_isdir_oserror(tmp_path: Path, monkeypatch)
 
     music = tmp_path / "Volumes" / "Music"
     keep = music / "Local" / "Album" / "keep.flac"
-    leftover = tmp_path / "qa-cache" / "Sting" / "Night Watch.flac"
+    leftover = tmp_path / "qa-cache" / "Rowan" / "Night Harbor.flac"
     _write_wav(keep)
 
     db = LibraryDB(tmp_path / "library.db")
     db.open()
     _seed(db, keep, artist="Local", title="Keep")
-    _seed(db, leftover, artist="Sting", title="Night Watch")
+    _seed(db, leftover, artist="Rowan", title="Night Harbor")
     db.commit()
     db.close()
 
@@ -323,13 +323,13 @@ def test_scan_drops_outside_root_without_a_successful_walk(tmp_path: Path, monke
 
     music = tmp_path / "music"
     keep = music / "Local" / "Album" / "keep.flac"
-    leftover = tmp_path / "qa-cache" / "Sting" / "Night Watch.flac"
+    leftover = tmp_path / "qa-cache" / "Rowan" / "Night Harbor.flac"
     _write_wav(keep)
 
     db = LibraryDB(tmp_path / "library.db")
     db.open()
     _seed(db, keep, artist="Local", title="Keep")
-    _seed(db, leftover, artist="Sting", title="Night Watch")
+    _seed(db, leftover, artist="Rowan", title="Night Harbor")
     db.commit()
     db.close()
 
@@ -382,7 +382,7 @@ def test_run_library_maintenance_skips_root_when_is_dir_raises(
     flaky = tmp_path / "Volumes" / "FlakyNAS"
     keep = music / "Artist" / "Album" / "keep.flac"
     flaky_keep = flaky / "NAS Artist" / "Album" / "nas-keep.flac"
-    leftover = tmp_path / "qa-cache" / "Sting" / "Night Watch.flac"
+    leftover = tmp_path / "qa-cache" / "Rowan" / "Night Harbor.flac"
     music.mkdir()
     flaky.mkdir(parents=True)
     _write_wav(keep)
@@ -392,7 +392,7 @@ def test_run_library_maintenance_skips_root_when_is_dir_raises(
     db.open()
     _seed(db, keep, artist="Artist", title="Keep")
     _seed(db, flaky_keep, artist="NAS Artist", title="NAS Keep")
-    _seed(db, leftover, artist="Sting", title="Night Watch")
+    _seed(db, leftover, artist="Rowan", title="Night Harbor")
     db.commit()
 
     class FakeSettings:
@@ -428,7 +428,7 @@ def test_run_library_maintenance_keeps_rows_under_missing_root(tmp_path: Path) -
     missing_root = tmp_path / "Volumes" / "UnmountedNAS"
     keep = music / "Artist" / "Album" / "keep.flac"
     remote_keep = missing_root / "NAS Artist" / "Album" / "nas-keep.flac"
-    leftover = tmp_path / "qa-cache" / "Sting" / "Night Watch.flac"
+    leftover = tmp_path / "qa-cache" / "Rowan" / "Night Harbor.flac"
     music.mkdir()
     # missing_root intentionally not created — unmounted volume.
     _write_wav(keep)
@@ -437,7 +437,7 @@ def test_run_library_maintenance_keeps_rows_under_missing_root(tmp_path: Path) -
     db.open()
     _seed(db, keep, artist="Artist", title="Keep")
     _seed(db, remote_keep, artist="NAS Artist", title="NAS Keep")
-    _seed(db, leftover, artist="Sting", title="Night Watch")
+    _seed(db, leftover, artist="Rowan", title="Night Harbor")
     db.commit()
 
     class FakeSettings:
@@ -465,7 +465,7 @@ def test_run_library_maintenance_skips_stale_drop_when_all_roots_missing(
     """No live root: do not drop. A never-created default path must not purge."""
     missing_root = tmp_path / "Volumes" / "UnmountedNAS"
     other_music = tmp_path / "OtherMusic" / "Artist" / "Album" / "track.flac"
-    leftover = tmp_path / "qa-cache" / "Sting" / "Night Watch.flac"
+    leftover = tmp_path / "qa-cache" / "Rowan" / "Night Harbor.flac"
     # missing_root intentionally absent.
     _write_wav(other_music)
 
@@ -473,7 +473,7 @@ def test_run_library_maintenance_skips_stale_drop_when_all_roots_missing(
     db.open()
     _seed(db, missing_root / "NAS" / "Album" / "nas.flac", artist="NAS", title="Nas")
     _seed(db, other_music, artist="Other", title="Track")
-    _seed(db, leftover, artist="Sting", title="Night Watch")
+    _seed(db, leftover, artist="Rowan", title="Night Harbor")
     db.commit()
 
     class FakeSettings:
@@ -501,7 +501,7 @@ def test_run_library_maintenance_drops_root_that_exists_as_file(tmp_path: Path) 
     file_root = tmp_path / "not-a-dir"
     keep = music / "Artist" / "Album" / "keep.flac"
     under_file_root = file_root / "nested" / "track.flac"
-    leftover = tmp_path / "qa-cache" / "Sting" / "Night Watch.flac"
+    leftover = tmp_path / "qa-cache" / "Rowan" / "Night Harbor.flac"
     music.mkdir()
     file_root.write_text("I am a file", encoding="utf-8")
     _write_wav(keep)
@@ -510,7 +510,7 @@ def test_run_library_maintenance_drops_root_that_exists_as_file(tmp_path: Path) 
     db.open()
     _seed(db, keep, artist="Artist", title="Keep")
     _seed(db, under_file_root, artist="X", title="Nested")
-    _seed(db, leftover, artist="Sting", title="Night Watch")
+    _seed(db, leftover, artist="Rowan", title="Night Harbor")
     db.commit()
 
     class FakeSettings:

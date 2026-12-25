@@ -46,7 +46,7 @@ Clean Up UI ──read──► edition_advice cache
 
 ### 1. Scorer (external)
 
-- Binary/CLI compatible with `/home/box/bin/typesafe-music-edition` (installable on Zeratool for desktop).
+- Binary/CLI compatible with `typesafe-music-edition` (installable for desktop).
 - Auth: TypeSafe key from secure env / settings the desktop already uses for household tools — never logged.
 - Input: metadata JSON for item A (keeper) and item B (extra).
 - Output JSON: `relation`, `confidence`, `probabilities`, `same_isrc_misleading`, `clarity`, `model`, `usage`.

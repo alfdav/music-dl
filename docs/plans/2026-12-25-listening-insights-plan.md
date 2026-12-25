@@ -1,21 +1,21 @@
 # Listening Insights Plan — a fan of cards that tells you something about you
 
 **Date:** 2026-12-25
-**Status:** direction agreed with David; not started
+**Status:** direction agreed; not started
 **Goal:** Turn the Home insight fan from 11 cards of totals into five cards, each telling the user one thing about their own listening that they did not already know. Every card ends with a way to play music.
 **Scope:** play tracking (`tidaldl-py/tidal_dl/gui/static/player.js`, `tidaldl-py/tidal_dl/gui/api/home.py`), stats (`tidaldl-py/tidal_dl/helper/library_db/`), the fan (`tidaldl-py/tidal_dl/gui/static/views.js`, `style.css`), tests, and `tidaldl-py/docs/design-system.md`.
 **Constraints:** no new dependencies; vanilla JS and CSS; the Home bento grid does not change; play history never leaves the machine.
 
 ---
 
-## What David decided
+## Decisions
 
 - Keep the illusion of a fan of cards.
 - Lead with insights that are not obvious. Totals (hours, plays) are fine as supporting detail.
 - Cards should reflect the listener and pull them back into the app.
 - The mockup below is the look. Mockup, with example data: `docs/plans/2026-12-25-listening-insights-mockup.png`.
 
-David is the owner and the tester. Part of the stored history is testing, so it must be possible to leave old plays out.
+Stored history can include test plays. It must be possible to leave old plays out.
 
 ## What is wrong today (checked 2026-12-25)
 
@@ -76,7 +76,7 @@ Rules:
 - Hours and days use the machine's local time.
 - **Your clock** wording by the middle of the window: 5 to 10 morning, 11 to 13 midday, 14 to 17 afternoon, 18 to 21 evening, otherwise night. Under 40% share: "You listen around the clock".
 - **On repeat** looks at the last 90 days first, then all counted plays.
-- **Never played** looks at all plays, even those before the start date. Match the artist inside combined names such as "Justice, Djo". It shows a different artist each day, from the ten with the most tracks.
+- **Never played** looks at all plays, even those before the start date. Match the artist inside combined names such as "Artist One, Artist Two". It shows a different artist each day, from the ten with the most tracks.
 
 ## Phase 5 — The new fan
 
@@ -105,6 +105,6 @@ Phases 1, 2 and 3 run in order. Phase 4 needs phase 3. Phase 5 needs phase 4. Ph
 ## Out of scope
 
 - Importing history from other services.
-- Fixing playback breakages. David is handling reliability separately.
+- Fixing playback breakages. That is separate work.
 - Recording plays from the Discord bot. They belong to everyone in the voice channel, not one listener.
 - Cards about skips. Phase 2 collects the data; cards can come once there is some.

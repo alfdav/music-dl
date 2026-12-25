@@ -433,13 +433,13 @@ def test_isrc_resolve_uses_title_artist_search_not_raw_isrc():
     payload = fetch_tidal_lyrics(
         session=Session(),
         isrc="USXYZ0000001",
-        title="Huelepega",
-        artist="Sandy",
-        track_path="/music/Huelepega.flac",
+        title="Paperlane",
+        artist="Marlo",
+        track_path="/music/Paperlane.flac",
     )
 
     assert payload["text"] == "Resolved"
-    assert queries == ["Huelepega Sandy"]
+    assert queries == ["Paperlane Marlo"]
     clear_tidal_lyrics_cache()
 
 

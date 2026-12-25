@@ -265,12 +265,12 @@ class TestAdr0005LibraryAccessNeverPurgesOnRead:
         music = tmp_path / "music"
         keep = music / "Artist" / "Album" / "keep.flac"
         skipped = music / "#recycle" / "Artist" / "Album" / "gone.flac"
-        unrooted = tmp_path / "qa-cache" / "Sting" / "Night Watch.flac"
+        unrooted = tmp_path / "qa-cache" / "Rowan" / "Night Harbor.flac"
         music.mkdir(parents=True)
 
         seed = LibraryDB(tmp_path / "library.db")
         seed.open()
-        for path, title in ((keep, "Keep"), (skipped, "Gone"), (unrooted, "Night Watch")):
+        for path, title in ((keep, "Keep"), (skipped, "Gone"), (unrooted, "Night Harbor")):
             seed.record(
                 str(path),
                 status="tagged",

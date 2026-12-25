@@ -170,7 +170,7 @@ def test_get_lyrics_falls_back_to_tidal_when_local_is_none(client, monkeypatch, 
             "mode": "unsynced",
             "track_path": str(path.resolve()),
             "lines": [],
-            "text": "Huelepega",
+            "text": "Paperlane",
             "source": "tidal-unsynced",
         },
     )
@@ -183,7 +183,7 @@ def test_get_lyrics_falls_back_to_tidal_when_local_is_none(client, monkeypatch, 
     assert resp.status_code == 200
     assert resp.json()["mode"] == "unsynced"
     assert resp.json()["source"] == "tidal-unsynced"
-    assert resp.json()["text"] == "Huelepega"
+    assert resp.json()["text"] == "Paperlane"
 
 
 def test_get_lyrics_tidal_only_now_playing_has_no_path(client, monkeypatch):
@@ -251,7 +251,7 @@ def test_get_lyrics_tidal_fallback_uses_real_session_track(client, monkeypatch, 
             "source": "none",
         },
     )
-    monkeypatch.setattr("tidal_dl.gui.api.lyrics._library_identity", lambda *_args: (77, "USABC", "Huelepega", "Sandy"))
+    monkeypatch.setattr("tidal_dl.gui.api.lyrics._library_identity", lambda *_args: (77, "USABC", "Paperlane", "Marlo"))
     monkeypatch.setattr("tidal_dl.gui.api.lyrics._tidal_session_state", lambda: (Session(), True))
 
     resp = client.get(f"/api/lyrics?path={quote(str(path))}", headers=client._host_header)

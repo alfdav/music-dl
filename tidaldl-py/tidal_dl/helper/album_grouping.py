@@ -375,7 +375,7 @@ def find_candidates(groups: Iterable[LocalAlbumGroup]) -> list[tuple[LocalAlbumG
     Candidate rules are unchanged; only enumeration changed. Instead of scanning every
     pair, each group is filed under the keys that a matching pair would have to share,
     then only the pairs inside each bucket are verified. All-pairs cost was 21 s on a
-    1,549-group library; bucketing is effectively linear in library size.
+    1,500-group library; bucketing is effectively linear in library size.
     """
     materialized = list(groups)
     buckets: dict[tuple[object, ...], list[int]] = defaultdict(list)

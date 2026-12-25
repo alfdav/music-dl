@@ -147,11 +147,11 @@ def test_playlist_tracks_include_local_path_when_isrc_matches(monkeypatch, clear
 def test_playlist_tracks_do_not_keep_isrc_path_from_another_album(monkeypatch, clear_singletons, tmp_path):
     from tidal_dl.gui.api import playlists as playlists_api
 
-    other = tmp_path / "Sandy, PAPO" / "Hits" / "Huelepega.flac"
+    other = tmp_path / "Marlo, VINCE" / "Hits" / "Paperlane.flac"
     other.parent.mkdir(parents=True)
     other.write_bytes(b"fLaC")
-    dead = tmp_path / "Sandy, PAPO" / "Otra Vez" / "Huelepega.flac"
-    fake_track = _fake_track(name="Huelepega", artist="Sandy, PAPO", album="Otra Vez")
+    dead = tmp_path / "Marlo, VINCE" / "Once More" / "Paperlane.flac"
+    fake_track = _fake_track(name="Paperlane", artist="Marlo, VINCE", album="Once More")
     fake_session = SimpleNamespace(
         check_login=lambda: True,
         playlist=lambda playlist_id: SimpleNamespace(tracks=lambda: [fake_track]),
@@ -166,14 +166,14 @@ def test_playlist_tracks_do_not_keep_isrc_path_from_another_album(monkeypatch, c
                 "ISRC123": [
                     {
                         "path": str(dead),
-                        "artist": "Sandy, PAPO",
-                        "title": "Huelepega",
-                        "album": "Otra Vez",
+                        "artist": "Marlo, VINCE",
+                        "title": "Paperlane",
+                        "album": "Once More",
                     },
                     {
                         "path": str(other),
-                        "artist": "Sandy, PAPO",
-                        "title": "Huelepega",
+                        "artist": "Marlo, VINCE",
+                        "title": "Paperlane",
                         "album": "Hits",
                     },
                 ]
@@ -290,7 +290,7 @@ def test_playlist_sync_uses_same_local_match_logic_as_playlist_view(monkeypatch,
 
     live = tmp_path / "mas-de-ti.flac"
     live.write_bytes(b"fLaC")
-    fake_track = _fake_track(track_id=7, isrc="", name="Mas De Ti", artist="Don Moen", album="Más De Ti")
+    fake_track = _fake_track(track_id=7, isrc="", name="Cafe Azul", artist="Ann Reed", album="Café Azul")
     fake_session = SimpleNamespace(
         check_login=lambda: True,
         playlist=lambda playlist_id: SimpleNamespace(tracks=lambda: [fake_track]),
@@ -303,7 +303,7 @@ def test_playlist_sync_uses_same_local_match_logic_as_playlist_view(monkeypatch,
         playlists_api,
         _FakePlaylistDB(
             {},
-            all_rows=[{"path": str(live), "artist": "Don Moen", "title": "Mas De Ti", "album": "Más De Ti"}],
+            all_rows=[{"path": str(live), "artist": "Ann Reed", "title": "Cafe Azul", "album": "Café Azul"}],
         ),
     )
     monkeypatch.setattr(playlists_api, "_enqueue_playlist_downloads", lambda track_ids, request=None: queued.extend(track_ids))

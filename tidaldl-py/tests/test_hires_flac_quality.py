@@ -17,8 +17,8 @@ from tidal_dl.download.streams import QualityMismatchError, StreamMixin
 from tidal_dl.hifi_api import HiFiStreamResult
 from tidal_dl.model.downloader import HiFiStreamManifest
 
-# Reporter track: Sting — The Last Ship (Live at the Rijksmuseum)
-_HIRES_TRACK_ID = 534789853
+# Reporter track: Rowan — The Long Tide (Live at the Town Hall)
+_HIRES_TRACK_ID = 100000002
 
 
 def _write_flac(path: Path, sample_rate: int, bit_depth: int) -> None:
@@ -213,7 +213,7 @@ def test_listed_hires_small_download_selects_and_writes_hires_flac(tmp_path):
     manifest, extension, _extract, media_stream = subject._get_stream_info(track)
     quality, bit_depth, sample_rate = _chosen_flac_params(manifest, media_stream)
 
-    out = tmp_path / "The Last Ship (Live at the Rijksmuseum).flac"
+    out = tmp_path / "The Long Tide (Live at the Town Hall).flac"
     _write_flac(out, sample_rate=sample_rate, bit_depth=bit_depth)
     written_bits, written_rate = _flac_params(out)
 
