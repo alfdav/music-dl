@@ -21,6 +21,7 @@ import re
 import threading
 import time
 import unicodedata
+import weakref
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
@@ -259,6 +260,7 @@ def music_root_online(root: str | pathlib.Path, db_provider: Callable[[], Any] |
     """
     key = _music_root_key(root)
     now = time.monotonic()
+    registered = False
     with _storage_lock:
         cached = _storage_online.get(key)
         if cached is not None and cached[0] > now:
@@ -270,7 +272,10 @@ def music_root_online(root: str | pathlib.Path, db_provider: Callable[[], Any] |
             future = _storage_probe_pool.submit(_probe_root_online, key, db_provider)
             started = now
             _storage_probes[key] = (future, started)
-            future.add_done_callback(lambda done, k=key: _finish_probe(k, done))
+            registered = True
+    if registered:
+        # Register outside _storage_lock: a finished probe runs the callback inline.
+        future.add_done_callback(lambda done, k=key: _finish_probe(k, done))
     if now - started >= _STORAGE_PROBE_TIMEOUT_SEC:
         with _storage_lock:
             _storage_online[key] = (time.monotonic() + _STORAGE_STATE_TTL_SEC, False)
@@ -288,12 +293,42 @@ def music_root_online(root: str | pathlib.Path, db_provider: Callable[[], Any] |
     return online
 
 
+_storage_slots_by_loop: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
+
+
+def _storage_slots(loop: asyncio.AbstractEventLoop) -> asyncio.Semaphore:
+    slots = _storage_slots_by_loop.get(loop)
+    if slots is None:
+        slots = asyncio.Semaphore(_STORAGE_IO_WORKERS)
+        _storage_slots_by_loop[loop] = slots
+    return slots
+
+
+def _run_holding_slot(loop, slots: asyncio.Semaphore, fn: Callable[..., Any], args: tuple[Any, ...]) -> Any:
+    try:
+        return fn(*args)
+    finally:
+        try:
+            loop.call_soon_threadsafe(slots.release)
+        except RuntimeError:
+            pass
+
+
 async def run_storage_io(fn: Callable[..., Any], *args: Any) -> Any:
     """Run music-folder file work on its own small pool with a request time limit."""
     loop = asyncio.get_running_loop()
-    future = loop.run_in_executor(_storage_io_pool, fn, *args)
+    slots = _storage_slots(loop)
     try:
-        return await asyncio.wait_for(future, timeout=_STORAGE_REQUEST_TIMEOUT_SEC)
+        async with asyncio.timeout(_STORAGE_REQUEST_TIMEOUT_SEC):
+            await slots.acquire()
+            try:
+                future = loop.run_in_executor(
+                    _storage_io_pool, _run_holding_slot, loop, slots, fn, args
+                )
+            except BaseException:
+                slots.release()
+                raise
+            return await future
     except TimeoutError as exc:
         raise StorageTimeoutError from exc
 
