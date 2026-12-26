@@ -29,9 +29,20 @@ pass resets the count.
 
 Issues live in GitHub Issues for `alfdav/music-dl`, driven with the `gh` CLI. See `docs/agents/issue-tracker.md`.
 
+### Planning and implementation split
+
+Claude in Duet plans, files `ready-for-agent` issues and reviews PRs. Local workers implement, build, test and debug from those issues.
+
+Worker labels:
+
+- `agent:working`: a worker has claimed the issue. Set it, and remove `ready-for-agent`, when starting work.
+- `agent:review`: a PR saying `Closes #<N>` is open and waiting for review. Set it, and remove `agent:working`, when the PR is opened.
+- If a worker fails or gives up, comment why, remove `agent:working` and put `ready-for-agent` back.
+- When review asks for changes, the issue goes back to `ready-for-agent` and the worker continues on the same branch and PR.
+
 ### Triage labels
 
-Five canonical triage roles, using the default label names (`needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`). See `docs/agents/triage-labels.md`.
+Five canonical triage roles, using the default label names (`needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`), plus the worker labels `agent:working` and `agent:review`. See `docs/agents/triage-labels.md`.
 
 ### Domain docs
 
