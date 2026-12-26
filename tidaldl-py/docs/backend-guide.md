@@ -519,9 +519,11 @@ The failed-history renderer shows the stored terminal reason beside `Failed` and
 
 `upgrade_jobs.trash_file` checks for an Aqua login session with `launchctl managername`
 (cached, no AppleScript). With a session it asks Finder to trash the file and keeps a
-10 s timeout so an Automation prompt can be answered; a refused or unanswered delete
-leaves the file in place, never a permanent delete. Without a session it removes the file
-directly, so headless processes do not pay a timeout per duplicate.
+10 s timeout so an Automation prompt can be answered. When Finder refuses or does not
+answer, the file is moved into `~/.Trash` directly (numbered suffix on a name collision);
+a file is only left in place when that move also fails. Never a permanent delete. Without
+a session it removes the file directly, so headless processes do not pay a timeout per
+duplicate.
 
 ### Registration result
 

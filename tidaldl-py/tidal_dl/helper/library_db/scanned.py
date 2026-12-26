@@ -379,14 +379,8 @@ class ScannedMixin:
         ) -> tuple[list[dict], int]:
         """Return a page of tracks + total count.  Sorting is done in SQL."""
         assert self._conn
-        unknown_artist_last = (
-            "CASE WHEN artist IS NULL OR trim(artist) = '' "
-            "OR lower(trim(artist)) = 'unknown artist' THEN 1 ELSE 0 END ASC"
-        )
-        unknown_album_last = (
-            "CASE WHEN album IS NULL OR trim(album) = '' "
-            "OR lower(trim(album)) = 'unknown album' THEN 1 ELSE 0 END ASC"
-        )
+        unknown_artist_last = f"{ARTIST_ORDER_CASE_SQL} ASC"
+        unknown_album_last = f"{ALBUM_ORDER_CASE_SQL} ASC"
         sort_map = {
             "artist": (
                 f"{unknown_artist_last}, artist COLLATE NOCASE ASC, "
@@ -422,12 +416,17 @@ class ScannedMixin:
             )
             params.append(f"%{fold_search_text(query)}%")
 
+        # Partial indexes from schema v20 cover the visible rows; name them so
+        # the plan holds before the first ANALYZE populates sqlite_stat1.
         total = self._conn.execute(
-            f"SELECT COUNT(*) FROM scanned WHERE {where}", params
+            "SELECT COUNT(*) FROM scanned INDEXED BY idx_scanned_visible_artist_path "
+            f"WHERE {where}",
+            params,
         ).fetchone()[0]
 
         rows = self._conn.execute(
-            f"SELECT * FROM scanned WHERE {where} "
+            "SELECT * FROM scanned INDEXED BY idx_scanned_visible_artist_order "
+            f"WHERE {where} "
             f"ORDER BY {order} LIMIT ? OFFSET ?",
             params + [limit, offset],
         ).fetchall()

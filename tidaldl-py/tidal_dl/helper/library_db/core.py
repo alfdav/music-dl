@@ -98,7 +98,7 @@ def _path_key_or_none(path: object) -> str | None:
 class LibraryDBCore:
     """Thin wrapper around a SQLite scan ledger."""
 
-    _SCHEMA_VERSION = 19
+    _SCHEMA_VERSION = 20
 
     def __init__(self, db_path: pathlib.Path) -> None:
         self._path = db_path
@@ -149,6 +149,7 @@ class LibraryDBCore:
                         self._conn.execute(f"PRAGMA user_version = {self._SCHEMA_VERSION}")
                         self._conn.commit()
                         migrated = True
+            self._ensure_visible_indexes()
             collapse = getattr(self, "collapse_unicode_path_twins", None)
             if collapse is not None:
                 db_key = _db_identity_key(self._path)
@@ -656,6 +657,63 @@ class LibraryDBCore:
         if prior_version < 19:
             self._conn.execute("DELETE FROM release_stamps")
             self._conn.execute("UPDATE scanned SET release_id = NULL")
+
+    def _ensure_visible_indexes(self) -> None:
+        """Keep the v20 partial indexes in step with their predicate DDL.
+
+        Queries use INDEXED BY these names, so a stale index whose stored sql no
+        longer matches the current predicate would raise "no query solution".
+        Compare sqlite_master against the desired DDL and rebuild on mismatch.
+        """
+        assert self._conn
+        from tidal_dl.helper.library_scanner import visible_scanned_path_sql
+
+        # v19 → v20: partial indexes over the readable, visible rows the library
+        # browse/search queries scan. The predicate matches the queries' WHERE
+        # (status != 'unreadable' AND missing_since IS NULL AND visible path), so
+        # the planner can answer counts from the index and read ordered pages
+        # without a temp sort.
+        visible_where = (
+            "WHERE status != 'unreadable' AND missing_since IS NULL "
+            f"AND {visible_scanned_path_sql()}"
+        )
+        desired = {
+            "idx_scanned_visible_artist_path": (
+                f"CREATE INDEX idx_scanned_visible_artist_path "
+                f"ON scanned(artist, path) {visible_where}"
+            ),
+            "idx_scanned_visible_artist_order": (
+                f"CREATE INDEX idx_scanned_visible_artist_order "
+                f"ON scanned({ARTIST_ORDER_CASE_SQL} ASC, artist COLLATE NOCASE ASC, "
+                f"{ALBUM_ORDER_CASE_SQL} ASC, album COLLATE NOCASE ASC, "
+                f"COALESCE(disc_number, 0) ASC, COALESCE(track_number, 0) ASC, "
+                f"title COLLATE NOCASE ASC, path ASC) "
+                f"{visible_where}"
+            ),
+        }
+
+        def stale() -> list[str]:
+            stored = {
+                row["name"]: " ".join((row["sql"] or "").split())
+                for row in self._conn.execute(
+                    "SELECT name, sql FROM sqlite_master WHERE type = 'index' "
+                    "AND name IN (?, ?)",
+                    tuple(desired),
+                )
+            }
+            return [
+                name
+                for name, ddl in desired.items()
+                if stored.get(name) != " ".join(ddl.split())
+            ]
+
+        if not stale():
+            return
+        with write_lock_for(self._path):
+            for name in stale():
+                self._conn.execute(f"DROP INDEX IF EXISTS {name}")
+                self._conn.execute(desired[name])
+            self._conn.commit()
 
     def _backfill_album_pairs(self) -> None:
         """Name the albums of saved Grouping Decisions while their signatures still match."""

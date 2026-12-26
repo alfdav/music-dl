@@ -8,6 +8,8 @@ import sqlite3
 import time
 
 from tidal_dl.helper.library_db.utils import (
+    ALBUM_ORDER_CASE_SQL,
+    ARTIST_ORDER_CASE_SQL,
     DOWNLOAD_JOB_FIELDS,
     _album_track_key,
     _album_track_preference,
@@ -22,6 +24,8 @@ from tidal_dl.helper.library_db.utils import (
 )
 
 __all__ = [
+    "ALBUM_ORDER_CASE_SQL",
+    "ARTIST_ORDER_CASE_SQL",
     "DOWNLOAD_JOB_FIELDS",
     "_album_track_key",
     "_album_track_preference",
