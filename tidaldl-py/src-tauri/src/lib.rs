@@ -14,6 +14,10 @@ use tauri_plugin_shell::process::CommandChild;
 use tauri_plugin_shell::ShellExt;
 
 const APP_NAME: &str = "music-dl";
+const LOG_DIR_NAME: &str = "logs";
+const DESKTOP_LOG_FILE_NAME: &str = "music-dl-desktop";
+const LOG_MAX_BYTES: u128 = 1024 * 1024;
+const LOG_KEEP_FILES: usize = 3;
 const READY_STATUS: &str = "ready";
 const BROWSER_MODE: &str = "browser";
 const SIDECAR_MODE: &str = "tauri-sidecar";
@@ -418,10 +422,10 @@ fn resolve_daemon_home(
     }
 }
 
-fn daemon_metadata_path() -> Result<PathBuf, String> {
+fn config_dir() -> Result<PathBuf, String> {
     if let Ok(config_dir) = std::env::var("MUSIC_DL_CONFIG_DIR") {
         if !config_dir.trim().is_empty() {
-            return Ok(PathBuf::from(config_dir).join("daemon.json"));
+            return Ok(PathBuf::from(config_dir));
         }
     }
 
@@ -434,7 +438,42 @@ fn daemon_metadata_path() -> Result<PathBuf, String> {
     let (home_drive, home_path) = (None, None);
 
     let home = resolve_daemon_home(std::env::var("HOME").ok(), home_drive, home_path)?;
-    Ok(home.join(".config").join(APP_NAME).join("daemon.json"))
+    Ok(home.join(".config").join(APP_NAME))
+}
+
+fn daemon_metadata_path() -> Result<PathBuf, String> {
+    Ok(config_dir()?.join("daemon.json"))
+}
+
+fn desktop_log_dir() -> Result<PathBuf, String> {
+    Ok(config_dir()?.join(LOG_DIR_NAME))
+}
+
+fn desktop_log_builder(log_dir: PathBuf) -> tauri_plugin_log::Builder {
+    let mut builder = tauri_plugin_log::Builder::default()
+        .level(log::LevelFilter::Info)
+        .max_file_size(LOG_MAX_BYTES)
+        .rotation_strategy(tauri_plugin_log::RotationStrategy::KeepSome(
+            LOG_KEEP_FILES - 1,
+        ))
+        .file_open_strategy(tauri_plugin_log::FileOpenStrategy::Append)
+        .clear_targets()
+        .target(
+            tauri_plugin_log::Target::new(tauri_plugin_log::TargetKind::Folder {
+                path: log_dir,
+                file_name: Some(DESKTOP_LOG_FILE_NAME.to_string()),
+            })
+            .filter(|metadata| {
+                let target = metadata.target();
+                target.starts_with("app_lib") || target.starts_with("music_dl")
+            }),
+        );
+    if cfg!(debug_assertions) {
+        builder = builder.target(tauri_plugin_log::Target::new(
+            tauri_plugin_log::TargetKind::Stdout,
+        ));
+    }
+    builder
 }
 
 fn read_daemon_metadata() -> Option<DaemonMetadata> {
@@ -1330,12 +1369,10 @@ pub fn run() {
             get_ui_secret,
         ])
         .setup(|app| {
-            if cfg!(debug_assertions) {
-                app.handle().plugin(
-                    tauri_plugin_log::Builder::default()
-                        .level(log::LevelFilter::Info)
-                        .build(),
-                )?;
+            if let Ok(log_dir) = desktop_log_dir() {
+                if let Err(error) = app.handle().plugin(desktop_log_builder(log_dir).build()) {
+                    eprintln!("music-dl: desktop file log disabled: {error}");
+                }
             }
 
             // Manage updater shared state
@@ -1402,6 +1439,25 @@ mod tests {
         assert!(parse_health_url("http://localhost:8766/api/server/health").is_err());
         assert!(parse_health_url("https://127.0.0.1:8766/api/server/health").is_err());
         assert!(parse_health_url("http://127.0.0.1:8766/").is_err());
+    }
+
+    #[test]
+    fn desktop_log_uses_rotated_file_in_config_logs_dir() {
+        assert_eq!(LOG_DIR_NAME, "logs");
+        assert_eq!(DESKTOP_LOG_FILE_NAME, "music-dl-desktop");
+        assert_eq!(LOG_MAX_BYTES, 1024 * 1024);
+        assert_eq!(LOG_KEEP_FILES, 3);
+        let plugin = desktop_log_builder(PathBuf::from("/tmp/example-logs")).build::<tauri::Wry>();
+        drop(plugin);
+    }
+
+    #[test]
+    fn updater_logs_check_download_and_install_outcomes() {
+        let updater_source = include_str!("updater.rs");
+        assert!(updater_source.contains("updater: check failed"));
+        assert!(updater_source.contains("updater: download failed"));
+        assert!(updater_source.contains("updater: install failed"));
+        assert!(!updater_source.contains("unsupported install context — {msg}"));
     }
 
     #[test]
