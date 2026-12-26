@@ -389,7 +389,10 @@ def test_affected_build_has_explicit_path_rules_and_commands():
     assert "bun install --frozen-lockfile" not in block
     assert "affected_build=not_applicable" in block
     rust_cache = step_block(block, "Rust cache")
-    assert "swatinem/rust-cache@v2" in rust_cache
+    assert (
+        "swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3"
+        in rust_cache
+    )
     assert "workspaces: tidaldl-py/src-tauri -> target" in rust_cache
 
 
