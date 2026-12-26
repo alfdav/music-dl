@@ -145,7 +145,13 @@ def test_gitleaks_pins_version_and_receives_no_secret():
     block = job_block(workflow_text(), "supply_chain")
     scan = step_block(block, "Scan commits with Gitleaks")
     assert 'GITLEAKS_VERSION: "8.24.3"' in scan
+    assert (
+        'GITLEAKS_SHA256: '
+        '"9991e0b2903da4c8f6122b5c3186448b927a5da4deef1fe45271c3793f4ee29c"' in scan
+    )
     assert "releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" in scan
+    assert 'sha256sum -c -' in scan
+    assert "| tar" not in scan
     assert "continue-on-error: true" in scan
     assert "GITLEAKS_LICENSE" not in scan
     assert "${{ secrets." not in scan
