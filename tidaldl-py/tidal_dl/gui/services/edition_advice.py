@@ -138,11 +138,12 @@ def preview_group(db, group: dict) -> dict[str, dict[str, Any]]:
     extras = group.get("duplicates") or []
     keeper_path = group["keeper"]["path"]
     keeper_row = db.get(keeper_path)
+    extra_rows = db.get_many([extra["path"] for extra in extras])
     pairs_by_path: dict[str, dict] = {}
     advice: dict[str, dict[str, Any]] = {}
     for extra in extras:
         extra_path = extra["path"]
-        extra_row = db.get(extra_path)
+        extra_row = extra_rows.get(extra_path)
         pair = _lookup_pair(
             db, keeper_path, keeper_row, extra_path, extra_row, accept_error=True
         )

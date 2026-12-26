@@ -15,13 +15,19 @@ class DuplicatesMixin:
         ).fetchall()
         return [dict(row) for row in rows]
 
-    def tracks_by_isrc_album(self, isrc: str, album_key: str) -> list[dict]:
-        """Readable rows sharing one ISRC and album tag."""
+    def duplicate_isrc_album_tracks(self) -> list[dict]:
+        """Readable rows whose ISRC+album key is shared by more than one row."""
         assert self._conn
         rows = self._conn.execute(
             """SELECT * FROM scanned
-               WHERE isrc = ? AND COALESCE(album, '') = ? AND status != 'unreadable'""",
-            (isrc, album_key),
+               WHERE isrc IS NOT NULL AND isrc != '' AND status != 'unreadable'
+                 AND (isrc, COALESCE(album, '')) IN (
+                     SELECT isrc, COALESCE(album, '')
+                     FROM scanned
+                     WHERE isrc IS NOT NULL AND isrc != '' AND status != 'unreadable'
+                     GROUP BY isrc, COALESCE(album, '')
+                     HAVING COUNT(*) > 1
+                 )"""
         ).fetchall()
         return [dict(row) for row in rows]
 

@@ -264,6 +264,31 @@ class ScannedMixin:
                 return dict(row)
         return None
 
+    def get_many(self, paths: list[str]) -> dict[str, dict]:
+        """Return full cached metadata for *paths*, keyed by requested and stored path.
+
+        Missing paths are omitted. Resolves NFC/NFD spellings like :meth:`get`.
+        """
+        assert self._conn
+        unique = list(dict.fromkeys(paths))
+        canonical = {p: canonical_library_path(p) for p in unique}
+        requested_by_canonical = {c: p for p, c in canonical.items()}
+        out: dict[str, dict] = {}
+        for i in range(0, len(unique), 500):
+            chunk = unique[i:i + 500]
+            marks = ",".join("?" * len(chunk))
+            rows = self._conn.execute(
+                f"SELECT * FROM scanned WHERE path IN ({marks}) OR path_key IN ({marks})",
+                chunk + [canonical[p] for p in chunk],
+            )
+            for row in rows:
+                data = dict(row)
+                out[data["path"]] = data
+                requested = requested_by_canonical.get(canonical_library_path(data["path"]))
+                if requested is not None:
+                    out[requested] = data
+        return out
+
     def tracks_by_isrc(self, isrc: str, *, include_missing: bool = False) -> list[dict]:
         """Return all scanned rows for one ISRC."""
         assert self._conn

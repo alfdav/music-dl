@@ -550,7 +550,8 @@ def _resolve_verify_tracks(
                     f"({len(member_paths)} > {_VERIFY_GROUP_MEMBERS_MAX})"
                 ),
             )
-        tracks = [row for path in member_paths if (row := db.get(path))]
+        rows_by_path = db.get_many(list(member_paths))
+        tracks = [row for path in member_paths if (row := rows_by_path.get(path))]
         if len(tracks) < 2:
             raise HTTPException(status_code=404, detail="Duplicate group not found")
         return group_key, tracks
@@ -675,9 +676,14 @@ def _find_duplicate_groups(
     groups: list[dict] = []
     seen_paths: set[str] = set()
 
-    # Phase 1: ISRC + album grouping
-    for g in db.isrc_album_group_keys():
-        tracks = db.tracks_by_isrc_album(g["isrc"], g["album_key"])
+    # Phase 1: ISRC + album grouping (one batched row fetch, not one query per key)
+    keys = db.isrc_album_group_keys()
+    tracks_by_key: dict[tuple[str, str], list[dict]] = {}
+    if keys:
+        for t in db.duplicate_isrc_album_tracks():
+            tracks_by_key.setdefault((t["isrc"], t.get("album") or ""), []).append(t)
+    for g in keys:
+        tracks = tracks_by_key.get((g["isrc"], g["album_key"]), [])
         if skip_recycle:
             tracks = [t for t in tracks if not _is_recycle_path(t["path"])]
         if len(tracks) < 2:
@@ -980,7 +986,8 @@ def _score_sync(group_key: str, force: bool = False, request: Request | None = N
         member_paths.add(group["keeper"]["path"])
         for dup in group.get("duplicates") or []:
             member_paths.add(dup["path"])
-    tracks = [row for path in member_paths if (row := db.get(path))]
+    rows_by_path = db.get_many(list(member_paths))
+    tracks = [row for path in member_paths if (row := rows_by_path.get(path))]
     refreshed, match_by_path = _verify_group_tracks(db, tracks, strict=False)
     if len(refreshed) < 2:
         # Soft verify could not resolve members; fall back to preview rows.

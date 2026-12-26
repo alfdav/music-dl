@@ -149,6 +149,19 @@ def test_scorer_error_records_pair_and_continues(db, monkeypatch):
     assert result["aggregate"]["relation"] == "layout_twin_extra"
 
 
+def test_preview_group_fetches_extra_rows_in_one_query(db):
+    group, _keeper, _extra_a, _extra_b = _seed(db)
+    statements = []
+    db._conn.set_trace_callback(statements.append)
+    try:
+        preview_group(db, group)
+    finally:
+        db._conn.set_trace_callback(None)
+    single_path = [s for s in statements if s.startswith("SELECT * FROM scanned WHERE path = ")]
+    assert len(single_path) == 1  # keeper only
+    assert any(s.startswith("SELECT * FROM scanned WHERE path IN (") for s in statements)
+
+
 def test_preview_chip_partial_cache_is_not_ready(db):
     group, keeper, extra_a, _extra_b = _seed(db)
     db.upsert_edition_advice(
