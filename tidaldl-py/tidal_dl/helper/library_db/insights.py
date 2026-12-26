@@ -295,6 +295,7 @@ def on_repeat_card(db, now: int | None = None) -> dict | None:
                        COALESCE(s.album, pe.album) AS album, s.path AS scanned_path
                 FROM play_events pe
                 LEFT JOIN scanned s ON s.path = pe.path AND s.missing_since IS NULL
+                     AND s.status != 'unreadable' AND {visible_scanned_path_sql("s.path")}
                 WHERE pe.played_at >= ?
                   AND (pe.path IS NOT NULL OR pe.tidal_id IS NOT NULL OR pe.title IS NOT NULL)
                 GROUP BY song_key, day

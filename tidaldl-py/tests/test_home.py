@@ -1263,6 +1263,28 @@ def test_on_repeat_card_finds_most_played_song_in_one_day(db):
     fallback = on_repeat_card(db, _INSIGHTS_NOW)
     assert fallback["headline"] == "Old Song — 10 plays in one day"
 
+    # An unreadable scanned row does not sink the card; it falls back to the stored title and Tidal id.
+    db.record("/music/broken.flac", status="unreadable", artist="C", title="Broken Title", duration=180)
+    db.commit()
+    for _ in range(5):
+        db.log_play_event(
+            "/music/broken.flac", artist="C", title="Stream Fallback", tidal_id=4242,
+            played_at=_local_ts(3, 12),
+        )
+    db.commit()
+
+    tidal = on_repeat_card(db, _INSIGHTS_NOW)
+    assert tidal["headline"] == "Stream Fallback — 5 plays in one day"
+    assert tidal["action"]["label"] == "Play Stream Fallback"
+    assert tidal["action"]["tracks"] == [{
+        "id": 4242,
+        "name": "Stream Fallback",
+        "artist": "C",
+        "album": None,
+        "is_local": False,
+        "playable": False,
+    }]
+
 
 def test_new_to_you_card_lists_artists_first_heard_in_last_90_days(db):
     """New to you: artists first heard in the last 90 days, after 30 days of history."""
