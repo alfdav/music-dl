@@ -1511,6 +1511,7 @@ audio.addEventListener('pause', () => {
 });
 
 let _consecutiveErrors = 0;
+let _consecutiveRemoteErrors = 0;
 let _localHealInFlight = false;
 let _localHealToken = 0;
 let _localHealTrackKey = null;
@@ -1753,16 +1754,16 @@ async function _handleRemotePlaybackError(track, resumeAt) {
   const reason = await _probeRemotePlaybackReason(track);
   if (state.queue[state.queueIndex] !== track) return;
   if (reason === 'needs_attention') {
-    _consecutiveErrors = 0;
+    _consecutiveRemoteErrors = 0;
     _setRemotePlaybackUnavailable(true);
     _refreshTidalStatus();
     _showNeedsAttentionToast();
     return;
   }
   if (reason === 'track_unavailable') {
-    _consecutiveErrors++;
+    _consecutiveRemoteErrors++;
     const label = track.name || 'Track';
-    if (_consecutiveErrors >= 3) {
+    if (_consecutiveRemoteErrors >= 3) {
       toast('Multiple songs unavailable', 'error');
       return;
     }
@@ -1773,7 +1774,7 @@ async function _handleRemotePlaybackError(track, resumeAt) {
     }
     return;
   }
-  _consecutiveErrors = 0;
+  _consecutiveRemoteErrors = 0;
   _setRemotePlaybackUnavailable(true);
   _refreshTidalStatus();
   const key = String(track.id || '');
@@ -1834,6 +1835,7 @@ audio.addEventListener('play', () => {
     _refreshTidalStatus();
   }
   _consecutiveErrors = 0;
+  _consecutiveRemoteErrors = 0;
   _localHealAttempted = null;
   _remoteRetryTrackKey = null;
   _clearNeedsAttentionToast();
@@ -2282,6 +2284,7 @@ async function _refreshSearchAfterLogin() {
 
 async function _handleLoginSuccess() {
   _setRemotePlaybackUnavailable(false);
+  _clearNeedsAttentionToast();
   refreshStatusLights();
   await _checkErrorBanners();
   await _refreshSearchAfterLogin();

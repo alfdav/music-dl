@@ -197,7 +197,8 @@ def _upstream_error_reason(status_code: int) -> str:
         return "needs_attention"
     if status_code in (404, 410):
         return "track_unavailable"
-    if status_code == 429 or status_code >= 500:
+    # 403 (expired CDN URL), 408 and 5xx/429 are transient, not missing songs.
+    if status_code in (403, 408, 429) or status_code >= 500:
         return "network"
     return "track_unavailable"
 

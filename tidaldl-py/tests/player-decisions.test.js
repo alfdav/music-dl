@@ -397,6 +397,7 @@ function loadLoginSuccessHandler(deps = {}) {
 
   return new Function(
     '_setRemotePlaybackUnavailable',
+    '_clearNeedsAttentionToast',
     'refreshStatusLights',
     '_checkErrorBanners',
     '_refreshSearchAfterLogin',
@@ -406,6 +407,7 @@ function loadLoginSuccessHandler(deps = {}) {
     `${helperSource[0]}\nreturn _handleLoginSuccess;`,
   )(
     deps.clearRemote || (() => {}),
+    deps.clearNeedsAttentionToast || (() => {}),
     deps.refreshStatusLights || (() => {}),
     deps.checkBanners || (async () => {}),
     deps.refreshSearch || (async () => {}),
@@ -1005,6 +1007,7 @@ describe('local playback decisions', () => {
     const calls = [];
     const handleLoginSuccess = loadLoginSuccessHandler({
       clearRemote: value => calls.push(['clearRemote', value]),
+      clearNeedsAttentionToast: () => calls.push(['clearNeedsAttentionToast']),
       refreshStatusLights: () => calls.push(['refreshStatusLights']),
       checkBanners: async () => calls.push(['checkBanners']),
       refreshSearch: async () => calls.push(['refreshSearch']),
@@ -1014,6 +1017,7 @@ describe('local playback decisions', () => {
     await handleLoginSuccess();
 
     expect(calls[0]).toEqual(['clearRemote', false]);
+    expect(calls[1]).toEqual(['clearNeedsAttentionToast']);
   });
 
   test('refresh helper updates sidebar and open settings auth status', () => {
@@ -1597,6 +1601,29 @@ describe('local playback decisions', () => {
     expect(h.playCalls.map(([item]) => item)).toEqual([h.queue[1], h.queue[2]]);
     expect(h.state.queueIndex).toBe(2);
     expect(h.toasts).toContain('Multiple songs unavailable');
+  });
+
+  test('remote unavailable songs do not count as local file failures', async () => {
+    const h = makeRemoteErrorHarness({
+      reason: 'track_unavailable',
+      status: 404,
+      setTimeout: (fn) => fn(),
+      queue: [
+        { id: 101, name: 'Remote One' },
+        { id: 102, name: 'Remote Two' },
+        { id: 103, name: 'Local Three', is_local: true, local_path: '/music/three.wav' },
+      ],
+    });
+    h.loaded.events.error();
+    await flushAsync();
+    h.loaded.events.error();
+    await flushAsync();
+    h.loaded.audio.src = '/api/playback/local?path=%2Fmusic%2Fthree.wav';
+    h.loaded.events.error();
+    await flushAsync();
+
+    expect(h.toasts).not.toContain('Multiple local files failed \u2014 check file access');
+    expect(h.toasts).toContain('Local Three unavailable');
   });
 });
 

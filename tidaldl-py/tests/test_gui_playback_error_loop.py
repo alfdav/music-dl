@@ -223,3 +223,24 @@ def test_signed_out_listener_still_gets_preview(monkeypatch, tmp_path):
 
     assert resp.status_code == 200
     assert resp.content == b"mp4a"
+
+
+def test_expired_cdn_url_and_timeout_statuses_are_network_not_unavailable(monkeypatch, tmp_path):
+    import requests as http_requests
+
+    _set_signed_in(monkeypatch, True)
+    monkeypatch.setattr(
+        "tidal_dl.gui.api.settings.call_tidal",
+        lambda _tidal, _fn: ["https://sp-pr-cf.audio.tidal.com/track.flac"],
+    )
+
+    with _stream_client(tmp_path) as client:
+        for status_code in (403, 408):
+            monkeypatch.setattr(
+                http_requests,
+                "get",
+                lambda _url, _code=status_code, **_kw: _FakeUpstream(status_code=_code, body=b"error"),
+            )
+            resp = client.get("/api/playback/stream/42", headers={"Host": "localhost:8765"})
+            assert resp.status_code == 503
+            assert resp.json() == {"reason": "network"}
