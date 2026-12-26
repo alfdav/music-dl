@@ -8,6 +8,15 @@ actionable.
 
 Do not paste Tidal tokens, refresh tokens, cookies, `.env` files, OAuth URLs, or credentials. Never attach `token.json`. If a log or bug-report bundle might contain `access_token`, `refresh_token`, or `Bearer …` values, redact them to `[REDACTED]` first — the app does this automatically for its own logs.
 
+## Local logs
+
+The desktop app keeps a small local log in the config directory, rotated to at most three 1 MB files:
+
+- `logs/music-dl.log` — server: sign-in refreshes, music folders going offline or online, failed streams
+- `logs/music-dl-desktop.log` — desktop shell: update checks, downloads and installs
+
+On macOS/Linux the folder is `~/.config/music-dl/logs/`. On Windows it is `%USERPROFILE%\.config\music-dl\logs\`. Read the log before sharing it. The app keeps tokens, sign-in codes, stream links, song titles and file paths out of these files, but review the lines you paste and remove anything private.
+
 ## Before opening a bug
 
 - Search existing issues for the same problem.
@@ -51,6 +60,8 @@ Useful files to list:
 - `library.db-wal`
 - `library.db-shm`
 - `library.db.corrupt-*`
+- `logs/music-dl.log`
+- `logs/music-dl-desktop.log`
 
 ## Safe commands
 

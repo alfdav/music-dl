@@ -126,8 +126,18 @@ def _path_access_info(path_str: str) -> dict:
 
 
 def settings_status() -> dict:
+    from tidal_dl.helper.local_log import record_folder_availability
+
     s = Settings()
     paths = [_path_access_info(path) for path in _configured_paths(s)]
+    record_folder_availability([
+        (
+            "download folder" if index == 0 else f"scan folder {index}",
+            info["path"],
+            bool(info["ok"]),
+        )
+        for index, info in enumerate(paths)
+    ])
     primary_path = _safe_expand_path(s.data.download_base_path) if s.data.download_base_path else ""
     blocked = next(
         (

@@ -1,6 +1,7 @@
 """Download segments helpers."""
 
 from tidal_dl.download._common import *
+from tidal_dl.helper.local_log import record_stream_failure
 
 
 class SegmentMixin:
@@ -342,7 +343,10 @@ class SegmentMixin:
                         result = True
                 else:
                     result = True
-            except Exception:  # noqa: BLE001
+            except Exception as exc:  # noqa: BLE001
+                response = getattr(exc, "response", None)
+                status = getattr(response, "status_code", None)
+                record_stream_failure("download", status, type(exc).__name__)
                 self.progress.advance(p_task)
 
         return DownloadSegmentResult(

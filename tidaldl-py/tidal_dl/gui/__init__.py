@@ -19,6 +19,7 @@ from tidal_dl.gui.security import (
     UISecretMiddleware,
     generate_csrf_token,
 )
+from tidal_dl.helper.local_log import install_local_logging
 from tidal_dl.helper.redact import install_redacting_logging
 
 try:
@@ -231,6 +232,7 @@ def create_app(
     )
     app.state.write_daemon_metadata = write_daemon_metadata
     install_redacting_logging()
+    install_local_logging()
     ui_secret = (os.environ.get("MUSIC_DL_UI_SECRET") or "").strip() or generate_csrf_token()
     csrf_token = ui_secret
     app.state.ui_secret = ui_secret
