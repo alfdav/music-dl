@@ -1171,13 +1171,18 @@ function _recordRecentlyPlayed(track) {
   _saveRecent();
 }
 
-function playTrack(track) {
+let _lastPlaybackTime = 0;
+
+function playTrack(track, startAt) {
   if (!track) return;
   const localPath = _playableLocalPath(track);
   if (!localPath && !track.id) {
     toast('Local file unavailable', 'error');
     return;
   }
+
+  const resumeAt = Number(startAt) > 0 ? Number(startAt) : 0;
+  _lastPlaybackTime = resumeAt;
 
   // Play count: fires after 30s of actual playback (or on ended for short tracks)
   _resetPlayCount(track);
@@ -1196,12 +1201,15 @@ function playTrack(track) {
   audio.addEventListener('canplay', function _onReady() {
     // Guard: if another tab sent 'pause' while we were loading, honour it
     if (!state.playing) { audio.muted = false; return; }
+    if (resumeAt > 0) audio.currentTime = resumeAt;
     audio.play().then(() => {
       audio.muted = false;
       // Only record to recently played after audio actually starts
       _recordRecentlyPlayed(track);
     }).catch(() => {
       audio.muted = false;
+      state.playing = false;
+      updatePlayButton();
       toast('Unable to play track', 'error');
     });
   }, { once: true });
@@ -1345,7 +1353,7 @@ function highlightPlayingTrack() {
 }
 
 // Transport controls
-btnPlay.addEventListener('click', () => {
+function _togglePlayback() {
   if (!audio.src || audio.src === location.href) {
     const current = state.queue[state.queueIndex];
     if (current) playTrack(current);
@@ -1354,12 +1362,25 @@ btnPlay.addEventListener('click', () => {
   if (state.playing) {
     audio.pause();
     state.playing = false;
-  } else {
-    audio.play().catch(() => {});
-    state.playing = true;
+    updatePlayButton();
+    return;
   }
+  if (audio.error) {
+    const current = state.queue[state.queueIndex];
+    if (current) {
+      playTrack(current, _lastPlaybackTime);
+      return;
+    }
+  }
+  state.playing = true;
   updatePlayButton();
-});
+  audio.play().catch(() => {
+    state.playing = false;
+    updatePlayButton();
+  });
+}
+
+btnPlay.addEventListener('click', _togglePlayback);
 
 btnNext.addEventListener('click', () => {
   if (state.queue.length === 0) return;
@@ -1425,6 +1446,7 @@ function _updateRepeatIcon(btn) {
 
 // Progress
 audio.addEventListener('timeupdate', () => {
+  _lastPlaybackTime = audio.currentTime || 0;
   if (!audio.duration) return;
   _tickPlayCount();
   // Skip UI updates while user is dragging the progress bar — _seekFromEvent

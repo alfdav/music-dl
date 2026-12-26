@@ -205,7 +205,7 @@ def find_emoji_icons(text: str) -> list[tuple[int, str]]:
 INNERHTML_ALLOWLIST: dict[tuple[str, int], str] = {
     ("api.js", 148): "svgIcon(): pathsMarkup is a hardcoded ICONS constant",
     ("api.js", 621): "_createSvgIcon(): _ctxIcons[key] is a hardcoded SVG table",
-    ("player.js", 1313): "play/pause button: ICONS.pause / ICONS.play constants",
+    ("player.js", 1321): "play/pause button: ICONS.pause / ICONS.play constants",
     ("views.js", 2728): "shuffle button: static SVG literal + literal label",
     ("views.js", 3070): "shuffle button: static SVG literal + literal label",
     ("views.js", 3081): "download button: static SVG literal + literal label",
