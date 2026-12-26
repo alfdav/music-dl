@@ -135,12 +135,13 @@ pub async fn install_update(
     sidecar: State<'_, Sidecar>,
 ) -> Result<(), String> {
     // Must have a staged update
-    let (update, bytes) = staged
-        .0
-        .lock()
-        .unwrap()
-        .take()
-        .ok_or_else(|| "No staged update available".to_string())?;
+    let (update, bytes) = match staged.0.lock().unwrap().take() {
+        Some(staged_update) => staged_update,
+        None => {
+            info!("updater: install requested without a staged update");
+            return Err("No staged update available".to_string());
+        }
+    };
 
     // Kill sidecar first
     info!("updater: shutting down sidecar before install");
@@ -164,6 +165,7 @@ pub async fn install_update(
 
     // Install and restart
     if let Err(e) = update.install(bytes) {
+        info!("updater: install failed");
         set_state(
             &app,
             &shared,
@@ -191,7 +193,7 @@ async fn do_check(app: AppHandle, shared: &UpdaterSharedState, staged: &StagedUp
 
     // Install context gate
     if let Err(msg) = check_install_context() {
-        info!("updater: unsupported install context — {msg}");
+        info!("updater: unsupported install context");
         set_state(
             &app,
             shared,
@@ -219,6 +221,7 @@ async fn do_check(app: AppHandle, shared: &UpdaterSharedState, staged: &StagedUp
     let updater = match app.updater() {
         Ok(u) => u,
         Err(e) => {
+            info!("updater: init error");
             set_state(
                 &app,
                 shared,
@@ -309,6 +312,7 @@ async fn do_check(app: AppHandle, shared: &UpdaterSharedState, staged: &StagedUp
                     );
                 }
                 Err(e) => {
+                    info!("updater: download failed");
                     set_state(
                         &app,
                         shared,
@@ -336,6 +340,7 @@ async fn do_check(app: AppHandle, shared: &UpdaterSharedState, staged: &StagedUp
             );
         }
         Err(e) => {
+            info!("updater: check failed");
             set_state(
                 &app,
                 shared,
