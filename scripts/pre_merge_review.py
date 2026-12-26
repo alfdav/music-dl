@@ -6,8 +6,10 @@ origin/master` (falling back to `master`). Each reviewer receives the same promp
 repository guidance, the ponytail over-engineering lens, and the diff (capped at
 100,000 characters).
 
-Reviewers run in parallel and pass when their output has a standalone `PASS` line and
-no finding lines (`path:line: ...`); any other output blocks the push. The round count
+Diffs that touch only documentation files (`*.md`, `docs/**`, `LICENSE`) skip the
+reviewers and exit 0. Reviewers run in parallel and pass when their output has a
+standalone `PASS` line and no finding lines (`path:line: ...`); any other output
+blocks the push. The round count
 is stored per branch in the per-worktree git dir (`git rev-parse --git-dir`) as
 `pre-merge-review.json` and capped at 5; after 5 non-passing rounds the gate skips the
 reviewers and exits 0 so the loop cannot run forever. A clean pass or a branch change
@@ -49,6 +51,7 @@ DIFF_LIMIT = 100_000
 REVIEW_TIMEOUT = 300
 STATE_FILE = "pre-merge-review.json"
 DEFAULT_REVIEWERS = ("claude", "grok", "neon")
+DOCS_ONLY_FILES = ("LICENSE",)
 
 DEFAULT_COMMANDS = {
     "claude": (
@@ -169,6 +172,17 @@ def read_guidance(repo: Path) -> str:
     return "\n".join(sections)
 
 
+def changed_files(repo: Path, base: str) -> list[str]:
+    result = run_git(repo, "diff", "--name-only", f"{base}...HEAD")
+    return [line.strip() for line in result.stdout.splitlines() if line.strip()]
+
+
+def is_docs_only(paths: list[str]) -> bool:
+    return bool(paths) and all(
+        path.endswith(".md") or path.startswith("docs/") or path in DOCS_ONLY_FILES for path in paths
+    )
+
+
 def build_prompt(base: str, diff: str, truncated: bool, total_chars: int, guidance: str = "") -> str:
     note = ""
     if truncated:
@@ -257,6 +271,10 @@ def main(argv: list[str] | None = None) -> int:
     diff_result = run_git(repo, "diff", f"{base}...HEAD", "--no-color", "--no-ext-diff", "--no-textconv")
     diff = diff_result.stdout
     if diff_result.returncode != 0 or not diff.strip():
+        return 0
+    changed = changed_files(repo, base)
+    if is_docs_only(changed):
+        print(f"pre-merge review: docs-only diff ({len(changed)} files); skipping reviewers.")
         return 0
 
     branch = run_git(repo, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip() or "HEAD"
