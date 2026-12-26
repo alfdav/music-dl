@@ -465,6 +465,11 @@ class Tidal(BaseConfig[ModelToken]):
     def _transition_session_mode(self, target: SessionMode) -> None:
         """Validate a mode transition and keep session.config in sync with it.
 
+        Known limitation (issue #268 F12): this is check-then-act and does not
+        acquire ``stream_lock`` itself. It relies on every caller holding
+        ``stream_lock`` across the whole transition (mode check, credential
+        swap, mode write).
+
         Raises:
             IllegalSessionTransitionError: If the transition is not in the table.
         """
@@ -494,10 +499,13 @@ class Tidal(BaseConfig[ModelToken]):
         if settings:
             self.settings = settings
 
-        if not self.is_atmos_session:
-            self.session.audio_quality = Quality(self.settings.data.quality_audio)
+        # Serialize the ATMOS check and the quality write against a concurrent
+        # ATMOS transition (issue #268 F11), which also runs under stream_lock.
+        with self.stream_lock:
+            if not self.is_atmos_session:
+                self.session.audio_quality = Quality(self.settings.data.quality_audio)
 
-        self.session.video_quality = VideoQuality.high
+            self.session.video_quality = VideoQuality.high
 
         return True
 
@@ -1075,6 +1083,11 @@ class Tidal(BaseConfig[ModelToken]):
         Proposed later (do not implement here): a login-client picker overlapping
         Tidal auth v2 so a Hi-Res-capable client can be chosen. Never wipe
         token.json and never start a new login from this probe.
+
+        Known limitation (issue #268 F13): the worker thread acquires
+        ``stream_lock``. If the probe times out, the caller moves on while the
+        worker stays blocked on the lock until the holder releases it. There is
+        no current production self-deadlock.
         """
         from tidal_dl.download.quality import delivered_quality_label
 
@@ -1179,7 +1192,16 @@ class Tidal(BaseConfig[ModelToken]):
         Returns:
             bool: Always True.
         """
-        with _token_fresh_lock:
+        # Lock order (issue #268 F10): stream_lock -> _token_fresh_lock.
+        # The download path holds stream_lock and then takes _token_fresh_lock
+        # (_ensure_token_fresh, login_token), so taking stream_lock first here
+        # matches that order and cannot deadlock. Callers such as auth_reset
+        # may hold _login_lock outside this: _login_lock -> stream_lock ->
+        # _token_fresh_lock; no path takes stream_lock then _login_lock.
+        # POISONED escape hatch: logout resets the mode directly (no
+        # _transition_session_mode), since the fresh session has no credentials
+        # to restore and a poisoned session must always be resettable.
+        with self.stream_lock, _token_fresh_lock:
             session = self._new_session()
             original_client_id = session.config.client_id
             original_client_secret = session.config.client_secret

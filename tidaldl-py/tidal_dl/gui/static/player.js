@@ -1992,6 +1992,7 @@ function _loginNextState(current, next) {
 let _loginState = 'idle';
 let _loginPoll = null;
 let _loginPrompt = null; // code and link of the pending flow, to show again
+let _loginGeneration = 0; // bumped by a reset so in-flight login work is discarded
 
 function _setLoginState(next) {
   const resolved = _loginNextState(_loginState, next);
@@ -2006,6 +2007,14 @@ function _clearLoginPoll() {
     _loginPoll = null;
   }
   _loginPrompt = null;
+}
+
+function _cancelPendingLogin() {
+  // Invalidate any pending login response or poll so it cannot race the reset.
+  _loginGeneration += 1;
+  _clearLoginPoll();
+  _dismissDeviceCodeModal();
+  _setLoginState('idle');
 }
 
 function _renderLoginPendingLight(tidalEl) {
@@ -2141,9 +2150,11 @@ async function triggerLogin() {
     return;
   }
   _setLoginState('pending');
+  const generation = _loginGeneration;
   const tidalEl = document.getElementById('connection-tidal');
   try {
     const data = await api('/auth/login', { method: 'POST', body: { confirm: true } });
+    if (generation !== _loginGeneration) return; // cancelled by a reset
     if (data.status === 'already_logged_in') {
       _setLoginState('success');
       await _handleLoginSuccess();
@@ -2181,7 +2192,7 @@ async function triggerLogin() {
       const pollId = _loginPoll;
       try {
         const status = await api('/auth/login/status');
-        if (_loginPoll !== pollId) return; // superseded by a reset or a newer flow
+        if (_loginPoll !== pollId || generation !== _loginGeneration) return; // superseded by a reset or a newer flow
         if (status.status === 'success') {
           _clearLoginPoll();
           _setLoginState('success');
@@ -2203,7 +2214,7 @@ async function triggerLogin() {
           refreshStatusLights();
         }
       } catch (_) {
-        if (_loginPoll !== pollId) return;
+        if (_loginPoll !== pollId || generation !== _loginGeneration) return;
         _clearLoginPoll();
         _setLoginState('failed');
         _dismissDeviceCodeModal();
@@ -2212,6 +2223,7 @@ async function triggerLogin() {
       }
     }, 3000);
   } catch (err) {
+    if (generation !== _loginGeneration) return; // cancelled by a reset
     console.error('[music-dl] login failed:', err);
     _setLoginState('failed');
     toast('Could not start Tidal login. Try Connect Tidal again.', 'error');
