@@ -141,28 +141,28 @@ def test_changed_path_processing_is_nul_safe():
     assert 'for path in "${changed_paths[@]}"' in affected
 
 
-def test_gitleaks_is_commit_pinned_and_receives_no_secret():
+def test_gitleaks_pins_version_and_receives_no_secret():
     block = job_block(workflow_text(), "supply_chain")
-    action = step_block(block, "Scan commits with Gitleaks")
-    assert "gitleaks/gitleaks-action@ff98106e4c7b2bc287b24eaf42907196329070c7" in action
-    assert "GITHUB_TOKEN: ${{ github.token }}" in action
-    assert 'GITLEAKS_VERSION: "8.24.3"' in action
-    assert "BASE_REF:" not in action
-    assert 'GITLEAKS_ENABLE_COMMENTS: "false"' in action
-    assert 'GITLEAKS_ENABLE_UPLOAD_ARTIFACT: "false"' in action
-    assert "GITLEAKS_LICENSE" not in action
-    assert re.search(
-        r"uses: gitleaks/gitleaks-action@ff98106e4c7b2bc287b24eaf42907196329070c7"
-        r"[\s\S]*?continue-on-error: true",
-        block,
+    scan = step_block(block, "Scan commits with Gitleaks")
+    assert 'GITLEAKS_VERSION: "8.24.3"' in scan
+    assert "releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" in scan
+    assert "continue-on-error: true" in scan
+    assert "GITLEAKS_LICENSE" not in scan
+    assert "${{ secrets." not in scan
+    assert "gitleaks/gitleaks-action" not in block
+
+
+def test_gitleaks_scans_explicit_immutable_range_once_and_reports_outcome():
+    block = job_block(workflow_text(), "supply_chain")
+    scan = step_block(block, "Scan commits with Gitleaks")
+    assert scan.count('"$install_dir/gitleaks" detect') == 1
+    assert (
+        'range="${{ github.event.pull_request.base.sha }}..'
+        '${{ github.event.pull_request.head.sha }}"' in scan
     )
-
-
-def test_gitleaks_scans_once_and_reports_its_outcome():
-    block = job_block(workflow_text(), "supply_chain")
-    # gitleaks-action covers both pull_request and push events; a second
-    # `gitleaks detect` step would scan the same range twice.
-    assert "gitleaks detect" not in block
+    assert 'range="${{ github.event.before }}..${{ github.sha }}"' in scan
+    assert "0000000000000000000000000000000000000000*" in scan
+    assert '"$install_dir/gitleaks" detect --redact --exit-code=2 --log-opts="$range"' in scan
     collector = step_block(block, "Collect supply-chain results")
     assert 'echo "gitleaks=${{ steps.gitleaks.outcome }}"' in collector
 

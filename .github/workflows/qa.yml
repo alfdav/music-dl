@@ -321,13 +321,25 @@ jobs:
 
       - name: Scan commits with Gitleaks
         id: gitleaks
-        uses: gitleaks/gitleaks-action@ff98106e4c7b2bc287b24eaf42907196329070c7
         continue-on-error: true
         env:
-          GITHUB_TOKEN: ${{ github.token }}
           GITLEAKS_VERSION: "8.24.3"
-          GITLEAKS_ENABLE_COMMENTS: "false"
-          GITLEAKS_ENABLE_UPLOAD_ARTIFACT: "false"
+        run: |
+          set -euo pipefail
+          install_dir="$RUNNER_TEMP/gitleaks"
+          mkdir -p "$install_dir"
+          curl -sSfL \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" \
+            | tar -xz -C "$install_dir" gitleaks
+          if [[ "${{ github.event_name }}" == "pull_request" ]]; then
+            range="${{ github.event.pull_request.base.sha }}..${{ github.event.pull_request.head.sha }}"
+          else
+            range="${{ github.event.before }}..${{ github.sha }}"
+            if [[ "$range" == 0000000000000000000000000000000000000000* ]]; then
+              exit 0
+            fi
+          fi
+          "$install_dir/gitleaks" detect --redact --exit-code=2 --log-opts="$range"
 
       - name: Review dependency changes
         id: dependency_review
