@@ -163,10 +163,15 @@ def test_failed_stream_endpoint_records_status_and_kind(monkeypatch, tmp_path):
     import requests as http_requests
     from fastapi.testclient import TestClient
 
+    from tests.test_gui_playback_error_loop import _set_signed_in
     from tidal_dl.gui import create_app
 
+    _set_signed_in(monkeypatch, True)
     app = create_app(port=8765, job_db_path=tmp_path / "jobs.db")
-    monkeypatch.setattr("tidal_dl.gui.api.settings.call_tidal", lambda _tidal, _fn: [])
+    monkeypatch.setattr(
+        "tidal_dl.gui.api.settings.call_tidal",
+        lambda _tidal, _fn: ["https://sp-pr-cf.audio.tidal.com/track.flac"],
+    )
     monkeypatch.setattr(http_requests, "get", lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError("boom")))
     log_path = Path(tmp_path) / "logs" / "music-dl.log"
 

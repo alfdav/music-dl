@@ -356,14 +356,20 @@ function loadPlaybackStatusEvents(state, sessionStorage, refreshTidalStatus, ext
     '_currentTrackLocalPath',
     '_lastPlaybackTime',
     'Date',
+    'triggerLogin',
     `${sessionHelpers}\n${eventSource[0]}\nreturn audio.handlers;`,
   )(
     audio, state, document, sessionStorage, refreshTidalStatus,
     extras.toast || (() => {}), extras.toastSticky || (() => ({ remove: () => {} })),
-    extras.textEl || ((tag, text, className) => ({ tag, text, className, remove: () => {} })),
+    extras.textEl || ((tag, text, className) => ({
+      tag, text, className, remove: () => {},
+      appendChild(child) { this.child = child; },
+      addEventListener(name, fn) { this['on' + name] = fn; },
+    })),
     () => {}, () => {}, playTrack, extras.setTimeout || (() => {}),
     extras.clearTimeout || (() => {}), api, fetchFn, localPath,
     extras.lastPlaybackTime || 0, extras.Date || Date,
+    extras.triggerLogin || (() => {}),
   );
 
   return { events: audio.handlers, audio };
@@ -391,6 +397,7 @@ function loadLoginSuccessHandler(deps = {}) {
 
   return new Function(
     '_setRemotePlaybackUnavailable',
+    '_clearNeedsAttentionToast',
     'refreshStatusLights',
     '_checkErrorBanners',
     '_refreshSearchAfterLogin',
@@ -400,6 +407,7 @@ function loadLoginSuccessHandler(deps = {}) {
     `${helperSource[0]}\nreturn _handleLoginSuccess;`,
   )(
     deps.clearRemote || (() => {}),
+    deps.clearNeedsAttentionToast || (() => {}),
     deps.refreshStatusLights || (() => {}),
     deps.checkBanners || (async () => {}),
     deps.refreshSearch || (async () => {}),
@@ -999,6 +1007,7 @@ describe('local playback decisions', () => {
     const calls = [];
     const handleLoginSuccess = loadLoginSuccessHandler({
       clearRemote: value => calls.push(['clearRemote', value]),
+      clearNeedsAttentionToast: () => calls.push(['clearNeedsAttentionToast']),
       refreshStatusLights: () => calls.push(['refreshStatusLights']),
       checkBanners: async () => calls.push(['checkBanners']),
       refreshSearch: async () => calls.push(['refreshSearch']),
@@ -1008,6 +1017,7 @@ describe('local playback decisions', () => {
     await handleLoginSuccess();
 
     expect(calls[0]).toEqual(['clearRemote', false]);
+    expect(calls[1]).toEqual(['clearNeedsAttentionToast']);
   });
 
   test('refresh helper updates sidebar and open settings auth status', () => {
@@ -1026,7 +1036,7 @@ describe('local playback decisions', () => {
     expect(calls).toEqual(['sidebar', settingsAuth]);
   });
 
-  test('remote media events refresh status while local events leave it unchanged', () => {
+  test('remote media events refresh status while local events leave it unchanged', async () => {
     const storage = new Map();
     const sessionStorage = {
       getItem: key => storage.get(key) || null,
@@ -1038,6 +1048,7 @@ describe('local playback decisions', () => {
     const remote = loadPlaybackStatusEvents(remoteState, sessionStorage, () => refreshCalls.push('refresh'));
 
     remote.events.error();
+    await flushAsync();
     expect(storage.get('remotePlaybackUnavailable')).toBe('true');
     expect(refreshCalls).toEqual(['refresh']);
     expect(loadTidalStatusHelpers(sessionStorage)._tidalStatusPresentation({
@@ -1499,6 +1510,120 @@ describe('local playback decisions', () => {
     expect(h.state.playing).toBe(true);
     expect(h.messages).toEqual([]);
     expect(h.pendingTimers().map((t) => t.ms)).toEqual([10000]);
+  });
+
+  function makeRemoteErrorHarness(extras = {}) {
+    const sessionStorage = { getItem: () => null, setItem: () => {}, removeItem: () => {} };
+    const queue = extras.queue || [
+      { id: 71, name: 'Remote Song' },
+      { id: 72, name: 'Next' },
+    ];
+    const state = { playing: true, queue, queueIndex: extras.queueIndex || 0 };
+    const timers = [];
+    const playCalls = [];
+    const toasts = [];
+    const sticky = [];
+    const loginCalls = [];
+    const refreshCalls = [];
+    const loaded = loadPlaybackStatusEvents(state, sessionStorage, () => refreshCalls.push('refresh'), {
+      playTrack: (item, startAt) => playCalls.push([item, startAt]),
+      fetch: async () => ({
+        status: extras.status || 503,
+        json: async () => ({ reason: extras.reason || 'network' }),
+      }),
+      toast: (msg) => toasts.push(msg),
+      toastSticky: (el) => { sticky.push(el); return el; },
+      triggerLogin: () => loginCalls.push('connect'),
+      setTimeout: extras.setTimeout || ((fn, ms) => { timers.push({ fn, ms }); }),
+      lastPlaybackTime: extras.lastPlaybackTime || 0,
+    });
+    return { loaded, state, queue, timers, playCalls, toasts, sticky, loginCalls, refreshCalls };
+  }
+
+  test('network error retries once after 2 seconds from the remembered second', async () => {
+    const h = makeRemoteErrorHarness({ reason: 'network', status: 503, lastPlaybackTime: 42 });
+
+    h.loaded.events.error();
+    await flushAsync();
+
+    expect(h.playCalls).toEqual([]);
+    expect(h.state.queueIndex).toBe(0);
+    expect(h.timers.map((t) => t.ms)).toEqual([2000]);
+    expect(h.toasts).toEqual([]);
+
+    h.timers[0].fn();
+    expect(h.playCalls).toEqual([[h.queue[0], 42]]);
+
+    h.loaded.events.error();
+    await flushAsync();
+
+    expect(h.timers).toHaveLength(1);
+    expect(h.toasts).toEqual(['Tidal stream unavailable \u2014 check your connection']);
+  });
+
+  test('needs_attention keeps the place and offers Connect', async () => {
+    const h = makeRemoteErrorHarness({ reason: 'needs_attention', status: 401, lastPlaybackTime: 55 });
+
+    h.loaded.events.error();
+    await flushAsync();
+
+    expect(h.state.queueIndex).toBe(0);
+    expect(h.state.playing).toBe(false);
+    expect(h.refreshCalls).toEqual(['refresh']);
+    expect(h.toasts).toEqual([]);
+    expect(h.sticky).toHaveLength(1);
+    expect(h.sticky[0].text).toBe('Session needs attention. Sign in to keep listening.');
+    expect(h.sticky[0].child.text).toBe('Connect');
+    h.sticky[0].child.onclick();
+    expect(h.loginCalls).toEqual(['connect']);
+  });
+
+  test('track_unavailable skips to the next song and stops after 3 in a row', async () => {
+    const h = makeRemoteErrorHarness({
+      reason: 'track_unavailable',
+      status: 404,
+      setTimeout: (fn) => fn(),
+      queue: [
+        { id: 91, name: 'First' },
+        { id: 92, name: 'Second' },
+        { id: 93, name: 'Third' },
+        { id: 94, name: 'Fourth' },
+      ],
+    });
+
+    h.loaded.events.error();
+    await flushAsync();
+    h.loaded.events.error();
+    await flushAsync();
+    h.loaded.events.error();
+    await flushAsync();
+
+    expect(h.playCalls.map(([item]) => item)).toEqual([h.queue[1], h.queue[2]]);
+    expect(h.state.queueIndex).toBe(2);
+    expect(h.toasts).toContain('Multiple songs unavailable');
+  });
+
+  test('remote unavailable songs do not count as local file failures', async () => {
+    const h = makeRemoteErrorHarness({
+      reason: 'track_unavailable',
+      status: 404,
+      setTimeout: (fn) => fn(),
+      queue: [
+        { id: 101, name: 'Remote One' },
+        { id: 102, name: 'Remote Two' },
+        { id: 103, name: 'Local Three', is_local: true, local_path: '/music/three.wav' },
+      ],
+    });
+    h.loaded.events.error();
+    await flushAsync();
+    h.loaded.events.error();
+    await flushAsync();
+    h.loaded.audio.src = '/api/playback/local?path=%2Fmusic%2Fthree.wav';
+    h.loaded.events.error();
+    await flushAsync();
+
+    expect(h.toasts).not.toContain('Multiple local files failed \u2014 check file access');
+    expect(h.toasts).toContain('Local Three unavailable');
   });
 });
 
