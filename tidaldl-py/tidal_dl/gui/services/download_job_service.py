@@ -512,6 +512,7 @@ class DownloadJobService:
         with self._cancel_lock:
             self._pause_generation += 1
             self._running.clear()
+            self._release_cancel_all_if_quiesced_locked()
         self.events.broadcast(self._queue_event("queue_paused"))
         return {"status": "paused"}
 
@@ -793,7 +794,7 @@ class DownloadJobService:
     def _retry_deferred_cancel_targets(self, req_id: int, target_job_ids: list[int]) -> None:
         """Bounded background retry for attempt-scoped targeted cancellation."""
         delay = self._cancel_retry_base_delay
-        for _ in range(6):
+        for _ in range(self._cancel_retry_max_attempts):
             if self._stop.wait(timeout=delay):
                 with self._cancel_lock:
                     self._expire_pending_request_locked(req_id)
@@ -975,6 +976,7 @@ class DownloadJobService:
             )
             if should_resume:
                 self._running.set()
+            self._release_cancel_all_if_quiesced_locked()
         if is_current:
             self._wait_wakeup.set()
             self._notify_workers()
@@ -1168,6 +1170,13 @@ class DownloadJobService:
         self._exiting_worker_tids.intersection_update(alive_all)
         if not self._cancel_all or self._in_flight > 0:
             return
+        if not self._running.is_set():
+            # Paused workers sit in the pause wait and never acknowledge; with no
+            # in-flight job the queue is quiesced.
+            self._cancel_all = False
+            self._cancel_acks.clear()
+            self._maybe_clear_cancel_all_cutoff_locked()
+            return
         live_tids = alive_all - self._exiting_worker_tids
         self._cancel_acks.intersection_update(live_tids)
         if not live_tids or live_tids.issubset(self._cancel_acks):
@@ -1232,19 +1241,21 @@ class DownloadJobService:
                 try:
                     self._execute_job(job)
                 except Exception as exc:  # noqa: BLE001
-                    current = self._safe_get_job(job.id) or job
-                    if (
+                    current = self._safe_get_job(job.id)
+                    marked_cancelled = False
+                    if current is not None and (
                         (current.status is JobStatus.CANCELLED or self._is_cancel_requested(current))
                         and not self._is_irrevocable_upgrade_indexing(current)
                     ):
                         try:
-                            self._mark_cancelled(current)
+                            marked_cancelled = self._mark_cancelled(current)
                         except Exception:
                             logger.exception(
                                 "Failed to mark cancelled job %s after error", current.id
                             )
-                    elif self._mark_job_error(current, exc):
-                        self._broadcast_error(current, exc)
+                    error_job = current or job
+                    if not marked_cancelled and self._mark_job_error(error_job, exc):
+                        self._broadcast_error(error_job, exc)
         finally:
             self._on_worker_exit()
 
@@ -2178,8 +2189,8 @@ class DownloadJobService:
         if committed or already_cancelled or is_terminal:
             with self._cancel_lock:
                 self._retire_job_id_locked(job.id)
-        if not committed and not already_cancelled:
-            return False
+        if not committed:
+            return already_cancelled
         self.events.broadcast(
             {
                 "type": "cancelled",
@@ -2189,7 +2200,7 @@ class DownloadJobService:
                 "name": job.name,
             }
         )
-        return committed or already_cancelled
+        return True
 
     def _mark_job_error(self, job: DownloadJob, exc: Exception) -> bool:
         logger.error("%s", str(exc))

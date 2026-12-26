@@ -660,45 +660,26 @@ function loadTidalResetHelpers(deps = {}) {
 
   if (!helperSource) throw new Error('Tidal reset helpers not found');
 
-  let poll = deps.initialPoll === undefined ? 42 : deps.initialPoll;
-  const clearIntervalFn = deps.clearInterval || (() => {});
-  const clearLoginPoll = deps.clearLoginPoll || (() => {
-    if (poll) {
-      clearIntervalFn(poll);
-      poll = null;
-    }
-  });
-  const loginStateCalls = [];
-  const setLoginState = deps.setLoginState || (next => {
-    loginStateCalls.push(next);
-    return true;
-  });
-
+  const cancelCalls = [];
   const helpers = new Function(
     'api',
-    'clearInterval',
-    '_dismissDeviceCodeModal',
+    '_cancelPendingLogin',
     'loadAuthStatus',
     'refreshStatusLights',
     'toast',
     '_setRemotePlaybackUnavailable',
-    '_clearLoginPoll',
-    '_setLoginState',
     `${helperSource[0]}
 return { _authStateCanReset, _resetTidalConnection };`,
   )(
     deps.api || (async () => ({})),
-    clearIntervalFn,
-    deps.dismiss || (() => {}),
+    deps.cancelPendingLogin || (() => { cancelCalls.push('cancelPendingLogin'); }),
     deps.loadAuthStatus || (async () => {}),
     deps.refreshStatusLights || (async () => {}),
     deps.toast || (() => {}),
     deps.clearRemote || (() => {}),
-    clearLoginPoll,
-    setLoginState,
   );
 
-  return { ...helpers, getLoginPoll: () => poll, loginStateCalls };
+  return { ...helpers, cancelCalls };
 }
 
 function wireTidalResetButton(deps = {}) {
@@ -855,8 +836,6 @@ describe('Tidal connection reset decisions', () => {
     const container = { marker: 'connected' };
     const helpers = loadTidalResetHelpers({
       api: async (path, options) => { calls.push(['api', path, options]); },
-      clearInterval: value => calls.push(['clearInterval', value]),
-      dismiss: () => calls.push(['dismiss']),
       loadAuthStatus: async value => calls.push(['loadAuthStatus', value]),
       refreshStatusLights: async () => calls.push(['refreshStatusLights']),
       toast: (message, kind) => calls.push(['toast', message, kind]),
@@ -869,14 +848,11 @@ describe('Tidal connection reset decisions', () => {
     expect(calls.filter(call => call[0] === 'api')).toEqual([
       ['api', '/auth/reset', { method: 'POST' }],
     ]);
-    expect(calls).toContainEqual(['clearInterval', 42]);
-    expect(calls).toContainEqual(['dismiss']);
+    expect(helpers.cancelCalls).toEqual(['cancelPendingLogin']);
     expect(calls).toContainEqual(['clearRemote', false]);
     expect(calls).toContainEqual(['loadAuthStatus', container]);
     expect(calls).toContainEqual(['refreshStatusLights']);
     expect(calls).toContainEqual(['toast', 'Tidal connection reset', 'success']);
-    expect(helpers.getLoginPoll()).toBe(null);
-    expect(helpers.loginStateCalls).toEqual(['idle']);
   });
 
   test('failure keeps rendered status and reports error', async () => {
@@ -894,7 +870,7 @@ describe('Tidal connection reset decisions', () => {
     expect(result).toBe(false);
     expect(container.marker).toBe('connected');
     expect(calls).toEqual([['toast', 'Could not reset Tidal connection', 'error']]);
-    expect(helpers.getLoginPoll()).toBe(42);
+    expect(helpers.cancelCalls).toEqual([]);
   });
 });
 
