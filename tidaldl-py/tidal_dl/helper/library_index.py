@@ -28,6 +28,7 @@ from tidal_dl.helper.library_scanner import (
     drop_stale_library_rows,
     flush_record_batch,
     is_skipped_scan_dir,
+    music_root_offline,
     normalize_genre,
     path_has_skipped_scan_dir,
     read_metadata,
@@ -808,6 +809,13 @@ class LibraryIndex:
             if not scan_dirs:
                 logger.warning("No scan directories reachable — skipping scan to preserve cache")
                 self._update_scan_progress(phase="done", scanned=0, total=0, done=True, error=None)
+                return
+
+            if any(music_root_offline(root, db) for root in scan_dirs):
+                logger.warning("Library folder is offline — skipping scan to preserve cache")
+                self._update_scan_progress(
+                    phase="error", scanned=0, total=0, done=True, error=_UNREADABLE_ROOT_ERROR
+                )
                 return
 
             prior_known = {canonical_library_path(path) for path in db.known_paths()}

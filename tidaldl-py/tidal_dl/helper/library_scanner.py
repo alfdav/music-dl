@@ -177,6 +177,30 @@ def path_under_music_roots(path: str | pathlib.Path, roots: list[pathlib.Path]) 
     return False
 
 
+def music_root_offline(root: str | pathlib.Path, db=None) -> bool:
+    """Return True when *root* is unreachable or an empty leftover mount point.
+
+    A network share can drop while its mount directory stays behind empty. A
+    directory with no entries while the library still holds rows under it
+    counts as offline, not as a deleted library.
+    """
+    path = pathlib.Path(root).expanduser()
+    try:
+        if not path.is_dir():
+            return True
+        with os.scandir(path) as entries:
+            if any(True for _ in entries):
+                return False
+    except OSError:
+        return True
+    if db is None:
+        return False
+    try:
+        return db.count_paths_under_prefix(_music_root_key(path)) > 0
+    except Exception:  # noqa: BLE001
+        return False
+
+
 _MASS_DROP_MIN_KNOWN = 100
 _MASS_DROP_FRACTION = 0.5
 
