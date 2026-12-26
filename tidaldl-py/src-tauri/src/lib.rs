@@ -57,11 +57,19 @@ struct HealthResponse {
 enum SidecarPhase {
     /// Nothing is running and no spawn is in flight.
     Stopped,
-    /// A spawn is reserved (`child: None`) or in flight (`child: Some`).
-    Spawning { child: Option<CommandChild> },
-    /// The bundled sidecar we spawned is ready.
+    /// A spawn is reserved (`child: None`, `orphaned_pid: None`) or in flight
+    /// (`child: Some`). `token` identifies the reservation so a stale spawn
+    /// cannot clear a newer one. `orphaned_pid` retains a child whose handle
+    /// was consumed by a failed kill so a retry can still terminate it.
+    Spawning {
+        token: u64,
+        child: Option<CommandChild>,
+        orphaned_pid: Option<u32>,
+    },
+    /// The bundled sidecar we spawned is ready. `child: None` means a kill was
+    /// attempted and failed; `pid` still names the process the shell owns.
     OwnedReady {
-        child: CommandChild,
+        child: Option<CommandChild>,
         pid: u32,
         base_url: String,
         health_url: String,
@@ -85,12 +93,14 @@ struct AdoptedServer {
 
 pub(crate) struct SidecarState {
     phase: SidecarPhase,
+    next_reservation: u64,
 }
 
 impl Default for SidecarState {
     fn default() -> Self {
         Self {
             phase: SidecarPhase::Stopped,
+            next_reservation: 0,
         }
     }
 }
@@ -132,7 +142,9 @@ impl SidecarState {
     /// Reserve the spawn slot. `replace` is true for restart (an owned server
     /// is torn down first), false for start (a healthy server is left alone).
     /// Callers hold the mutex, so the reservation is atomic with the check.
-    fn reserve_spawn(&mut self, replace: bool) -> Result<(), String> {
+    /// Returns the reservation token; a failed teardown leaves the phase
+    /// unchanged and propagates the error.
+    fn reserve_spawn(&mut self, replace: bool) -> Result<u64, String> {
         let probe_url = match &self.phase {
             SidecarPhase::Stopped => None,
             SidecarPhase::Spawning { .. } => return Err("Sidecar is already starting".into()),
@@ -158,17 +170,27 @@ impl SidecarState {
             return Err("Daemon is external".into());
         }
         if !matches!(self.phase, SidecarPhase::Stopped) {
-            let _ = shutdown_owned_sidecar(self);
+            shutdown_owned_sidecar(self)?;
         }
-        self.phase = SidecarPhase::Spawning { child: None };
-        Ok(())
+        self.next_reservation += 1;
+        let token = self.next_reservation;
+        self.phase = SidecarPhase::Spawning {
+            token,
+            child: None,
+            orphaned_pid: None,
+        };
+        Ok(token)
     }
 
     /// Attach the freshly spawned child to the reserved spawn slot. Hands the
     /// child back if the reservation was cancelled meanwhile.
     fn register_spawned_child(&mut self, child: CommandChild) -> Result<(), CommandChild> {
         match &mut self.phase {
-            SidecarPhase::Spawning { child: slot } if slot.is_none() => {
+            SidecarPhase::Spawning {
+                child: slot,
+                orphaned_pid: None,
+                ..
+            } if slot.is_none() => {
                 *slot = Some(child);
                 Ok(())
             }
@@ -187,18 +209,18 @@ impl SidecarState {
     ) -> Result<(), String> {
         let reserved = matches!(
             &self.phase,
-            SidecarPhase::Spawning { child: Some(child) } if child.pid() == pid
+            SidecarPhase::Spawning { child: Some(child), .. } if child.pid() == pid
         );
         if !reserved {
             return Err("Sidecar start was cancelled".into());
         }
-        let SidecarPhase::Spawning { child } =
+        let SidecarPhase::Spawning { child, .. } =
             std::mem::replace(&mut self.phase, SidecarPhase::Stopped)
         else {
             unreachable!("checked Spawning above");
         };
         self.phase = SidecarPhase::OwnedReady {
-            child: child.expect("checked Some above"),
+            child,
             pid: meta_pid,
             base_url,
             health_url,
@@ -211,20 +233,28 @@ impl SidecarState {
     fn cancel_spawn(&mut self, pid: u32) -> Option<CommandChild> {
         let reserved = matches!(
             &self.phase,
-            SidecarPhase::Spawning { child: Some(child) } if child.pid() == pid
+            SidecarPhase::Spawning { child: Some(child), .. } if child.pid() == pid
         );
         if !reserved {
             return None;
         }
         match std::mem::replace(&mut self.phase, SidecarPhase::Stopped) {
-            SidecarPhase::Spawning { child } => child,
+            SidecarPhase::Spawning { child, .. } => child,
             _ => unreachable!("checked Spawning above"),
         }
     }
 
-    /// Release a reservation that never produced a child.
-    fn abandon_reservation(&mut self) {
-        if matches!(self.phase, SidecarPhase::Spawning { child: None }) {
+    /// Release the reservation `token` if it is still the live one. A stale
+    /// spawn's failure must not clear a newer reservation.
+    fn abandon_reservation(&mut self, token: u64) {
+        if matches!(
+            self.phase,
+            SidecarPhase::Spawning {
+                token: active,
+                child: None,
+                orphaned_pid: None,
+            } if active == token
+        ) {
             self.phase = SidecarPhase::Stopped;
         }
     }
@@ -245,7 +275,12 @@ impl SidecarState {
     }
 }
 
-// Wrapper so we can manage CommandChild in Tauri state (needs Send + Sync)
+// Wrapper so we can manage CommandChild in Tauri state (needs Send + Sync).
+//
+// NOTE: lifecycle callers run blocking work under this single mutex (health
+// probes, `ps` descendant scans, and process kills). That is a liveness
+// concern, not a deadlock: a slow probe or kill blocks other lifecycle
+// commands until it returns. Kept serialized on purpose for now.
 pub(crate) struct Sidecar(pub(crate) Mutex<SidecarState>);
 
 pub(crate) struct UiSecret(pub(crate) String);
@@ -748,34 +783,93 @@ pub(crate) fn shutdown_owned_sidecar(state: &mut SidecarState) -> Result<(), Str
 
     match previous {
         SidecarPhase::Stopped => Ok(()),
-        SidecarPhase::Spawning { child } => match child {
-            Some(child) => kill_owned_sidecar(child),
-            None => Ok(()),
-        },
-        SidecarPhase::OwnedReady { child, pid, .. } => {
-            let mut error = None;
-            let child_pid = child.pid();
-            if let Err(err) = kill_owned_sidecar(child) {
-                error = Some(err);
+        SidecarPhase::Spawning {
+            token,
+            child,
+            orphaned_pid,
+        } => {
+            let mut pending_pid = orphaned_pid;
+            if let Some(child) = child {
+                let pid = child.pid();
+                if let Err(err) = kill_owned_sidecar(child) {
+                    // Keep the pid so a retry can still kill the child.
+                    state.phase = SidecarPhase::Spawning {
+                        token,
+                        child: None,
+                        orphaned_pid: Some(pid),
+                    };
+                    return Err(err);
+                }
             }
-            if pid != child_pid {
+            if let Some(pid) = pending_pid.take() {
+                if let Err(err) = kill_pid(pid) {
+                    state.phase = SidecarPhase::Spawning {
+                        token,
+                        child: None,
+                        orphaned_pid: Some(pid),
+                    };
+                    return Err(err);
+                }
+            }
+            Ok(())
+        }
+        SidecarPhase::OwnedReady {
+            child,
+            pid,
+            base_url,
+            health_url,
+        } => {
+            let mut error = None;
+            let mut child_pid = None;
+            if let Some(child) = child {
+                child_pid = Some(child.pid());
+                if let Err(err) = kill_owned_sidecar(child) {
+                    error = Some(err);
+                }
+            }
+            // Without a child handle (first attempt failed, or a retry) the
+            // recorded pid is the only way to reach the process.
+            let kill_pid_needed = match child_pid {
+                Some(child_pid) => pid != child_pid,
+                None => true,
+            };
+            if kill_pid_needed {
                 if let Err(err) = kill_pid(pid) {
                     error.get_or_insert(err);
                 }
             }
             match error {
-                Some(error) => Err(error),
+                Some(error) => {
+                    state.phase = SidecarPhase::OwnedReady {
+                        child: None,
+                        pid,
+                        base_url,
+                        health_url,
+                    };
+                    Err(error)
+                }
                 None => Ok(()),
             }
         }
         SidecarPhase::AdoptedExternal {
-            pid, owns_child, ..
+            pid,
+            base_url,
+            health_url,
+            owns_child,
         } => {
-            if owns_child {
-                kill_pid(pid)
-            } else {
-                Ok(())
+            if !owns_child {
+                return Ok(());
             }
+            if let Err(err) = kill_pid(pid) {
+                state.phase = SidecarPhase::AdoptedExternal {
+                    pid,
+                    base_url,
+                    health_url,
+                    owns_child,
+                };
+                return Err(err);
+            }
+            Ok(())
         }
     }
 }
@@ -953,6 +1047,11 @@ fn launch_initial_sidecar(handle: tauri::AppHandle) {
                         match adopted_from_metadata(meta) {
                             Ok(server) => {
                                 let base_url = server.base_url.clone();
+                                // Boot-only race: a concurrent start/restart can
+                                // reserve the lifecycle first, making adopt_external
+                                // return "busy". The winning path owns webview
+                                // navigation, so boot logs and does not navigate.
+                                // Left as-is; latent, not a deadlock.
                                 let adopted = handle.try_state::<Sidecar>().map(|sidecar| {
                                     let mut guard = sidecar.0.lock().unwrap();
                                     guard.adopt_external(server)
@@ -1007,15 +1106,18 @@ fn launch_initial_sidecar(handle: tauri::AppHandle) {
             let mut guard = sidecar.0.lock().unwrap();
             guard.reserve_spawn(false)
         };
-        if let Err(err) = reserved {
-            eprintln!("music-dl: skipping initial sidecar spawn: {err}");
-            return;
-        }
+        let token = match reserved {
+            Ok(token) => token,
+            Err(err) => {
+                eprintln!("music-dl: skipping initial sidecar spawn: {err}");
+                return;
+            }
+        };
 
         let child = match spawn_sidecar(&handle) {
             Ok(child) => child,
             Err(err) => {
-                sidecar.0.lock().unwrap().abandon_reservation();
+                sidecar.0.lock().unwrap().abandon_reservation(token);
                 show_loading_error(&handle, &err);
                 return;
             }
@@ -1115,10 +1217,13 @@ fn spawn_owned_sidecar(
     sidecar: &Mutex<SidecarState>,
     replace: bool,
 ) -> Result<(), String> {
-    {
+    // Note: if the boot thread is concurrently adopting an external server,
+    // this reserve wins the mutex first; boot's adopt_external then fails busy
+    // and skips webview navigation, leaving navigation to this start path.
+    let token = {
         let mut guard = sidecar.lock().unwrap();
-        guard.reserve_spawn(replace)?;
-    }
+        guard.reserve_spawn(replace)?
+    };
 
     // Brief pause so a replaced server releases the port before we respawn.
     thread::sleep(Duration::from_millis(500));
@@ -1126,7 +1231,7 @@ fn spawn_owned_sidecar(
     let child = match spawn_sidecar(app) {
         Ok(child) => child,
         Err(err) => {
-            sidecar.lock().unwrap().abandon_reservation();
+            sidecar.lock().unwrap().abandon_reservation(token);
             return Err(err);
         }
     };
@@ -1953,6 +2058,113 @@ mod tests {
                 owned: false,
             }
         );
+    }
+
+    #[test]
+    fn stale_spawn_abandon_does_not_clear_newer_reservation() {
+        let mut state = SidecarState::default();
+        let token_a = state.reserve_spawn(false).unwrap();
+        stop_sidecar_state(&mut state).unwrap();
+        let token_b = state.reserve_spawn(false).unwrap();
+        assert_ne!(token_a, token_b);
+
+        // A's late spawn failure must not abandon B's reservation.
+        state.abandon_reservation(token_a);
+        assert_eq!(state.phase_name(), "spawning");
+        assert!(matches!(
+            state.phase,
+            SidecarPhase::Spawning { token, child: None, orphaned_pid: None }
+                if token == token_b
+        ));
+
+        state.abandon_reservation(token_b);
+        assert_eq!(state.phase_name(), "stopped");
+    }
+
+    // A pid that cannot exist on any supported platform, so the kill fails.
+    const UNREACHABLE_PID: u32 = 2_000_000_000;
+
+    #[test]
+    fn failed_kill_keeps_owned_ready_phase_and_propagates_error() {
+        let mut state = SidecarState::default();
+        state.phase = SidecarPhase::OwnedReady {
+            child: None,
+            pid: UNREACHABLE_PID,
+            base_url: "http://127.0.0.1:8766".to_string(),
+            health_url: closed_health_url(),
+        };
+
+        let err = stop_sidecar_state(&mut state).unwrap_err();
+        assert!(!err.is_empty());
+        assert_eq!(state.phase_name(), "owned_ready");
+        assert_eq!(state.base_url(), Some("http://127.0.0.1:8766"));
+        assert!(state.is_owned());
+    }
+
+    #[test]
+    fn failed_kill_keeps_spawning_phase_and_pid() {
+        let mut state = SidecarState::default();
+        state.phase = SidecarPhase::Spawning {
+            token: 1,
+            child: None,
+            orphaned_pid: Some(UNREACHABLE_PID),
+        };
+
+        let err = stop_sidecar_state(&mut state).unwrap_err();
+        assert!(!err.is_empty());
+        assert_eq!(state.phase_name(), "spawning");
+        assert!(matches!(
+            state.phase,
+            SidecarPhase::Spawning { token: 1, child: None, orphaned_pid: Some(pid) }
+                if pid == UNREACHABLE_PID
+        ));
+    }
+
+    #[test]
+    fn reserve_spawn_propagates_failed_shutdown() {
+        let mut state = SidecarState::default();
+        state.phase = SidecarPhase::OwnedReady {
+            child: None,
+            pid: UNREACHABLE_PID,
+            base_url: "http://127.0.0.1:8766".to_string(),
+            health_url: closed_health_url(),
+        };
+
+        let err = state.reserve_spawn(false).unwrap_err();
+        assert!(!err.is_empty());
+        assert_eq!(state.phase_name(), "owned_ready");
+        assert_eq!(state.base_url(), Some("http://127.0.0.1:8766"));
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn retry_stop_kills_owned_pid_without_child_handle() {
+        let mut sleeper = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        let mut state = SidecarState::default();
+        state.phase = SidecarPhase::OwnedReady {
+            child: None,
+            pid: sleeper.id(),
+            base_url: "http://127.0.0.1:1".to_string(),
+            health_url: closed_health_url(),
+        };
+
+        stop_sidecar_state(&mut state).unwrap();
+        assert_eq!(state.phase_name(), "stopped");
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if sleeper.try_wait().unwrap().is_some() {
+                break;
+            }
+            if Instant::now() > deadline {
+                let _ = sleeper.kill();
+                panic!("retry stop did not terminate the owned pid");
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
     }
 
     #[test]
