@@ -21,6 +21,44 @@ def test_local_errors_skip_but_remote_errors_stop_without_queue_traversal():
     assert "if (token !== _localHealToken || !_sameQueueTrack(track)) return true;" in source
 
 
+def test_play_after_error_reloads_current_track_at_last_position():
+    source = read_gui_js()
+
+    assert "let _lastPlaybackTime = 0;" in source
+    assert "_lastPlaybackTime = audio.currentTime || 0;" in source
+    assert "if (audio.error) {" in source
+    assert "playTrack(current, _lastPlaybackTime);" in source
+    assert "if (resumeAt > 0) audio.currentTime = resumeAt;" in source
+
+
+def test_rejected_play_returns_button_to_paused():
+    source = read_gui_js()
+
+    assert (
+        "audio.play().catch(() => {\n"
+        "    state.playing = false;\n"
+        "    updatePlayButton();\n"
+        "  });"
+    ) in source
+    assert (
+        "audio.muted = false;\n"
+        "      state.playing = false;\n"
+        "      updatePlayButton();\n"
+        "      toast('Unable to play track', 'error');"
+    ) in source
+
+
+def test_media_keys_and_keyboard_share_the_play_button():
+    source = read_gui_js()
+
+    assert "btnPlay.addEventListener('click', _togglePlayback);" in source
+    assert "navigator.mediaSession.setActionHandler('play', () => { if (!state.playing) btnPlay.click(); });" in source
+    assert "navigator.mediaSession.setActionHandler('pause', () => { if (state.playing) btnPlay.click(); });" in source
+    assert "case 'Space':" in source
+    assert "case 'KeyK':" in source
+    assert "btnPlay.click();" in source
+
+
 def test_shuffle_uses_queue_order_instead_of_random_next():
     source = read_gui_js()
 
