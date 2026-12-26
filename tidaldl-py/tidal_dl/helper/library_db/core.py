@@ -98,7 +98,7 @@ def _path_key_or_none(path: object) -> str | None:
 class LibraryDBCore:
     """Thin wrapper around a SQLite scan ledger."""
 
-    _SCHEMA_VERSION = 21
+    _SCHEMA_VERSION = 22
 
     def __init__(self, db_path: pathlib.Path) -> None:
         self._path = db_path
@@ -679,6 +679,29 @@ class LibraryDBCore:
                    album = (SELECT s.album FROM scanned s WHERE s.path = play_events.path)
                WHERE path IS NOT NULL
                  AND EXISTS (SELECT 1 FROM scanned s WHERE s.path = play_events.path)"""
+        )
+
+        # v21 → v22: record how long a play was heard, where it started and
+        # whether the queue was shuffled. Skips live in their own table so
+        # play counts stay unchanged.
+        for col, coltype in [
+            ("heard_seconds", "INTEGER"),
+            ("source", "TEXT"),
+            ("shuffled", "INTEGER"),
+        ]:
+            if col not in cols:
+                self._conn.execute(f"ALTER TABLE play_events ADD COLUMN {col} {coltype}")
+        self._conn.execute(
+            """CREATE TABLE IF NOT EXISTS skip_events (
+                id            INTEGER PRIMARY KEY AUTOINCREMENT,
+                path          TEXT,
+                tidal_id      INTEGER,
+                artist        TEXT,
+                title         TEXT,
+                heard_seconds INTEGER,
+                source        TEXT,
+                skipped_at    INTEGER NOT NULL
+            )"""
         )
 
     def _ensure_visible_indexes(self) -> None:

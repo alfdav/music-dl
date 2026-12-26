@@ -418,7 +418,7 @@ function _resumeContinueListening(track, time) {
   audio.addEventListener('loadedmetadata', function _seekResume() {
     audio.currentTime = Math.min(time, audio.duration || time);
   }, { once: true });
-  playTrack(state.queue[state.queueIndex] || track);
+  playTrack(state.queue[state.queueIndex] || track, 0, 'recent');
 }
 
 function _renderContinueListening(container) {
@@ -728,10 +728,10 @@ function _onRepeatHalf(track) {
   half.addEventListener('click', (e) => {
     e.stopPropagation();
     if (trackIsPlayable(track)) {
-      playTrack({ ...track, local_path: track.local_path || track.path, is_local: true });
+      playTrack({ ...track, local_path: track.local_path || track.path, is_local: true }, 0, 'insight');
       return;
     }
-    if (track.id) playTrack(track);
+    if (track.id) playTrack(track, 0, 'insight');
   });
   a11yClick(half);
   return half;
@@ -845,8 +845,8 @@ function _renderRecentStrip(container) {
     });
     card.appendChild(artistEl);
     card.addEventListener('click', () => {
-      if (trackIsPlayable(track)) startPlaybackFromList(track, recentlyPlayed);
-      else if (track.id) startPlaybackFromList(track, recentlyPlayed);
+      if (trackIsPlayable(track)) startPlaybackFromList(track, recentlyPlayed, 'recent');
+      else if (track.id) startPlaybackFromList(track, recentlyPlayed, 'recent');
     });
     a11yClick(card);
     strip.appendChild(card);
@@ -1660,7 +1660,7 @@ async function feelingLucky() {
     if (tracks.length === 0) { toast('Library is empty — sync first', 'error'); return; }
     const track = tracks[0];
     track.local_path = track.path;
-    playTrack(track);
+    playTrack(track, 0, 'lucky');
   } catch (_) {
     toast('Couldn\'t pick a random track', 'error');
   }
@@ -2138,7 +2138,21 @@ function _shuffleTracks(tracks) {
   return state.smartShuffle ? _smartShuffleTracks(tracks) : _randomShuffle(tracks);
 }
 
-function _setQueueOrder(tracks, currentTrack) {
+function _playSourceForView(view) {
+  const name = String(view || '');
+  if (name === 'library') return 'library';
+  if (name.startsWith('album:') || name.startsWith('localalbum:') || name.startsWith('localrelease:')) return 'album';
+  if (name.startsWith('artist:')) return 'artist';
+  if (name.startsWith('playlist:')) return 'playlist';
+  if (name === 'search') return 'search';
+  if (name === 'recent' || name === 'recent-added') return 'recent';
+  if (name === 'favorites') return 'favorites';
+  if (name === 'home') return 'insight';
+  return 'other';
+}
+
+function _setQueueOrder(tracks, currentTrack, queueSource) {
+  state.queueSource = queueSource || _playSourceForView(state.view);
   const source = tracks.slice();
   const currentSourceIdx = currentTrack ? _findTrackIndex(source, currentTrack) : 0;
   const ordered = source.map(track => _cloneQueueTrack(track, ++_queueEntrySeq));
@@ -2179,8 +2193,8 @@ function _restoreOriginalQueueOrder() {
   _saveQueue();
 }
 
-function startPlaybackFromList(track, tracks) {
-  _setQueueOrder(tracks, track);
+function startPlaybackFromList(track, tracks, source) {
+  _setQueueOrder(tracks, track, source);
   playTrack(state.queue[state.queueIndex]);
 }
 
@@ -2190,6 +2204,7 @@ function _queueTrackNext(track) {
     state.queue = [entry];
     state.queueOriginal = [entry];
     state.queueIndex = 0;
+    state.queueSource = _playSourceForView(state.view);
     playTrack(entry);
     toast((track.name || 'Track') + ' playing next', 'success');
     return;
@@ -6665,6 +6680,7 @@ async function loadDownloadHistory(container) {
             state.queueOriginal = [queuedTrack];
             state.queue = [queuedTrack];
             state.queueIndex = 0;
+            state.queueSource = 'other';
             playTrack(track);
           });
         }

@@ -54,6 +54,9 @@ class PlaybackMixin:
         title: str | None = None,
         album: str | None = None,
         tidal_id: int | None = None,
+        heard_seconds: int | None = None,
+        source: str | None = None,
+        shuffled: int | None = None,
         ) -> bool:
         """Insert a play event for activity charts; return False if play_key is already stored."""
         assert self._conn
@@ -65,11 +68,48 @@ class PlaybackMixin:
                 event_path = row["path"]
         cur = self._conn.execute(
             """INSERT OR IGNORE INTO play_events
-               (path, artist, genre, duration, played_at, play_key, title, album, tidal_id)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-            (event_path, artist, genre, duration, ts, play_key, title, album, tidal_id),
+               (path, artist, genre, duration, played_at, play_key, title, album, tidal_id,
+                heard_seconds, source, shuffled)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (event_path, artist, genre, duration, ts, play_key, title, album, tidal_id,
+             heard_seconds, source, shuffled),
         )
         return cur.rowcount > 0
+
+    def set_play_heard_seconds(self, play_key: str, heard_seconds: int) -> bool:
+        """Update heard_seconds on an existing play; return False if no row has that play_key."""
+        assert self._conn
+        cur = self._conn.execute(
+            "UPDATE play_events SET heard_seconds = ? WHERE play_key = ?",
+            (heard_seconds, play_key),
+        )
+        return cur.rowcount > 0
+
+    def log_skip_event(
+        self,
+        *,
+        path: str | None = None,
+        tidal_id: int | None = None,
+        artist: str | None = None,
+        title: str | None = None,
+        heard_seconds: int | None = None,
+        source: str | None = None,
+        skipped_at: int | None = None,
+    ) -> None:
+        """Insert a skip event. Skips stay out of play_events."""
+        assert self._conn
+        ts = skipped_at if skipped_at is not None else int(time.time())
+        event_path = path
+        if path:
+            row = self.get(path)
+            if row and row.get("path"):
+                event_path = row["path"]
+        self._conn.execute(
+            """INSERT INTO skip_events
+               (path, tidal_id, artist, title, heard_seconds, source, skipped_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?)""",
+            (event_path, tidal_id, artist, title, heard_seconds, source, ts),
+        )
 
     def recent_plays(self, limit: int = 50, offset: int = 0) -> list[dict]:
         """Return latest unique local tracks from persisted play_events."""

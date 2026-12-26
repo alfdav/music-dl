@@ -64,7 +64,7 @@ function _playableLocalPathForTest(track) {
 }
 
 function loadPlayTrack(audio, state, opts = {}) {
-  const functionSource = playerSource.split('function playTrack(track, startAt) {')[1]
+  const functionSource = playerSource.split('function playTrack(track, startAt, source) {')[1]
     .split('\nfunction updateNowPlaying(track) {')[0];
 
   if (!functionSource) throw new Error('playTrack function not found');
@@ -89,8 +89,9 @@ function loadPlayTrack(audio, state, opts = {}) {
     'highlightPlayingTrack',
     'updatePlayerHeart',
     '_saveQueue',
-    `let _lastPlaybackTime = 0;\nfunction playTrack(track, startAt) {${functionSource}\nreturn playTrack;`,
-  )(audio, state, track => track?.local_path || track?.path || null, _playableLocalPathForTest, opts.resetPlayCount || noop, opts.playCountTrack || null, opts.cancelStorageWait || noop, opts.startStallWatch || noop, noop, noop, opts.updatePlayButton || noop, noop, noop, noop, noop, noop, noop, noop, noop);
+    '_finishPlay',
+    `let _lastPlaybackTime = 0;\nfunction playTrack(track, startAt, source) {${functionSource}\nreturn playTrack;`,
+  )(audio, state, track => track?.local_path || track?.path || null, _playableLocalPathForTest, opts.resetPlayCount || noop, opts.playCountTrack || null, opts.cancelStorageWait || noop, opts.startStallWatch || noop, noop, noop, opts.updatePlayButton || noop, noop, noop, noop, noop, noop, noop, noop, opts.finishPlay || noop);
 }
 
 function loadPreloadNext(state) {
@@ -495,6 +496,8 @@ function loadPlayLogging(opts = {}) {
   let uuidSeq = 0;
   const cryptoStub = opts.crypto || { randomUUID: () => `uuid-${++uuidSeq}` };
   let secret = 'secret-1';
+  const audioStub = opts.audio || { played: { length: 0 } };
+  const stateStub = opts.state || { queueSource: 'other', shuffle: false };
   const log = new Function(
     'fetch',
     'localStorage',
@@ -502,8 +505,14 @@ function loadPlayLogging(opts = {}) {
     'ensureUiSecret',
     'refreshCsrfToken',
     'Date',
+    'audio',
+    'state',
     `${playerSource.slice(start, end)}
-     return { _resetPlayCount, _logPlayEvent, _playPayload, _readPendingPlays, _flushPendingPlays };`,
+     return {
+       _resetPlayCount, _logPlayEvent, _playPayload, _readPendingPlays, _flushPendingPlays,
+       _finishPlay, _skipPayload,
+       _setPlayFailed: value => { _playFailed = value; },
+     };`,
   )(
     opts.fetch || (async () => ({ ok: true, status: 204 })),
     store,
@@ -511,8 +520,10 @@ function loadPlayLogging(opts = {}) {
     async () => secret,
     async () => { secret = 'secret-2'; return secret; },
     { now: () => (opts.now || 1700000000) * 1000 },
+    audioStub,
+    stateStub,
   );
-  return { ...log, store };
+  return { ...log, store, audio: audioStub, state: stateStub };
 }
 
 function loadEndedHandler(deps = {}) {
@@ -525,6 +536,7 @@ function loadEndedHandler(deps = {}) {
     'state',
     '_playCountTrack',
     '_logPlayEvent',
+    '_finishPlay',
     'playTrack',
     'btnNext',
     'updatePlayButton',
@@ -536,6 +548,7 @@ function loadEndedHandler(deps = {}) {
     deps.state || { queue: [], queueIndex: 0, repeat: 'off', playing: true },
     deps.playCountTrack || null,
     deps.logPlayEvent || (() => {}),
+    deps.finishPlay || (() => {}),
     deps.playTrack || (() => {}),
     deps.btnNext || { click: () => {} },
     deps.updatePlayButton || (() => {}),
@@ -1757,6 +1770,31 @@ describe('local playback decisions', () => {
     expect(resets).toEqual([track]);
   });
 
+  test('changing tracks finishes the previous play before starting the next', () => {
+    const audio = {
+      src: '',
+      muted: false,
+      pause: () => {},
+      addEventListener: () => {},
+      load: () => {},
+    };
+    const previous = { is_local: true, local_path: '/music/previous.flac' };
+    const next = { is_local: true, local_path: '/music/next.flac' };
+    const events = [];
+    const playTrack = loadPlayTrack(audio, { playing: false }, {
+      playCountTrack: previous,
+      finishPlay: keepalive => events.push(['finish', keepalive]),
+      resetPlayCount: (item, source) => events.push(['reset', item, source]),
+    });
+
+    playTrack(next, 0, 'library');
+
+    expect(events).toEqual([
+      ['finish', false],
+      ['reset', next, 'library'],
+    ]);
+  });
+
   test('a local song with no progress for 10 seconds checks storage and waits', async () => {
     const h = makeStorageWaitHarness({ lastPlaybackTime: 17 });
     h.loaded.audio.currentTime = 17;
@@ -2368,7 +2406,147 @@ describe('play event logging', () => {
       album: 'Album One',
       tidal_id: 42,
       played_at: 1700000000,
+      heard_seconds: null,
+      source: 'other',
+      shuffled: 0,
     });
+  });
+
+  test('sends the view the queue was built from and whether it was shuffled', async () => {
+    const sent = [];
+    const log = loadPlayLogging({
+      state: { queueSource: 'album', shuffle: true },
+      fetch: async (url, opts) => {
+        sent.push(JSON.parse(opts.body));
+        return { ok: true, status: 204 };
+      },
+    });
+    log._resetPlayCount(streamedTrack);
+    await log._logPlayEvent(streamedTrack);
+
+    expect(sent[0].source).toBe('album');
+    expect(sent[0].shuffled).toBe(1);
+  });
+
+  test('an explicit source overrides the queue source', async () => {
+    const sent = [];
+    const log = loadPlayLogging({
+      state: { queueSource: 'library', shuffle: false },
+      fetch: async (url, opts) => {
+        sent.push(JSON.parse(opts.body));
+        return { ok: true, status: 204 };
+      },
+    });
+    log._resetPlayCount(streamedTrack, 'lucky');
+    await log._logPlayEvent(streamedTrack);
+
+    expect(sent[0].source).toBe('lucky');
+  });
+
+  test('finishing a logged play sends the same play_key with heard_seconds', async () => {
+    const sent = [];
+    const audio = { played: { length: 1, start: () => 0, end: () => 187 } };
+    const log = loadPlayLogging({
+      audio,
+      fetch: async (url, opts) => {
+        sent.push({ url, body: JSON.parse(opts.body), keepalive: opts.keepalive });
+        return { ok: true, status: 204 };
+      },
+    });
+    log._resetPlayCount(streamedTrack);
+    await log._logPlayEvent(streamedTrack);
+    await log._finishPlay(false);
+
+    expect(sent).toHaveLength(2);
+    expect(sent[1].url).toBe('/api/home/play');
+    expect(sent[1].body.play_key).toBe('uuid-1');
+    expect(sent[1].body.heard_seconds).toBe(187);
+    expect(sent[1].body.source).toBe('other');
+    expect(sent[1].keepalive).toBe(false);
+
+    await log._finishPlay(false);
+    expect(sent).toHaveLength(2);
+  });
+
+  test('moving on before 30 seconds records a skip, not a play', async () => {
+    const sent = [];
+    const audio = { played: { length: 1, start: () => 0, end: () => 9 } };
+    const log = loadPlayLogging({
+      audio,
+      state: { queueSource: 'playlist', shuffle: false },
+      fetch: async (url, opts) => {
+        sent.push({ url, body: JSON.parse(opts.body) });
+        return { ok: true, status: 204 };
+      },
+    });
+    log._resetPlayCount(streamedTrack);
+    await log._finishPlay(false);
+
+    expect(sent).toEqual([{
+      url: '/api/home/skip',
+      body: {
+        path: null,
+        tidal_id: 42,
+        artist: 'Artist One',
+        title: 'Song One',
+        heard_seconds: 9,
+        source: 'playlist',
+      },
+    }]);
+    expect(log._readPendingPlays()).toEqual([]);
+  });
+
+  test('a playback error is not a skip', async () => {
+    const sent = [];
+    const audio = { played: { length: 1, start: () => 0, end: () => 4 } };
+    const log = loadPlayLogging({
+      audio,
+      fetch: async (url, opts) => {
+        sent.push({ url, body: JSON.parse(opts.body) });
+        return { ok: true, status: 204 };
+      },
+    });
+    log._resetPlayCount(streamedTrack);
+    log._setPlayFailed(true);
+    await log._finishPlay(false);
+
+    expect(sent).toEqual([]);
+  });
+
+  test('page close sends heard_seconds with keepalive', async () => {
+    const sent = [];
+    const audio = { played: { length: 1, start: () => 0, end: () => 102 } };
+    const log = loadPlayLogging({
+      audio,
+      fetch: async (url, opts) => {
+        sent.push({ url, body: JSON.parse(opts.body), keepalive: opts.keepalive });
+        return { ok: true, status: 204 };
+      },
+    });
+    log._resetPlayCount(streamedTrack);
+    await log._logPlayEvent(streamedTrack);
+    await log._finishPlay(true);
+
+    expect(sent[1].url).toBe('/api/home/play');
+    expect(sent[1].body.play_key).toBe('uuid-1');
+    expect(sent[1].body.heard_seconds).toBe(102);
+    expect(sent[1].keepalive).toBe(true);
+  });
+
+  test('page close before 30 seconds sends nothing', async () => {
+    const sent = [];
+    const audio = { played: { length: 1, start: () => 0, end: () => 6 } };
+    const log = loadPlayLogging({
+      audio,
+      fetch: async (url, opts) => {
+        sent.push({ url, body: JSON.parse(opts.body) });
+        return { ok: true, status: 204 };
+      },
+    });
+    log._resetPlayCount(streamedTrack);
+    await log._finishPlay(true);
+
+    expect(sent).toEqual([]);
   });
 
   test('local tracks send their path and no Tidal id', async () => {
@@ -2498,5 +2676,20 @@ describe('play event logging', () => {
     ended();
     expect(logged).toEqual([countedTrack]);
     expect(played).toEqual([countedTrack]);
+  });
+
+  test('ended logs the play and reports heard seconds', () => {
+    const logged = [];
+    const finished = [];
+    const countedTrack = { name: 'Ended Song' };
+    const ended = loadEndedHandler({
+      state: { queue: [countedTrack], queueIndex: 0, repeat: 'off', playing: true },
+      playCountTrack: countedTrack,
+      logPlayEvent: track => logged.push(track),
+      finishPlay: keepalive => finished.push(keepalive),
+    });
+    ended();
+    expect(logged).toEqual([countedTrack]);
+    expect(finished).toEqual([false]);
   });
 });
