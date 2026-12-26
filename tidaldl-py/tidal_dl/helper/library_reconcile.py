@@ -17,7 +17,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from tidal_dl.helper.library_db.utils import prefer_listed_spelling, sqlite_int64
-from tidal_dl.helper.library_scanner import is_skipped_scan_dir, path_has_skipped_scan_dir
+from tidal_dl.helper.library_scanner import (
+    is_skipped_scan_dir,
+    music_root_offline,
+    path_has_skipped_scan_dir,
+)
 from tidal_dl.helper.release_identity import edition_tokens
 
 AUDIO_EXTENSIONS = {".flac", ".mp3", ".m4a", ".ogg", ".wav", ".aac"}
@@ -1045,6 +1049,11 @@ class PathReconciler:
 
         self._emit(on_progress, phase="walking")
         current, unreadable = self.walk_dirs()
+        # An empty leftover mount point with library rows under it is offline,
+        # not a deleted library: keep its rows and signatures untouched.
+        for root in self.roots:
+            if music_root_offline(root, self.db):
+                unreadable.add(canon_path(root))
         # A configured root that cannot be listed must not backfill, migrate,
         # mark missing, or rewrite signatures for the roots that did list.
         unread_canon = {canon_path(path) for path in unreadable}
