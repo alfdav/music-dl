@@ -7103,6 +7103,7 @@ async function loadSettingsForm(container, accessContainer) {
       { title: 'Library', fields: [
         { key: 'scan_paths', label: 'Scan Paths', type: 'text', helper: 'Additional folders to scan for music' },
         { key: 'skip_duplicate_isrc', label: 'Skip Duplicate ISRC', type: 'toggle', helper: 'Skips tracks with the same recording code' },
+        { key: 'insights_since', label: 'Count listening since', type: 'date', helper: 'Leave empty to count all plays. Plays before this date stay in your history but are left out of listening stats.' },
       ]},
     ];
 
@@ -7152,6 +7153,12 @@ async function loadSettingsForm(container, accessContainer) {
           input.style.width = '300px';
           input.value = data[field.key] || '';
           input.addEventListener('blur', () => { if (!state.settingsReadOnly) saveSetting(field.key, input.value); });
+          row.appendChild(input);
+        } else if (field.type === 'date') {
+          const input = h('input', { className: 'settings-input', type: 'date' });
+          input.style.width = '180px';
+          input.value = data[field.key] || '';
+          input.addEventListener('change', () => { if (!state.settingsReadOnly) saveSetting(field.key, input.value); });
           row.appendChild(input);
         } else if (field.type === 'number') {
           const input = h('input', { className: 'settings-input', type: 'number' });
