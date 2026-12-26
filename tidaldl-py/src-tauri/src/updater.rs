@@ -169,9 +169,13 @@ pub async fn install_update(
         info!("updater: install failed");
         // Keep the staged update so the user can retry, and bring the server
         // back so the app keeps working.
-        *staged.0.lock().unwrap() = Some((update, bytes));
-        let restart_error = spawn_owned_sidecar(&app, &sidecar.0, false).err();
-        let failed = install_failure_state(Some(version), &e.to_string(), restart_error);
+        let failed = handle_install_failure(
+            version,
+            e.to_string(),
+            &staged.0,
+            (update, bytes),
+            || spawn_owned_sidecar(&app, &sidecar.0, false),
+        );
         let message = failed.error.clone().unwrap_or_default();
         set_state(&app, &shared, failed);
         return Err(message);
@@ -180,6 +184,21 @@ pub async fn install_update(
     // Restart the app via the process plugin
     info!("updater: install complete, restarting app");
     app.restart();
+}
+
+/// Undo a failed install: keep the staged update for retry, restart the
+/// server, and return the state to show. `restart_server` is a callback so
+/// the failure path can be tested without a Tauri runtime.
+fn handle_install_failure<T>(
+    version: String,
+    install_error: String,
+    staged: &Mutex<Option<T>>,
+    restage: T,
+    restart_server: impl FnOnce() -> Result<(), String>,
+) -> UpdaterState {
+    *staged.lock().unwrap() = Some(restage);
+    let restart_error = restart_server().err();
+    install_failure_state(Some(version), &install_error, restart_error)
 }
 
 /// State shown after a failed install. The staged version stays in the state
@@ -457,6 +476,29 @@ pub fn should_skip_auto_check(phase: &UpdatePhase) -> bool {
     )
 }
 
+/// One automatic-check step. Skips while an update is in flight; otherwise
+/// runs only `run_check`, which checks and stages an update but never installs
+/// it or restarts the app. Returns `None` when skipped.
+fn run_auto_check_step(
+    shared: &UpdaterSharedState,
+    consecutive_failures: u32,
+    run_check: impl FnOnce(),
+) -> Option<(CheckOutcome, u32)> {
+    let phase = shared.0.lock().unwrap().phase.clone();
+    if should_skip_auto_check(&phase) {
+        info!("updater: automatic check skipped while phase is {phase:?}");
+        return None;
+    }
+    run_check();
+    let phase = shared.0.lock().unwrap().phase.clone();
+    let outcome = CheckOutcome::from_phase(&phase);
+    let failures = match outcome {
+        CheckOutcome::Failed => consecutive_failures + 1,
+        CheckOutcome::Success => 0,
+    };
+    Some((outcome, failures))
+}
+
 /// Spawn the automatic update check loop (called from setup). Only runs in release builds.
 pub fn spawn_update_check(app: &AppHandle) {
     if cfg!(debug_assertions) {
@@ -481,26 +523,23 @@ pub fn spawn_update_check(app: &AppHandle) {
                 let shared = handle.state::<UpdaterSharedState>();
                 let staged = handle.state::<StagedUpdate>();
 
-                let phase = shared.0.lock().unwrap().phase.clone();
-                if should_skip_auto_check(&phase) {
-                    info!("updater: automatic check skipped while phase is {phase:?}");
-                    next_due = next_check_at(SystemTime::now(), CheckOutcome::Success, 0);
-                    continue;
+                match run_auto_check_step(&shared, consecutive_failures, || {
+                    tauri::async_runtime::block_on(do_check(handle.clone(), &shared, &staged));
+                }) {
+                    None => {
+                        next_due = next_check_at(SystemTime::now(), CheckOutcome::Success, 0);
+                        continue;
+                    }
+                    Some((outcome, failures)) => {
+                        consecutive_failures = failures;
+                        next_due =
+                            next_check_at(SystemTime::now(), outcome, consecutive_failures);
+                        info!(
+                            "updater: next automatic check in {:?}",
+                            next_check_delay(outcome, consecutive_failures)
+                        );
+                    }
                 }
-
-                tauri::async_runtime::block_on(do_check(handle.clone(), &shared, &staged));
-
-                let phase = shared.0.lock().unwrap().phase.clone();
-                let outcome = CheckOutcome::from_phase(&phase);
-                consecutive_failures = match outcome {
-                    CheckOutcome::Failed => consecutive_failures + 1,
-                    CheckOutcome::Success => 0,
-                };
-                next_due = next_check_at(SystemTime::now(), outcome, consecutive_failures);
-                info!(
-                    "updater: next automatic check in {:?}",
-                    next_check_delay(outcome, consecutive_failures)
-                );
             }
         });
 
@@ -628,27 +667,80 @@ mod tests {
 
     #[test]
     fn failed_install_restages_update_and_restarts_server() {
-        let source = include_str!("updater.rs")
-            .split("#[cfg(test)]")
-            .next()
-            .unwrap();
-        assert!(source.contains("update.install(&bytes)"));
-        assert!(source.contains("*staged.0.lock().unwrap() = Some((update, bytes));"));
-        assert!(source.contains("spawn_owned_sidecar(&app, &sidecar.0, false)"));
+        let staged: Mutex<Option<&str>> = Mutex::new(None);
+        let mut restarted = false;
+        let state = handle_install_failure(
+            "2.1.0".to_string(),
+            "permission denied".to_string(),
+            &staged,
+            "downloaded-update",
+            || {
+                restarted = true;
+                Ok(())
+            },
+        );
+        assert_eq!(state.phase, UpdatePhase::Error);
+        assert_eq!(state.version.as_deref(), Some("2.1.0"));
+        assert_eq!(
+            state.error.as_deref(),
+            Some("Install failed: permission denied")
+        );
+        assert_eq!(*staged.lock().unwrap(), Some("downloaded-update"));
+        assert!(restarted);
     }
 
     #[test]
-    fn automatic_check_never_installs_or_restarts() {
-        let source = include_str!("updater.rs")
-            .split("#[cfg(test)]")
-            .next()
-            .unwrap();
-        let scheduler = source
-            .split("pub fn spawn_update_check")
-            .nth(1)
-            .expect("scheduler source");
-        assert!(!scheduler.contains("install("));
-        assert!(!scheduler.contains("restart()"));
+    fn failed_install_reports_server_restart_error() {
+        let staged: Mutex<Option<&str>> = Mutex::new(Some("downloaded-update"));
+        let state = handle_install_failure(
+            "2.1.0".to_string(),
+            "disk full".to_string(),
+            &staged,
+            "downloaded-update",
+            || Err("port busy".to_string()),
+        );
+        assert_eq!(
+            state.error.as_deref(),
+            Some("Install failed: disk full Server restart failed: port busy")
+        );
+        assert_eq!(*staged.lock().unwrap(), Some("downloaded-update"));
+    }
+
+    #[test]
+    fn automatic_check_runs_check_only_and_never_installs() {
+        let shared = UpdaterSharedState(Mutex::new(UpdaterState {
+            phase: UpdatePhase::UpdateAvailable,
+            version: Some("2.1.0".into()),
+            ..Default::default()
+        }));
+        let mut checks = 0;
+        let step = run_auto_check_step(&shared, 0, || {
+            checks += 1;
+            // A check that finds an update downloads and stages it.
+            *shared.0.lock().unwrap() = UpdaterState {
+                phase: UpdatePhase::ReadyToInstall,
+                version: Some("2.1.0".into()),
+                error: None,
+                progress_pct: Some(100),
+            };
+        });
+        assert_eq!(checks, 1);
+        assert_eq!(step, Some((CheckOutcome::Success, 0)));
+        // The step never moves past staged: install only runs on user request.
+        assert_eq!(shared.0.lock().unwrap().phase, UpdatePhase::ReadyToInstall);
+    }
+
+    #[test]
+    fn automatic_check_step_skips_while_update_is_staged() {
+        let shared = UpdaterSharedState(Mutex::new(UpdaterState {
+            phase: UpdatePhase::ReadyToInstall,
+            version: Some("2.1.0".into()),
+            ..Default::default()
+        }));
+        let mut checks = 0;
+        let step = run_auto_check_step(&shared, 2, || checks += 1);
+        assert_eq!(checks, 0);
+        assert_eq!(step, None);
     }
 
     #[test]
