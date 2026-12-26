@@ -6,6 +6,8 @@ import pathlib
 from Crypto.Cipher import AES
 from Crypto.Util import Counter
 
+_CHUNK_SIZE = 1024 * 1024
+
 
 def decrypt_security_token(security_token: str) -> tuple[bytes, bytes]:
     """Decrypt a TIDAL security token into an AES key and nonce.
@@ -49,8 +51,6 @@ def decrypt_file(
     counter = Counter.new(64, prefix=nonce, initial_value=0)
     decryptor = AES.new(key, AES.MODE_CTR, counter=counter)
 
-    with path_file_encrypted.open("rb") as f_src:
-        audio_decrypted = decryptor.decrypt(f_src.read())
-
-        with path_file_destination.open("wb") as f_dst:
-            f_dst.write(audio_decrypted)
+    with path_file_encrypted.open("rb") as f_src, path_file_destination.open("wb") as f_dst:
+        while chunk := f_src.read(_CHUNK_SIZE):
+            f_dst.write(decryptor.decrypt(chunk))

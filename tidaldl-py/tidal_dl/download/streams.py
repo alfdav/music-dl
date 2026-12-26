@@ -53,15 +53,26 @@ def is_flac_codec(codecs: str | None) -> bool:
     return "FLAC" in (codecs or "").upper()
 
 
+_MP4_SCAN_CHUNK = 1024 * 1024
+_FLAC_MARKERS = (b"fLaC", b"dfLa")
+
+
 def mp4_box_contains_flac(path: pathlib.Path) -> bool:
     """True when an MP4/M4A box carries a FLAC sample (fLaC / dfLa)."""
     try:
-        data = path.read_bytes()
+        with path.open("rb") as f_src:
+            head = f_src.read(8)
+            if len(head) < 8 or head[4:8] != b"ftyp":
+                return False
+            overlap = b""
+            while chunk := f_src.read(_MP4_SCAN_CHUNK):
+                buf = overlap + chunk
+                if any(marker in buf for marker in _FLAC_MARKERS):
+                    return True
+                overlap = buf[-3:]
     except OSError:
         return False
-    if len(data) < 8 or data[4:8] != b"ftyp":
-        return False
-    return b"fLaC" in data or b"dfLa" in data
+    return False
 
 
 def plan_flac_output(codecs: str | None, file_extension: str, extract_flac: bool) -> tuple[str, bool]:
