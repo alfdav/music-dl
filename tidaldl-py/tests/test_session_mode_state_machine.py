@@ -1,5 +1,7 @@
 """Tests for the Tidal session-source state machine and poisoned-config fix."""
 
+import threading
+import time
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -186,3 +188,161 @@ class TestIllegalTransitions:
             tidal._transition_session_mode(SessionMode.ATMOS)
 
         assert tidal.session_mode is SessionMode.POISONED
+
+
+class _RecordingLock:
+    """Lock stub that records whether it is currently held."""
+
+    def __init__(self):
+        self.held = False
+        self.entries = 0
+
+    def __enter__(self):
+        self.held = True
+        self.entries += 1
+        return self
+
+    def __exit__(self, *_args):
+        self.held = False
+        return False
+
+
+class TestLogoutStreamLock:
+    """Issue #268 F10: logout serializes the session swap against stream_lock."""
+
+    def test_logout_holds_stream_lock_during_session_swap(self, tidal):
+        lock = _RecordingLock()
+        tidal.stream_lock = lock
+        held_during_new_session = []
+
+        def new_session():
+            held_during_new_session.append(lock.held)
+            return MagicMock()
+
+        with (
+            patch.object(tidal, "_new_session", side_effect=new_session),
+            patch("tidal_dl.config.Path.unlink"),
+        ):
+            assert tidal.logout() is True
+
+        assert held_during_new_session == [True]
+        assert lock.entries == 1
+        assert lock.held is False
+
+    def test_logout_resets_poisoned_mode_under_stream_lock(self, tidal):
+        lock = _RecordingLock()
+        tidal.stream_lock = lock
+        tidal._session_mode = SessionMode.POISONED
+        tidal.token_from_storage = True
+
+        with patch.object(tidal, "_new_session", return_value=MagicMock()):
+            assert tidal.logout() is True
+
+        assert tidal.session_mode is SessionMode.NORMAL
+        assert lock.entries == 1
+
+    def test_logout_waits_for_a_download_holding_stream_lock(self, tidal):
+        tidal.stream_lock = threading.Lock()
+        tidal._session_mode = SessionMode.POISONED
+        done = threading.Event()
+
+        def run_logout():
+            with patch.object(tidal, "_new_session", return_value=MagicMock()):
+                tidal.logout()
+            done.set()
+
+        with tidal.stream_lock:
+            worker = threading.Thread(target=run_logout)
+            worker.start()
+            assert done.wait(0.1) is False
+        worker.join(timeout=2)
+        assert done.is_set() is True
+        assert tidal.session_mode is SessionMode.NORMAL
+
+    def test_logout_and_download_lock_order_does_not_deadlock(self, tidal):
+        from tidal_dl import config
+
+        tidal.stream_lock = threading.Lock()
+        stream_held = threading.Event()
+        logout_done = threading.Event()
+        download_done = threading.Event()
+
+        def download():
+            # Download path: stream_lock then _token_fresh_lock.
+            with tidal.stream_lock:
+                stream_held.set()
+                time.sleep(0.05)
+                with config._token_fresh_lock:
+                    pass
+            download_done.set()
+
+        def run_logout():
+            with patch.object(tidal, "_new_session", return_value=MagicMock()):
+                tidal.logout()
+            logout_done.set()
+
+        download_thread = threading.Thread(target=download)
+        download_thread.start()
+        assert stream_held.wait(2) is True
+        logout_thread = threading.Thread(target=run_logout)
+        logout_thread.start()
+        logout_thread.join(timeout=2)
+        download_thread.join(timeout=2)
+
+        assert logout_done.is_set() is True
+        assert download_done.is_set() is True
+
+
+class TestSettingsApplyStreamLock:
+    """Issue #268 F11: settings_apply serializes ATMOS check + quality write."""
+
+    def test_settings_apply_holds_stream_lock_during_quality_write(self, tidal):
+        lock = _RecordingLock()
+        tidal.stream_lock = lock
+        held_during_write = []
+
+        class RecordingSession:
+            config = SimpleNamespace(client_id="orig-id", client_secret="orig-secret")
+
+            def __init__(self):
+                self._audio_quality = None
+                self.video_quality = None
+
+            @property
+            def audio_quality(self):
+                return self._audio_quality
+
+            @audio_quality.setter
+            def audio_quality(self, value):
+                held_during_write.append(lock.held)
+                self._audio_quality = value
+
+        tidal.session = RecordingSession()
+
+        assert tidal.settings_apply() is True
+
+        assert held_during_write == [True]
+        assert lock.entries == 1
+        assert lock.held is False
+
+    def test_settings_apply_waits_for_stream_lock_and_skips_atmos_quality(self, tidal):
+        tidal.stream_lock = threading.Lock()
+        tidal.session.audio_quality = Quality.low_96k
+        done = threading.Event()
+
+        def run_apply():
+            tidal.settings_apply()
+            done.set()
+
+        with tidal.stream_lock:
+            worker = threading.Thread(target=run_apply)
+            worker.start()
+            assert done.wait(0.1) is False
+            # Simulate an ATMOS transition completing while the lock is held.
+            tidal._session_mode = SessionMode.ATMOS
+        worker.join(timeout=2)
+
+        assert done.is_set() is True
+        assert tidal.is_atmos_session is True
+        # ATMOS keeps its own request quality; settings_apply must not overwrite it.
+        assert tidal.session.audio_quality == Quality.low_96k
