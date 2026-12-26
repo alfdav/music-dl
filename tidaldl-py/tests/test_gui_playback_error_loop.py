@@ -1,6 +1,5 @@
 from pathlib import Path
 
-
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 from tests.gui_js_source import read_gui_js
 
@@ -14,7 +13,7 @@ def test_local_errors_skip_but_remote_errors_stop_without_queue_traversal():
     assert "toast(label + ' unavailable', 'error');" in source
     assert "const canAutoSkip = state.queueIndex < state.queue.length - 1;" in source
     assert "setTimeout(() => { state.queueIndex++; playTrack(state.queue[state.queueIndex]); }, 800);" in source
-    assert "async function _retryLocalPlaybackAfterHeal(track)" in source
+    assert "async function _retryLocalPlaybackAfterHeal(track, resumeAt)" in source
     assert "if (status === 202 || status === 409)" in source
     assert "await _waitForReconcileIdle(token, track);" in source
     assert "if (_localHealAttempted === key) return false;" in source
@@ -53,7 +52,7 @@ def test_media_keys_and_keyboard_share_the_play_button():
 
     assert "btnPlay.addEventListener('click', _togglePlayback);" in source
     assert "navigator.mediaSession.setActionHandler('play', () => { if (!state.playing) btnPlay.click(); });" in source
-    assert "navigator.mediaSession.setActionHandler('pause', () => { if (state.playing) btnPlay.click(); });" in source
+    assert "navigator.mediaSession.setActionHandler('pause', () => { _cancelStorageWait(); if (state.playing) btnPlay.click(); });" in source
     assert "case 'Space':" in source
     assert "case 'KeyK':" in source
     assert "btnPlay.click();" in source

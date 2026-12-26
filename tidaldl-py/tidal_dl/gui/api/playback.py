@@ -65,6 +65,8 @@ def _resolve_local_playback_path(path: str):
     from tidal_dl.gui.security import resolve_local_audio_path
 
     allowed = get_download_paths()
+    if _library_path_storage_offline(path, allowed):
+        raise _StorageOfflineError
     candidates = [path]
     cached = playback_resolved_path(path)
     if cached and cached not in candidates:
@@ -120,11 +122,13 @@ def _resolve_local_playback_path(path: str):
 
 
 @router.get("/local")
-def serve_local_file(path: str = Query(..., description="Absolute path to audio file")):
+async def serve_local_file(path: str = Query(..., description="Absolute path to audio file")):
     """Serve a local audio file. Path must be within a configured download directory."""
+    from tidal_dl.helper.library_scanner import StorageTimeoutError, run_storage_io
+
     try:
-        validated_path = _resolve_local_playback_path(path)
-    except _StorageOfflineError:
+        validated_path = await run_storage_io(_resolve_local_playback_path, path)
+    except (StorageTimeoutError, _StorageOfflineError):
         return JSONResponse(status_code=503, content={"reason": "storage_offline"})
     except HTTPException as exc:
         error_type = {
@@ -334,20 +338,19 @@ def serve_bot_stream(token: str):
     raise HTTPException(status_code=400, detail="Unknown stream kind")
 
 
-@router.get("/waveform")
-def get_waveform(path: str = Query(..., description="Absolute path to audio file")):
-    """Return pre-computed waveform peaks (display + hires) for a local track.
-
-    Display peaks (~100) define the static bar shape.
-    Hires peaks (~10/sec) drive per-frame animation during playback.
-    Both are extracted at scan time and cached in the library DB.
-    """
-    from tidal_dl.gui.api.library import _path_in_library, _trusted_library_path
+def _waveform_for_path(path: str):
+    from tidal_dl.gui.api.library import (
+        _library_path_storage_offline,
+        _path_in_library,
+        _trusted_library_path,
+    )
     from tidal_dl.gui.security import resolve_local_audio_path
     from tidal_dl.gui.services.db import library_db
     from tidal_dl.helper.waveform import extract_both, peaks_from_json, peaks_to_json
 
     allowed = get_download_paths()
+    if _library_path_storage_offline(path, allowed):
+        raise _StorageOfflineError
     validated_path = _resolve_on_disk_audio(path, allowed)
     if validated_path is None:
         resolution = resolve_local_audio_path(
@@ -381,3 +384,19 @@ def get_waveform(path: str = Query(..., description="Absolute path to audio file
     if not both:
         raise HTTPException(status_code=404, detail="Could not extract waveform")
     return {"peaks": both[0], "hires": both[1]}
+
+
+@router.get("/waveform")
+async def get_waveform(path: str = Query(..., description="Absolute path to audio file")):
+    """Return pre-computed waveform peaks (display + hires) for a local track.
+
+    Display peaks (~100) define the static bar shape.
+    Hires peaks (~10/sec) drive per-frame animation during playback.
+    Both are extracted at scan time and cached in the library DB.
+    """
+    from tidal_dl.helper.library_scanner import StorageTimeoutError, run_storage_io
+
+    try:
+        return await run_storage_io(_waveform_for_path, path)
+    except (StorageTimeoutError, _StorageOfflineError):
+        return JSONResponse(status_code=503, content={"reason": "storage_offline"})
