@@ -1138,12 +1138,29 @@ def test_eras_card_needs_two_months_with_twenty_plays(db):
     assert card["id"] == "your_eras"
     assert card["title"] == "Your eras"
     assert card["headline"] == "You moved from Artist One to Artist Two"
-    assert "Nov Artist One" in card["body"]
-    assert "Dec Artist Two" in card["body"]
+    assert "Nov '26 Artist One" in card["body"]
+    assert "Dec '26 Artist Two" in card["body"]
     assert "Artist Three" not in card["body"]
     assert card["action"]["label"] == "Play Artist Two"
     assert all(t["artist"] == "Artist Two" for t in card["action"]["tracks"])
-    assert card["chart"][-1] == {"label": "Dec", "value": 20}
+    assert card["chart"][-1] == {"label": "Dec '26", "value": 20}
+
+    # A, B, A is not "Still A"; the full artist sequence decides the wording.
+    db._conn.execute("DELETE FROM play_events")
+    for _ in range(20):
+        db.log_play_event("x.flac", artist="Artist One", played_at=oct_)
+        db.log_play_event("x.flac", artist="Artist Two", played_at=nov)
+        db.log_play_event("x.flac", artist="Artist One", played_at=dec)
+    db.commit()
+    assert eras_card(db, _INSIGHTS_NOW)["headline"] == "You came back to Artist One"
+
+    db._conn.execute("DELETE FROM play_events")
+    for _ in range(20):
+        db.log_play_event("x.flac", artist="Artist One", played_at=oct_)
+        db.log_play_event("x.flac", artist="Artist One", played_at=nov)
+        db.log_play_event("x.flac", artist="Artist One", played_at=dec)
+    db.commit()
+    assert eras_card(db, _INSIGHTS_NOW)["headline"] == "Still Artist One, month after month"
 
 
 def test_clock_card_finds_busiest_six_hours(db):
@@ -1188,28 +1205,33 @@ def test_never_played_card_rotates_owned_unplayed_artists(db):
     _seed_artist_tracks(db, "Artist One", 10)
     _seed_artist_tracks(db, "Artist Four", 15)
     _seed_artist_tracks(db, "Played Artist", 20)
+    _seed_artist_tracks(db, "Combo Artist, Partner Artist", 14)
+    for small in ("Small One", "Small Two", "Small Three"):
+        _seed_artist_tracks(db, small, 3)
     db.commit()
-    # Combined play name marks both artists played; the start date must not hide it.
+    # Combined play names mark every named artist played, on either side; the
+    # start date must not hide them.
     db.log_play_event("x.flac", artist="Played Artist, Artist Four", played_at=_local_ts(200))
+    db.log_play_event("x.flac", artist="Combo Artist", played_at=_local_ts(200))
     db.set_meta("insights_since", "2099-01-01")
     db.commit()
 
-    card = never_played_card(db, _INSIGHTS_NOW)
     counts = {"Artist Two": 12, "Artist Three": 11, "Artist One": 10}
     pool = list(counts)
-    start = datetime.date.fromtimestamp(_INSIGHTS_NOW).toordinal() % len(pool)
-    ordered = pool[start:] + pool[:start]
-    assert card["id"] == "never_played"
-    assert card["headline"] == f"{counts[ordered[0]]} tracks by {ordered[0]}, zero plays"
-    assert "Played Artist" not in card["body"]
-    assert "Artist Four" not in card["body"]
-    assert f"{ordered[1]}, " in card["body"]
-    assert card["action"]["label"] == f"Play {ordered[0]}"
-    assert len(card["action"]["tracks"]) >= 10
-    assert all(t["artist"] == ordered[0] for t in card["action"]["tracks"])
+    for offset in range(7):
+        card = never_played_card(db, _INSIGHTS_NOW + offset * 86400)
+        start = datetime.date.fromtimestamp(_INSIGHTS_NOW + offset * 86400).toordinal() % len(pool)
+        ordered = pool[start:] + pool[:start]
+        assert card["id"] == "never_played"
+        assert card["headline"] == f"{counts[ordered[0]]} tracks by {ordered[0]}, zero plays"
+        assert f"{ordered[1]}, " in card["body"]
+        assert card["action"]["label"] == f"Play {ordered[0]}"
+        assert len(card["action"]["tracks"]) >= 10
+        assert all(t["artist"] == ordered[0] for t in card["action"]["tracks"])
+        for hidden in ("Played Artist", "Artist Four", "Combo Artist", "Partner Artist", "Small"):
+            assert hidden not in card["headline"] + card["body"]
 
     db._conn.execute("DELETE FROM scanned WHERE artist IN ('Artist Two', 'Artist Three', 'Artist One')")
-    _seed_artist_tracks(db, "Small Artist", 3)
     db.commit()
     assert never_played_card(db, _INSIGHTS_NOW) is None
 

@@ -84,7 +84,7 @@ def _hour_label(hour: int) -> str:
 
 def _month_label(month: str) -> str:
     year, mon = month.split("-")
-    return datetime.date(int(year), int(mon), 1).strftime("%b")
+    return datetime.date(int(year), int(mon), 1).strftime("%b '%y")
 
 
 def _day_label(day: str) -> str:
@@ -146,8 +146,11 @@ def eras_card(db, now: int | None = None) -> dict | None:
     tracks = _artist_tracks(db, latest["artist"])
     if not tracks:
         return None
-    if first["artist"] == latest["artist"]:
+    artists_seq = [era["artist"] for era in eras]
+    if len(set(artists_seq)) == 1:
         headline = f"Still {latest['artist']}, month after month"
+    elif first["artist"] == latest["artist"]:
+        headline = f"You came back to {latest['artist']}"
     else:
         headline = f"You moved from {first['artist']} to {latest['artist']}"
     body = "Top artist each month: " + ", ".join(
@@ -242,11 +245,12 @@ def never_played_card(db, now: int | None = None) -> dict | None:
             GROUP BY artist"""
     ).fetchall():
         name = row["artist"].strip()
-        if name and name.casefold() not in played:
+        parts = [part.strip().casefold() for part in name.split(",") if part.strip()]
+        if name and not any(part in played for part in parts):
             candidates.append({"artist": name, "tracks": row["tracks"], "albums": row["albums"]})
     candidates.sort(key=lambda c: (-c["tracks"], c["artist"].casefold()))
-    pool = candidates[:10]
-    if not pool or pool[0]["tracks"] < 10:
+    pool = [c for c in candidates if c["tracks"] >= 10][:10]
+    if not pool:
         return None
 
     day = datetime.date.fromtimestamp(now).toordinal()
