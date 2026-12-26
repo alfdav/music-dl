@@ -1410,6 +1410,92 @@ describe('login state machine', () => {
     ]);
   });
 
+  function loadLoginFlow(deps = {}) {
+    const source = playerSource.match(
+      /let _loginState = 'idle';[\s\S]*?\n\}\n\nasync function _refreshSearchAfterLogin/,
+    )[0].replace(/\nasync function _refreshSearchAfterLogin$/, '');
+    const trigger = playerSource.match(/async function triggerLogin\(\) \{[\s\S]*?\n\}\n/)[0];
+    const { _loginNextState } = loadLoginStateMachine();
+    const shown = [];
+    const toasts = [];
+    const requests = [];
+    const intervals = [];
+    const cleared = [];
+    const dismissed = [];
+    let intervalSeq = 0;
+    const controller = new Function(
+      '_loginNextState', 'api', 'document', 'setInterval', 'clearInterval',
+      '_showDeviceCodeModal', '_openExternal', 'toast', 'refreshStatusLights', 'console',
+      '_dismissDeviceCodeModal',
+      `${source}\n${trigger}\nreturn {
+        triggerLogin,
+        _cancelPendingLogin,
+        _loginState: () => _loginState,
+        _loginGeneration: () => _loginGeneration,
+      };`,
+    )(
+      _loginNextState,
+      deps.api || (async path => { requests.push(path); return { status: 'pending' }; }),
+      deps.document || { getElementById: () => null },
+      fn => { intervals.push(fn); return ++intervalSeq; },
+      id => cleared.push(id),
+      (code, uri) => shown.push([code, uri]),
+      () => {},
+      (message, kind) => toasts.push([message, kind]),
+      () => {},
+      console,
+      () => { dismissed.push(true); },
+    );
+    return { controller, shown, toasts, requests, intervals, cleared, dismissed };
+  }
+
+  test('reset cancels a login response that resolves afterwards', async () => {
+    let resolveLogin;
+    const loginResponse = new Promise(resolve => { resolveLogin = resolve; });
+    const { controller, shown, requests, intervals } = loadLoginFlow({
+      api: async path => {
+        requests.push(path);
+        await loginResponse;
+        return { status: 'pending', user_code: 'ABCDE', verification_uri: 'https://link.tidal.com/ABCDE' };
+      },
+    });
+
+    const login = controller.triggerLogin();
+    controller._cancelPendingLogin();
+    resolveLogin();
+    await login;
+
+    expect(requests).toEqual(['/auth/login']);
+    expect(shown).toEqual([]);
+    expect(intervals).toEqual([]);
+    expect(controller._loginState()).toBe('idle');
+  });
+
+  test('reset discards a poll that resolves after the reset', async () => {
+    let resolveStatus;
+    const statusResponse = new Promise(resolve => { resolveStatus = resolve; });
+    const { controller, toasts, intervals, cleared } = loadLoginFlow({
+      api: async path => {
+        if (path === '/auth/login') {
+          return { status: 'pending', user_code: 'ABCDE', verification_uri: 'https://link.tidal.com/ABCDE' };
+        }
+        if (path === '/auth/login/status') return statusResponse;
+        throw new Error('unexpected request: ' + path);
+      },
+    });
+
+    await controller.triggerLogin();
+    expect(intervals).toHaveLength(1);
+    const pollRun = intervals[0]();
+    controller._cancelPendingLogin();
+    resolveStatus({ status: 'timeout' });
+    await pollRun;
+
+    expect(cleared).toEqual([1]);
+    expect(toasts).toEqual([]);
+    expect(controller._loginState()).toBe('idle');
+  });
+
   test('refreshStatusLights arms triggerLogin when idle and logged out', async () => {
     const { fn, tidalEl, calls, triggerLoginStub } = loadRefreshStatusLights({
       loginState: 'idle',

@@ -166,6 +166,19 @@ def _scan_broadcast(event: dict) -> None:
             pass
 
 
+def _finish_scan(status: str, event: dict, **fields: Any) -> None:
+    """Enter a terminal scan state atomically, then broadcast it.
+
+    The terminal status and clearing of ``running``/``cancel`` happen in one
+    locked step, so a ``GET /upgrade/scan`` that attaches after the broadcast
+    sees the cached terminal event instead of waiting on a dead stream.
+    Callers must not hold ``_scan_lock``.
+    """
+    with _scan_lock:
+        _scan_state.update(status=status, running=False, cancel=None, **fields)
+    _scan_broadcast(event)
+
+
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
@@ -686,8 +699,11 @@ def _start_bulk_scan(cancel_event: threading.Event) -> None:
 
         tidal = Tidal()
         if not ensure_tidal_logged_in(tidal):
-            _scan_state.update(status="error", error="Not logged in to Tidal")
-            _scan_broadcast({"type": "scan_error", "error": "Not logged in to Tidal"})
+            _finish_scan(
+                "error",
+                {"type": "scan_error", "error": "Not logged in to Tidal"},
+                error="Not logged in to Tidal",
+            )
             return
         session = tidal.session
 
@@ -696,7 +712,8 @@ def _start_bulk_scan(cancel_event: threading.Event) -> None:
         db.release_transaction()
         all_count = len(all_tracks)
 
-        _scan_state.update(status="running", total=all_count)
+        with _scan_lock:
+            _scan_state.update(status="running", total=all_count)
         _scan_broadcast({"type": "scan_progress", "checked": 0, "total": all_count,
                          "upgradeable": 0, "skipped_no_isrc": 0,
                          "phase": "Verifying library files..."})
@@ -707,8 +724,10 @@ def _start_bulk_scan(cancel_event: threading.Event) -> None:
         stale_paths: list[str] = []
         for i, t in enumerate(all_tracks):
             if cancel_event.is_set():
-                _scan_state.update(status="cancelled")
-                _scan_broadcast({"type": "scan_cancelled", "checked": 0, "total": all_count})
+                _finish_scan(
+                    "cancelled",
+                    {"type": "scan_cancelled", "checked": 0, "total": all_count},
+                )
                 return
 
             isrc = t.get("isrc")
@@ -756,8 +775,11 @@ def _start_bulk_scan(cancel_event: threading.Event) -> None:
 
         for t in candidates:
             if cancel_event.is_set():
-                _scan_state.update(status="cancelled", checked=checked, total=total)
-                _scan_broadcast({"type": "scan_cancelled", "checked": checked, "total": total})
+                _finish_scan(
+                    "cancelled",
+                    {"type": "scan_cancelled", "checked": checked, "total": total},
+                    checked=checked, total=total,
+                )
                 return
 
             isrc = t["isrc"]
@@ -792,7 +814,12 @@ def _start_bulk_scan(cancel_event: threading.Event) -> None:
 
                 wait_sec = max(2.0, min(shared_pacer().delay_min, 15.0))
                 if cancel_event.wait(wait_sec):
-                    break
+                    _finish_scan(
+                        "cancelled",
+                        {"type": "scan_cancelled", "checked": checked, "total": total},
+                        checked=checked, total=total,
+                    )
+                    return
 
             # Check if upgradeable
             if probe.get("tidal_track_id") and probe.get("max_quality"):
@@ -820,11 +847,12 @@ def _start_bulk_scan(cancel_event: threading.Event) -> None:
 
             # Cache + broadcast progress every 5 tracks
             if checked % 5 == 0 or checked == total:
-                _scan_state.update(
-                    checked=checked, total=total,
-                    upgradeable=len(upgradeable_results),
-                    skipped_no_isrc=skipped_no_isrc,
-                )
+                with _scan_lock:
+                    _scan_state.update(
+                        checked=checked, total=total,
+                        upgradeable=len(upgradeable_results),
+                        skipped_no_isrc=skipped_no_isrc,
+                    )
                 _scan_broadcast({
                     "type": "scan_progress",
                     "checked": checked,
@@ -833,27 +861,31 @@ def _start_bulk_scan(cancel_event: threading.Event) -> None:
                     "skipped_no_isrc": skipped_no_isrc,
                 })
 
-        _scan_state.update(
-            status="complete", checked=checked, total=total,
+        _finish_scan(
+            "complete",
+            {
+                "type": "scan_complete",
+                "checked": checked,
+                "total": total,
+                "upgradeable": len(upgradeable_results),
+                "skipped_no_isrc": skipped_no_isrc,
+                "results": upgradeable_results,
+            },
+            checked=checked, total=total,
             upgradeable=len(upgradeable_results),
             skipped_no_isrc=skipped_no_isrc,
             results=upgradeable_results,
         )
-        _scan_broadcast({
-            "type": "scan_complete",
-            "checked": checked,
-            "total": total,
-            "upgradeable": len(upgradeable_results),
-            "skipped_no_isrc": skipped_no_isrc,
-            "results": upgradeable_results,
-        })
 
     except Exception as exc:
         logger.exception("Bulk scan failed")
-        with _scan_lock:
-            _scan_state.update(status="error", error=str(exc))
-        _scan_broadcast({"type": "scan_error", "error": str(exc)})
+        _finish_scan(
+            "error",
+            {"type": "scan_error", "error": str(exc)},
+            error=str(exc),
+        )
     finally:
+        # Safety net for any path that left the scan without a terminal state.
         with _scan_lock:
             _scan_state["running"] = False
             _scan_state["cancel"] = None
@@ -914,41 +946,53 @@ def scan_status(include_results: bool = Query(False)) -> dict:
     When idle (e.g. after server restart), reconstructs results from DB
     so the user never has to re-scan just because the server restarted.
     """
-    status = _scan_state["status"]
+    with _scan_lock:
+        snapshot = _scan_state.copy()
 
     # If idle and probes exist in DB, rebuild from DB
-    if status == "idle":
+    if snapshot["status"] == "idle":
         try:
             results = _rebuild_results_from_db()
-            if results:
-                # Populate _scan_state so subsequent calls are instant
-                _scan_state.update(
-                    status="complete",
-                    checked=len(results),
-                    total=len(results),
-                    upgradeable=len(results),
-                    results=results,
-                )
-                status = "complete"
-        except Exception:  # noqa: BLE001, S110
-            pass  # fall through to idle
+        except Exception:  # noqa: BLE001
+            results = []  # fall through to idle
+        if results:
+            # Populate _scan_state so subsequent calls are instant, but only if
+            # a scan did not start (or finish) while the rebuild was running.
+            with _scan_lock:
+                if _scan_state["status"] == "idle" and not _scan_state["running"]:
+                    _scan_state.update(
+                        status="complete",
+                        checked=len(results),
+                        total=len(results),
+                        upgradeable=len(results),
+                        results=results,
+                    )
+        # The rebuild is slow; re-read the state so a scan that started while it
+        # ran is reported instead of the stale idle snapshot.
+        with _scan_lock:
+            snapshot = _scan_state.copy()
 
+    status = snapshot["status"]
     resp: dict = {
         "status": status,
-        "checked": _scan_state["checked"],
-        "total": _scan_state["total"],
-        "upgradeable": _scan_state["upgradeable"],
-        "skipped_no_isrc": _scan_state["skipped_no_isrc"],
-        "error": _scan_state.get("error"),
+        "checked": snapshot["checked"],
+        "total": snapshot["total"],
+        "upgradeable": snapshot["upgradeable"],
+        "skipped_no_isrc": snapshot["skipped_no_isrc"],
+        "error": snapshot.get("error"),
     }
-    if status == "complete" and _scan_state.get("results"):
-        filtered = _reject_colliding_isrc_matches(list(_scan_state["results"]))
-        if len(filtered) != len(_scan_state["results"]):
-            _scan_state["results"] = filtered
-            _scan_state["upgradeable"] = len(filtered)
-        resp["upgradeable"] = _scan_state["upgradeable"]
+    if status == "complete" and snapshot.get("results"):
+        filtered = _reject_colliding_isrc_matches(list(snapshot["results"]))
+        if len(filtered) != len(snapshot["results"]):
+            with _scan_lock:
+                if _scan_state.get("results") is snapshot["results"]:
+                    _scan_state["results"] = filtered
+                    _scan_state["upgradeable"] = len(filtered)
+            snapshot["results"] = filtered
+            snapshot["upgradeable"] = len(filtered)
+        resp["upgradeable"] = snapshot["upgradeable"]
     if include_results and status == "complete":
-        resp["results"] = _scan_state["results"]
+        resp["results"] = snapshot["results"]
     else:
         resp["results"] = []
     return resp
@@ -959,10 +1003,10 @@ def cancel_scan() -> dict:
     """Cancel a running bulk scan."""
     with _scan_lock:
         cancel = _scan_state.get("cancel")
-    if cancel and isinstance(cancel, threading.Event):
+        if not _scan_state["running"] or not isinstance(cancel, threading.Event):
+            return {"status": "not_running"}
         cancel.set()
-        return {"status": "cancelling"}
-    return {"status": "not_running"}
+    return {"status": "cancelling"}
 
 
 def cancel_active_scan() -> None:
