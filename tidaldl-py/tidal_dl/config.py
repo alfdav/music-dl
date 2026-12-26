@@ -904,8 +904,19 @@ class Tidal(BaseConfig[ModelToken]):
                     TidalAPIError,
                     AuthenticationError,
                 ) as exc:
-                    self._last_refresh_error = exc
-                    self._last_refresh_outcome = "failed"
+                    # tidalapi raises AuthenticationError for every non-200
+                    # reply. A refused sign-in (e.g. invalid_grant) is dead;
+                    # a Tidal server error stays transient.
+                    text = str(exc).lower()
+                    refused = isinstance(exc, AuthenticationError) and not any(
+                        code in text for code in ("server_error", "unavailable")
+                    )
+                    if refused:
+                        self._last_refresh_error = None
+                        self._last_refresh_outcome = "rejected"
+                    else:
+                        self._last_refresh_error = exc
+                        self._last_refresh_outcome = "failed"
                     _console.print(
                         "[yellow]Warning:[/yellow] Token refresh failed; proceeding with current token."
                     )
