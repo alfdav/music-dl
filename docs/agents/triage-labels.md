@@ -9,8 +9,10 @@ The skills speak in terms of five canonical triage roles. This file maps those r
 | `ready-for-agent`          | `ready-for-agent`    | Fully specified, ready for an AFK agent  |
 | `ready-for-human`          | `ready-for-human`    | Requires human implementation            |
 | `wontfix`                  | `wontfix`            | Will not be actioned                     |
+| `agent:working`            | `agent:working`      | A worker has claimed the issue           |
+| `agent:review`             | `agent:review`       | PR open and waiting for review           |
 
-All five already exist in `alfdav/music-dl`.
+All five triage labels and the two worker labels already exist in `alfdav/music-dl`.
 
 When a skill mentions a role (e.g. "apply the AFK-ready triage label"), use the corresponding label string from this table.
 
