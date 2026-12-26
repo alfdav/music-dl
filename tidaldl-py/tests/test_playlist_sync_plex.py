@@ -1736,3 +1736,94 @@ def test_plex_unavailable_halt_does_not_leave_an_added_entry():
     assert work.report.added == []
     assert entry["status"] == "plex_unavailable"
     assert entry["action"] != "append"
+
+
+def test_cycle_lists_playlists_once_and_appends_to_both(tmp_path: Path):
+    server, session, ledger, _client, sink, _clock = _stack(tmp_path)
+    server.add_track(rating_key="5001", title="Example Song", artist=ARTIST, file_path=_server("Example Song"))
+    server.add_playlist("Playlist A", smart="0", items=[], rating_key="4001")
+    server.add_playlist("Playlist B", smart="0", items=[], rating_key="4002")
+    first = _track("tidal", "1001", "Example Song", isrc="XX0000000001", duration=180)
+    second = _track("tidal", "1002", "Example Song", isrc="XX0000000001", duration=180)
+    source = _Source(
+        "tidal",
+        [
+            (_playlist("tidal", "pl-a", "Playlist A", "2026-01-01"), [first]),
+            (_playlist("tidal", "pl-b", "Playlist B", "2026-01-01"), [second]),
+        ],
+    )
+
+    def library(track: Track):
+        return [_candidate("Example Song", isrc=track.isrc, ident=f"row-{track.source_track_id}", path=_local("Example Song"))]
+
+    report, _store, _pacing = _run(
+        tmp_path,
+        source,
+        sink=sink,
+        downloads=_Downloads(),
+        ledger=ledger,
+        library=library,
+        file_exists=_exists,
+    )
+    assert [item["status"] for item in report.added] == ["added", "added"]
+    assert server.playlists[0]["items"] == ["5001"]
+    assert server.playlists[1]["items"] == ["5001"]
+    assert len([call for call in session.calls if call["path"] == "/playlists"]) == 1
+
+
+def test_cycle_searches_plex_library_once_per_title(tmp_path: Path):
+    _server_obj, session, ledger, _client, sink, _clock = _stack(tmp_path, dry_run=True)
+    track = _track("tidal", "1001", "Missing Song", duration=180)
+    source = _Source(
+        "tidal",
+        [
+            (_playlist("tidal", "pl-a", "Playlist A", "2026-01-01"), [track]),
+            (_playlist("tidal", "pl-b", "Playlist B", "2026-01-01"), [track]),
+        ],
+    )
+    report, _store, _pacing = _run(
+        tmp_path,
+        source,
+        sink=sink,
+        downloads=_Downloads(),
+        ledger=ledger,
+        library=lambda _item: [],
+        file_exists=_exists,
+        settings=_cfg(dry_run=True),
+    )
+    searches = [
+        call
+        for call in session.calls
+        if call["path"] == f"/library/sections/{SECTION}/all" and call["params"].get("title") == "Missing Song"
+    ]
+    assert len(searches) == 1
+    assert [playlist.to_download for playlist in report.playlists] == [1, 0]
+    assert report.added == []
+
+
+def test_path_lookup_cached_within_cycle_after_failed_append(tmp_path: Path):
+    server, session, ledger, _client, sink, _clock = _stack(tmp_path)
+    server.add_track(rating_key="5001", title="Example Song", artist=ARTIST, file_path=_server("Example Song"))
+    server.add_playlist("Playlist A", smart="0", items=[], rating_key="4001")
+    server.failures.append(("PUT", "/playlists/4001/items", 500))
+    first = _track("tidal", "1001", "Example Song", isrc="XX0000000001", duration=180)
+    second = _track("tidal", "1002", "Example Song", isrc="XX0000000002", duration=180)
+    source = _Source("tidal", [(_playlist("tidal", "pl-a", "Playlist A", "2026-01-01"), [first, second])])
+
+    def library(track: Track):
+        return [_candidate("Example Song", isrc=track.isrc, ident=f"row-{track.source_track_id}", path=_local("Example Song"))]
+
+    report, _store, _pacing = _run(
+        tmp_path,
+        source,
+        sink=sink,
+        downloads=_Downloads(),
+        ledger=ledger,
+        library=library,
+        file_exists=_exists,
+    )
+    lookups = [call for call in session.calls if call["params"].get("file") == _server("Example Song")]
+    assert len(lookups) == 1
+    assert [item["status"] for item in report.plex_errors] == ["failed"]
+    assert [item["status"] for item in report.added] == ["added"]
+    assert server.playlists[0]["items"] == ["5001"]

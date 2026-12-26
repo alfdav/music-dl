@@ -826,6 +826,7 @@ class ScannedMixin:
             return
         self._conn.execute("UPDATE scanned SET path = ? WHERE path = ?", (new, old))
         self._conn.execute("UPDATE play_events SET path = ? WHERE path = ?", (new, old))
+        self._conn.execute("UPDATE skip_events SET path = ? WHERE path = ?", (new, old))
         self._rewrite_favorite_path(old, new)
 
     def _merge_library_path(self, drop: str, keep: str) -> None:
@@ -846,6 +847,7 @@ class ScannedMixin:
                 (plays, last, keep),
             )
         self._conn.execute("UPDATE play_events SET path = ? WHERE path = ?", (keep, drop))
+        self._conn.execute("UPDATE skip_events SET path = ? WHERE path = ?", (keep, drop))
         self._rewrite_favorite_path(drop, keep)
         self._conn.execute("DELETE FROM scanned WHERE path = ?", (drop,))
 
@@ -1080,6 +1082,10 @@ class ScannedMixin:
         )
         self._conn.execute(
             f"UPDATE play_events SET path = ? WHERE path IN ({old_placeholders})",
+            (target, *old_keys),
+        )
+        self._conn.execute(
+            f"UPDATE skip_events SET path = ? WHERE path IN ({old_placeholders})",
             (target, *old_keys),
         )
         return True

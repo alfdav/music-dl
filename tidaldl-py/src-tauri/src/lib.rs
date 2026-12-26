@@ -1251,7 +1251,7 @@ fn stop_sidecar_state(state: &mut SidecarState) -> Result<(), String> {
     }
 }
 
-fn spawn_owned_sidecar(
+pub(crate) fn spawn_owned_sidecar(
     app: &tauri::AppHandle,
     sidecar: &Mutex<SidecarState>,
     replace: bool,

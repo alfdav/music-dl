@@ -2383,6 +2383,16 @@ describe('DJAI edition advice module', () => {
   });
 });
 
+describe('listening insights start date setting', () => {
+  test('Settings view has a Count listening since date field', () => {
+    const settings = settingsSource();
+    expect(settings).toContain("key: 'insights_since'");
+    expect(settings).toContain("label: 'Count listening since'");
+    expect(settings).toContain("type: 'date'");
+    expect(viewsSource).toContain("field.type === 'date'");
+  });
+});
+
 function loadEditionAdviceHelpers() {
   const start = viewsSource.indexOf('function _mayAutoActEdition');
   const end = viewsSource.indexOf('async function _revealPath');
@@ -2565,7 +2575,7 @@ function clickableNode(tag) {
     style: {},
     dataset: {},
     attributes: {},
-    _homeData: null,
+    _focused: false,
     listeners,
     classList: null,
     appendChild(child) {
@@ -2633,7 +2643,7 @@ function clickableNode(tag) {
       return (this._text || '') + node.children.map(child => child.textContent).join('');
     },
     get firstChild() { return node.children[0] || null; },
-    focus() {},
+    focus() { node._focused = true; },
   };
   node.classList = classListFor(node);
   return node;
@@ -2653,16 +2663,6 @@ function clickableTextEl(tag, value, className) {
   return clickableH(tag, { textContent: value, className });
 }
 
-function loadHomeInsightCards() {
-  const factsStart = viewsSource.indexOf('const HOME_FAN_WEEKDAYS');
-  const cardsStart = viewsSource.indexOf('function _homeInsightCards(data)');
-  const cardsEnd = viewsSource.indexOf('\nfunction _homeFanLayout(');
-  if (factsStart < 0 || cardsStart < factsStart || cardsEnd < cardsStart) {
-    throw new Error('home insight cards helper not found');
-  }
-  return new Function(`${viewsSource.slice(factsStart, cardsEnd)}\nreturn _homeInsightCards;`)();
-}
-
 function loadHomeInsightFan(options = {}) {
   const start = viewsSource.indexOf('// ---- HOME INSIGHT FAN ----');
   const end = viewsSource.indexOf('// ---- HOME INSIGHT FAN END ----');
@@ -2675,7 +2675,6 @@ function loadHomeInsightFan(options = {}) {
     body: host,
     querySelector(selector) {
       if (selector === '.main') return host;
-      if (selector === '.home-fan-overlay') return host.querySelector(selector);
       return host.querySelector(selector);
     },
     querySelectorAll(selector) {
@@ -2689,309 +2688,381 @@ function loadHomeInsightFan(options = {}) {
       docListeners[type] = (docListeners[type] || []).filter(fn => fn !== listener);
     },
     dispatchKey(key) {
-      (docListeners.keydown || []).forEach(fn => fn({ key, preventDefault() {} }));
+      const event = { key, prevented: false, preventDefault() { event.prevented = true; } };
+      (docListeners.keydown || []).forEach(fn => fn(event));
+      return event;
     },
   };
-  const matchMedia = (query) => ({
-    matches: Boolean(options.reducedMotion && String(query).includes('prefers-reduced-motion')),
-  });
+  const viewportWidth = options.viewportWidth || 1280;
+  const matchMedia = (query) => {
+    const q = String(query);
+    if (q.includes('prefers-reduced-motion')) return { matches: Boolean(options.reducedMotion) };
+    if (q.includes('max-width: 900px')) return { matches: viewportWidth <= 900 };
+    return { matches: false };
+  };
+  const apiCalls = [];
+  const apiImpl = options.api || (async () => ({ cards: options.cards || [] }));
+  const api = async (path) => {
+    apiCalls.push(path);
+    return apiImpl(path);
+  };
+  const played = [];
+  const startPlaybackFromList = (track, tracks, source) => {
+    played.push({ track, tracks, source });
+  };
   const loaded = new Function(
     'h',
     'textEl',
     'document',
     'window',
     'a11yClick',
-    'svgIcon',
-    'ICONS',
-    '_barChart',
-    '_weeklyChart',
-    `${block}\nreturn { _homeInsightCards, _homeFanLayout, _homePrefersReducedMotion, _bindHomeDataFan, _openHomeInsightFan, _closeHomeInsightFan, _cycleHomeInsightFan };`,
+    'api',
+    'startPlaybackFromList',
+    `${block}\nreturn { _homeFanLayout, _homePrefersReducedMotion, _bindHomeDataFan, _openHomeInsightFan, _closeHomeInsightFan, _cycleHomeInsightFan };`,
   )(
     clickableH,
     clickableTextEl,
     documentMock,
     { matchMedia, requestAnimationFrame: (fn) => fn(0) },
     (el) => { el.setAttribute('tabindex', '0'); el.setAttribute('role', 'button'); },
-    () => clickableH('svg'),
-    { chevronLeft: '', chevronRight: '' },
-    (items) => clickableH('div', { className: 'mini-bar-chart', textContent: (items || []).map(i => i.label).join(' ') }),
-    () => clickableH('div', { className: 'mini-weekly-chart' }),
+    api,
+    startPlaybackFromList,
   );
   loaded.dispatchKey = (key) => documentMock.dispatchKey(key);
+  loaded.apiCalls = apiCalls;
+  loaded.played = played;
   return loaded;
 }
 
-function richHomePayload() {
-  return {
-    total_plays: 847,
-    listening_time_hours: 11.4,
-    streak: 6,
-    top_artist: {
-      name: 'Ironvale',
-      play_count: 40,
-      genre: 'Metal',
-      album_count: 2,
-      track_count: 9,
+function fanCards() {
+  const clockChart = Array.from({ length: 24 }, (_, hour) => ({
+    label: hour === 0 ? '12 am' : hour === 12 ? 'noon' : hour < 12 ? hour + ' am' : (hour - 12) + ' pm',
+    value: hour >= 10 && hour <= 15 ? 25 : 3,
+  }));
+  return [
+    {
+      id: 'your_eras',
+      title: 'Your eras',
+      headline: 'You moved from Artist One to Artist Two',
+      body: "Top artist each month: Nov '26 Artist One, Dec '26 Artist Two",
+      chart: [{ label: "Nov '26", value: 20 }, { label: "Dec '26", value: 22 }],
+      action: { label: 'Play Artist Two', tracks: [{ path: '/music/artist-two/song.flac', name: 'Song Two', artist: 'Artist Two' }] },
     },
-    top_artists: [
-      {
-        name: 'Ironvale',
-        play_count: 40,
-        genre: 'Metal',
-        album_count: 2,
-        track_count: 9,
-      },
-      {
-        name: 'Deftones',
-        play_count: 12,
-        genre: 'Alt Rock',
-        album_count: 3,
-        track_count: 14,
-      },
-    ],
-    most_replayed: { name: 'Unstable', play_count: 18 },
-    track_count: 12345,
-    album_count: 1234,
-    genre_breakdown: [
-      { genre: 'Metal', count: 40 },
-      { genre: 'Alt Rock', count: 12 },
-    ],
-    weekly_activity: [0, 1.2, 0, 0, 2.4, 0, 0],
-    this_week: {
-      total_plays: 8,
-      top_artist: { name: 'Deftones', play_count: 8 },
-      most_replayed: { name: 'Change', play_count: 8 },
-      genre_breakdown: [{ genre: 'Alt Rock', count: 8 }],
+    {
+      id: 'your_clock',
+      title: 'Your clock',
+      headline: 'You are a midday listener',
+      body: '58% of your plays start between 10 am and 4 pm. 1 pm is your peak hour.',
+      chart: clockChart,
+      action: { label: 'Play your midday mix', tracks: [{ path: '/music/midday.flac', name: 'Midday Song', artist: 'Artist One' }] },
     },
-    recent_albums: [{ album: 'Unstable' }, { album: 'Once More' }],
-  };
+    {
+      id: 'never_played',
+      title: 'Never played',
+      headline: '12 tracks by Artist Three, zero plays',
+      body: 'You own 2 of their albums and have not played one here.\nAlso waiting:\nArtist Four, 11 tracks\nArtist Five, 10 tracks',
+      action: { label: 'Play Artist Three', tracks: [{ path: '/music/artist-three/song.flac', name: 'Song Three', artist: 'Artist Three' }] },
+    },
+    {
+      id: 'on_repeat',
+      title: 'On repeat',
+      headline: 'Song One — 6 plays in one day',
+      body: 'Your top repeat on 1 December 2026.',
+      action: { label: 'Play Song One', tracks: [{ path: '/music/repeat.flac', name: 'Song One', artist: 'Artist One' }] },
+    },
+    {
+      id: 'new_to_you',
+      title: 'New to you',
+      headline: '3 artists are new to you',
+      body: 'First heard in the last 90 days: Artist Six, Artist Seven, Artist Eight.',
+      action: { label: 'Play Artist Six', tracks: [{ path: '/music/new.flac', name: 'New Song', artist: 'Artist Six' }] },
+    },
+  ];
 }
 
 describe('Home insight fan decisions', () => {
-  test('skips empty insights and does not invent stats', () => {
-    const cards = loadHomeInsightCards()({
-      total_plays: 0,
-      listening_time_hours: 0,
-      top_artist: null,
-      top_artists: [],
-      most_replayed: null,
-      track_count: 0,
-      album_count: 0,
-      genre_breakdown: [],
-      weekly_activity: [0, 0, 0, 0, 0, 0, 0],
-      this_week: { total_plays: 0 },
-    });
-
-    expect(cards).toEqual([]);
-    expect(cards.some(card => card.id === 'recent_albums')).toBe(false);
-  });
-
-  test('total_plays, top_artist, and this_week cards render supporting facts from the fixture', () => {
-    const payload = richHomePayload();
-    const cards = loadHomeInsightCards()(payload);
-    const byId = Object.fromEntries(cards.map(card => [card.id, card]));
-
-    expect(byId.total_plays.facts).toEqual([
-      '6-day streak',
-      'Unstable on repeat — 18 plays',
-      '12,345 tracks · 1,234 albums',
-    ]);
-    expect(byId.top_artist.facts).toEqual([
-      'Metal',
-      '2 albums · 9 tracks',
-    ]);
-    expect(byId.this_week.facts).toEqual([
-      'Change on repeat — 8 plays',
-      'Alt Rock',
-    ]);
-    expect(byId.listening_time_hours.facts).toEqual([
-      'Friday was the peak this week',
-      '3.6h this week of 11.4h all-time',
-    ]);
-    expect(byId.weekly_activity.facts).toEqual(['Peak Friday']);
-    expect(byId['top_artists:Deftones'].facts).toEqual([
-      'Alt Rock',
-      '3 albums · 14 tracks',
-    ]);
-
+  test('opens on the preferred card and calls /home/insights on open', async () => {
     const host = clickableNode('main');
-    host.className = 'main';
-    const fan = loadHomeInsightFan({ host, reducedMotion: true });
-    fan._openHomeInsightFan(payload);
-    const center = host.querySelector('.is-center');
-    expect(center.querySelectorAll('.home-fan-fact').map(node => node.textContent)).toEqual([
-      '6-day streak',
-      'Unstable on repeat — 18 plays',
-      '12,345 tracks · 1,234 albums',
+    const fan = loadHomeInsightFan({ host, cards: fanCards() });
+
+    await fan._openHomeInsightFan('your_clock');
+
+    expect(fan.apiCalls).toEqual(['/home/insights']);
+    const overlay = host.querySelector('.home-fan-overlay');
+    expect(overlay).toBeTruthy();
+    const center = overlay.querySelector('.is-center');
+    expect(center.querySelector('.home-fan-title').textContent).toBe('Your clock');
+    expect(center.querySelector('.home-fan-headline').textContent).toBe('You are a midday listener');
+    expect(center.querySelectorAll('.home-fan-body-line').map(node => node.textContent)).toEqual([
+      '58% of your plays start between 10 am and 4 pm. 1 pm is your peak hour.',
     ]);
-    expect(center.textContent).toContain('Total plays');
+    expect(center.querySelectorAll('.home-fan-bar')).toHaveLength(24);
+    expect(center.querySelector('.home-fan-action').textContent).toBe('▶ Play your midday mix');
+    expect(overlay.querySelector('.home-fan-count').textContent).toBe('2 of 5');
+    expect(overlay.querySelector('.home-fan-prev').textContent).toBe('‹ Your eras');
+    expect(overlay.querySelector('.home-fan-next').textContent).toBe('Never played ›');
+    expect(overlay.querySelectorAll('.home-fan-dot')).toHaveLength(0);
+    expect(overlay.querySelectorAll('.home-fan-chevron')).toHaveLength(0);
   });
 
-  test('empty or sparse home does not invent insight facts', () => {
-    const empty = loadHomeInsightCards()({
-      total_plays: 0,
-      listening_time_hours: 0,
-      streak: 0,
-      top_artist: null,
-      top_artists: [],
-      most_replayed: null,
-      track_count: 0,
-      album_count: 0,
-      genre_breakdown: [],
-      weekly_activity: [0, 0, 0, 0, 0, 0, 0],
-      this_week: { total_plays: 0, most_replayed: null, genre_breakdown: [] },
-    });
-    expect(empty).toEqual([]);
+  test('missing preferred card opens the first card and side cards show only their title', async () => {
+    const host = clickableNode('main');
+    const fan = loadHomeInsightFan({ host, cards: fanCards() });
 
-    const playsOnly = loadHomeInsightCards()({ total_plays: 500 });
-    expect(playsOnly).toHaveLength(1);
-    expect(playsOnly[0].id).toBe('total_plays');
-    expect(playsOnly[0].facts).toEqual([]);
-    expect(JSON.stringify(playsOnly)).not.toMatch(/0-day|0 genre|0 plays per|0 albums/);
+    await fan._openHomeInsightFan('missing_card');
 
-    const artistOnly = loadHomeInsightCards()({
-      top_artist: { name: 'Daft Punk', play_count: 133 },
-    });
-    expect(artistOnly[0].facts).toEqual([]);
-    expect(artistOnly[0].facts.join(' ')).not.toMatch(/0 genre|0 album|0 track/);
-
-    const weekOnly = loadHomeInsightCards()({
-      this_week: { total_plays: 3, top_artist: { name: 'Sister Sledge' } },
-    });
-    expect(weekOnly[0].detail).toBe('Sister Sledge');
-    expect(weekOnly[0].facts).toEqual([]);
+    const overlay = host.querySelector('.home-fan-overlay');
+    expect(overlay.querySelector('.is-center').querySelector('.home-fan-title').textContent).toBe('Your eras');
+    const sides = overlay.querySelectorAll('.home-fan-card').filter(card => !card.className.split(/\s+/).includes('is-center'));
+    expect(sides).toHaveLength(4);
+    for (const side of sides) {
+      expect(side.className.split(/\s+/)).toContain('is-side');
+      expect(side.children).toHaveLength(1);
+      expect(side.querySelector('.home-fan-side-title')).toBeTruthy();
+      expect(side.querySelector('.home-fan-headline')).toBeNull();
+      expect(side.querySelector('.home-fan-action')).toBeNull();
+      expect(side.querySelector('.home-fan-chart')).toBeNull();
+    }
+    expect(sides.map(side => side.textContent).sort()).toEqual(['Never played', 'New to you', 'On repeat', 'Your clock']);
   });
 
-  test('listening time uses the same hour precision and never shows week above all-time', () => {
-    const weekFacts = (payload) => {
-      const card = loadHomeInsightCards()(payload).find(item => item.id === 'listening_time_hours');
-      return (card && card.facts) || [];
+  test('clicking a side card brings it to the center and arrow keys move the cards', async () => {
+    const host = clickableNode('main');
+    const fan = loadHomeInsightFan({ host, cards: fanCards() });
+    await fan._openHomeInsightFan('your_eras');
+
+    const side = host.querySelectorAll('.home-fan-card').find(card => card.textContent === 'Never played');
+    side.click();
+
+    expect(host.querySelector('.is-center').querySelector('.home-fan-headline').textContent).toBe('12 tracks by Artist Three, zero plays');
+    expect(host.querySelector('.home-fan-count').textContent).toBe('3 of 5');
+
+    const right = fan.dispatchKey('ArrowRight');
+    expect(right.prevented).toBe(true);
+    expect(host.querySelector('.home-fan-count').textContent).toBe('4 of 5');
+    fan.dispatchKey('ArrowLeft');
+    expect(host.querySelector('.home-fan-count').textContent).toBe('3 of 5');
+  });
+
+  test('close is an × at the top right, Escape and outside click close', async () => {
+    const host = clickableNode('main');
+    const fan = loadHomeInsightFan({ host, cards: fanCards() });
+
+    await fan._openHomeInsightFan('your_clock');
+    const close = host.querySelector('.home-fan-close');
+    expect(close.textContent).toBe('×');
+    expect(close['aria-label']).toBe('Close insights');
+    close.click();
+    expect(host.querySelectorAll('.home-fan-overlay')).toHaveLength(0);
+
+    await fan._openHomeInsightFan('your_clock');
+    fan.dispatchKey('Escape');
+    expect(host.querySelectorAll('.home-fan-overlay')).toHaveLength(0);
+
+    await fan._openHomeInsightFan('your_clock');
+    host.querySelector('.home-fan-overlay').click();
+    expect(host.querySelectorAll('.home-fan-overlay')).toHaveLength(0);
+
+    const css = readFileSync(join(import.meta.dir, '../tidal_dl/gui/static/style.css'), 'utf8');
+    const closeCss = cssBlock(css, '.home-fan-close');
+    expect(closeCss).toMatch(/top:\s*16px/);
+    expect(closeCss).toMatch(/right:\s*16px/);
+  });
+
+  test('fewer than five cards stay centered, one card shows no arrows, no cards shows the invite', async () => {
+    const host = clickableNode('main');
+    const three = fanCards().slice(0, 3);
+    const fan = loadHomeInsightFan({ host, cards: three });
+    await fan._openHomeInsightFan('your_clock');
+    expect(host.querySelectorAll('.home-fan-card')).toHaveLength(3);
+    expect(host.querySelector('.is-center').querySelector('.home-fan-title').textContent).toBe('Your clock');
+    expect(host.querySelector('.home-fan-count').textContent).toBe('2 of 3');
+    expect(host.querySelector('.home-fan-prev').textContent).toBe('‹ Your eras');
+    expect(host.querySelector('.home-fan-next').textContent).toBe('Never played ›');
+
+    const oneHost = clickableNode('main');
+    const oneFan = loadHomeInsightFan({ host: oneHost, cards: fanCards().slice(0, 1) });
+    await oneFan._openHomeInsightFan('your_clock');
+    expect(oneHost.querySelectorAll('.home-fan-card')).toHaveLength(1);
+    expect(oneHost.querySelector('.is-center')).toBeTruthy();
+    expect(oneHost.querySelectorAll('.home-fan-nav')).toHaveLength(0);
+    expect(oneHost.querySelector('.home-fan-count').textContent).toBe('1 of 1');
+
+    const emptyHost = clickableNode('main');
+    const emptyFan = loadHomeInsightFan({ host: emptyHost, cards: [] });
+    await emptyFan._openHomeInsightFan('your_clock');
+    expect(emptyHost.querySelectorAll('.home-fan-card')).toHaveLength(0);
+    expect(emptyHost.querySelector('.home-fan-overlay').textContent).toContain('Play some music and this fills in.');
+    expect(emptyHost.querySelectorAll('.home-fan-nav')).toHaveLength(0);
+  });
+
+  test('caps the fan at five cards', async () => {
+    const host = clickableNode('main');
+    const extra = {
+      id: 'extra',
+      title: 'Extra',
+      headline: 'Should not show',
+      body: 'Sixth card',
+      action: { label: 'Play Extra', tracks: [{ path: '/music/extra.flac', name: 'Extra' }] },
     };
-    const weekLine = (payload) => weekFacts(payload).find(fact => fact.includes('this week of')) || '';
-
-    expect(weekLine({
-      listening_time_hours: 2.4,
-      weekly_activity: [0, 0, 0, 0, 2.4, 0, 0],
-    })).toBe('2.4h this week of 2.4h all-time');
-
-    expect(weekLine({
-      listening_time_hours: 0.4,
-      weekly_activity: [0.4, 0, 0, 0, 0, 0, 0],
-    })).toBe('0.4h this week of 0.4h all-time');
-
-    expect(weekLine({
-      listening_time_hours: 0.4,
-      weekly_activity: [0.8, 0, 0, 0, 0, 0, 0],
-    })).toBe('0.4h this week of 0.4h all-time');
-    expect(weekLine({
-      listening_time_hours: 0.4,
-      weekly_activity: [0.8, 0, 0, 0, 0, 0, 0],
-    })).not.toMatch(/0\.8h this week/);
+    const fan = loadHomeInsightFan({ host, cards: [...fanCards(), extra] });
+    await fan._openHomeInsightFan('your_eras');
+    expect(host.querySelectorAll('.home-fan-card')).toHaveLength(5);
+    expect(host.querySelector('.home-fan-count').textContent).toBe('1 of 5');
   });
 
-  test('builds local cards only from already-loaded /home fields', () => {
-    const cards = loadHomeInsightCards()(richHomePayload());
-    const ids = cards.map(card => card.id);
-
-    expect(ids).toContain('total_plays');
-    expect(ids).toContain('listening_time_hours');
-    expect(ids).toContain('top_artist');
-    expect(ids).toContain('top_artists:Deftones');
-    expect(ids).toContain('most_replayed');
-    expect(ids).toContain('track_count');
-    expect(ids).toContain('album_count');
-    expect(ids).toContain('genre_breakdown');
-    expect(ids).toContain('weekly_activity');
-    expect(ids).toContain('this_week');
-    expect(ids).toContain('recent_albums');
-    expect(ids.filter(id => id === 'top_artist' || id === 'top_artists:Ironvale')).toHaveLength(1);
-    expect(cards.find(card => card.id === 'recent_albums').names).toEqual(['Unstable', 'Once More']);
-    expect(viewsSource).not.toMatch(/api\('\/home\/insights/);
-    expect(viewsSource).not.toContain('unsplash');
-  });
-
-  test('data tiles open the overlay and artist tiles still navigate to artist:', () => {
+  test('reduced motion shows the same fan without movement', async () => {
     const host = clickableNode('main');
-    host.className = 'main';
-    const fan = loadHomeInsightFan({ host, reducedMotion: true });
-    const navigated = [];
-    const artistTile = loadArtistTileWithClicks((view) => { navigated.push(view); });
-    const dataTile = clickableH('div', { className: 'bento-tile bento-stat-tile' });
-
-    fan._bindHomeDataFan(dataTile, richHomePayload());
-    dataTile.click();
-
-    expect(host.querySelectorAll('.home-fan-overlay')).toHaveLength(1);
-    expect(host.textContent).toContain('Total plays');
-    expect(navigated).toEqual([]);
-
-    artistTile.click();
-    expect(navigated).toEqual(['artist:' + encodeURIComponent('Ironvale')]);
-    expect(host.querySelectorAll('.home-fan-overlay')).toHaveLength(1);
-    expect(viewsSource).toContain("navigate('artist:' + encodeURIComponent(artist.name))");
-    expect(viewsSource).toContain('_closeHomeInsightFan()');
-    expect(viewsSource).toContain('function navigate(view, opts)');
-    expect(viewsSource).toContain('const _navStack = []');
-    expect(viewsSource.split('function navigate(view, opts) {')[1].split('\nfunction ')[0]).toContain('_closeHomeInsightFan()');
-    expect(viewsSource.split('function navigate(view, opts) {')[1].split('\nfunction ')[0]).not.toContain('function navigate(view) {');
-    expect(viewsSource).toContain('_bindHomeDataFan(genreTile');
-    expect(viewsSource).toContain('_bindHomeDataFan(ltTile');
-    expect(viewsSource).toContain('_bindHomeDataFan(tTile');
-    expect(viewsSource).toContain('_bindHomeDataFan(aTile');
-  });
-
-  test('reduced motion skips the elastic fan and overlay dismisses', () => {
-    const host = clickableNode('main');
-    host.className = 'main';
-    const fan = loadHomeInsightFan({ host, reducedMotion: true });
-
-    fan._openHomeInsightFan(richHomePayload());
+    const fan = loadHomeInsightFan({ host, cards: fanCards(), reducedMotion: true });
+    await fan._openHomeInsightFan('your_clock');
     const overlay = host.querySelector('.home-fan-overlay');
     expect(overlay.className.split(/\s+/)).toContain('home-fan-reduced');
     expect(overlay.className.split(/\s+/)).not.toContain('home-fan-spring');
-    expect(overlay.querySelectorAll('.home-fan-card')).toHaveLength(1);
+    expect(overlay.querySelectorAll('.home-fan-card')).toHaveLength(5);
+    expect(overlay.querySelectorAll('.home-fan-spring-in')).toHaveLength(0);
+    expect(overlay.querySelectorAll('.home-fan-from-right')).toHaveLength(0);
+    expect(overlay.querySelectorAll('.home-fan-from-left')).toHaveLength(0);
+
+    const motionHost = clickableNode('main');
+    const motionFan = loadHomeInsightFan({ host: motionHost, cards: fanCards() });
+    await motionFan._openHomeInsightFan('your_clock');
+    const motionOverlay = motionHost.querySelector('.home-fan-overlay');
+    expect(motionOverlay.className.split(/\s+/)).toContain('home-fan-spring');
+    expect(motionOverlay.querySelectorAll('.home-fan-card')).toHaveLength(5);
+    expect(motionOverlay.querySelectorAll('.home-fan-spring-in').length).toBeGreaterThan(0);
+
     const css = readFileSync(join(import.meta.dir, '../tidal_dl/gui/static/style.css'), 'utf8');
-    expect(css).toContain('.home-fan-overlay');
-    expect(css).toContain('.home-fan-reduced');
-    expect(css).toContain('home-fan-spring-in');
-    expect(css).toContain('.home-fan-facts');
-    expect(css).toContain('.home-fan-fact');
+    const reducedCss = cssBlock(css, '.home-fan-overlay.home-fan-reduced .home-fan-card');
+    expect(reducedCss).toMatch(/animation:\s*none/);
+    expect(reducedCss).not.toMatch(/transform:\s*none/);
+  });
 
-    overlay.click();
-    expect(host.querySelectorAll('.home-fan-overlay')).toHaveLength(0);
+  test('the action button plays the card tracks and closes the fan', async () => {
+    const host = clickableNode('main');
+    const cards = fanCards();
+    const fan = loadHomeInsightFan({ host, cards });
+    await fan._openHomeInsightFan('your_eras');
 
-    fan._openHomeInsightFan(richHomePayload());
-    host.querySelector('.home-fan-back').click();
+    host.querySelector('.home-fan-action').click();
+
+    expect(fan.played).toEqual([{
+      track: cards[0].action.tracks[0],
+      tracks: cards[0].action.tracks,
+      source: 'insight',
+    }]);
     expect(host.querySelectorAll('.home-fan-overlay')).toHaveLength(0);
   });
 
-  test('chevrons rotate the centered insight', () => {
+  test('data tiles open their matching card and artist tiles still navigate', async () => {
+    expect(viewsSource).toContain("_bindHomeDataFan(genreTile, 'your_eras')");
+    expect(viewsSource).toContain("_bindHomeDataFan(ltTile, 'your_clock')");
+    expect(viewsSource).toContain("_bindHomeDataFan(tTile, 'never_played')");
+    expect(viewsSource).toContain("_bindHomeDataFan(aTile, 'never_played')");
+    expect(viewsSource).toContain('_closeHomeInsightFan()');
+    expect(viewsSource.split('function navigate(view, opts) {')[1].split('\nfunction ')[0]).toContain('_closeHomeInsightFan()');
+
     const host = clickableNode('main');
-    const fan = loadHomeInsightFan({ host, reducedMotion: true });
-    fan._openHomeInsightFan(richHomePayload());
-    const before = host.querySelector('.is-center').textContent;
-    fan._cycleHomeInsightFan(1);
-    expect(host.querySelector('.is-center').textContent).not.toBe(before);
+    const fan = loadHomeInsightFan({ host, cards: fanCards() });
+    const dataTile = clickableH('div', { className: 'bento-tile bento-stat-tile' });
+    fan._bindHomeDataFan(dataTile, 'never_played');
+    dataTile.click();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(host.querySelector('.home-fan-overlay')).toBeTruthy();
+    expect(host.querySelector('.is-center').querySelector('.home-fan-title').textContent).toBe('Never played');
+
+    const navigated = [];
+    const artistTile = loadArtistTileWithClicks((view) => { navigated.push(view); });
+    artistTile.click();
+    expect(navigated).toEqual(['artist:' + encodeURIComponent('Ironvale')]);
+    expect(viewsSource).toContain("navigate('artist:' + encodeURIComponent(artist.name))");
   });
 
-  test('spring mode fans visible cards instead of a single static center', () => {
+  test('balanced offsets for two and four cards', () => {
+    const fan = loadHomeInsightFan({ host: clickableNode('main'), cards: fanCards() });
+    expect(fan._homeFanLayout(2, 0).map(item => item.slot)).toEqual([2, 3]);
+    expect(fan._homeFanLayout(4, 0).map(item => item.slot)).toEqual([1, 2, 3, 4]);
+    expect(fan._homeFanLayout(5, 0).map(item => item.slot)).toEqual([0, 1, 2, 3, 4]);
+  });
+
+  test('API failure shows an error instead of the empty-library invite', async () => {
     const host = clickableNode('main');
-    const fan = loadHomeInsightFan({ host, reducedMotion: false });
-    fan._openHomeInsightFan(richHomePayload());
+    const fan = loadHomeInsightFan({
+      host,
+      api: async () => { throw new Error('offline'); },
+    });
+    await fan._openHomeInsightFan('your_clock');
     const overlay = host.querySelector('.home-fan-overlay');
-    expect(overlay.className.split(/\s+/)).toContain('home-fan-spring');
-    expect(overlay.querySelectorAll('.home-fan-card').length).toBeGreaterThan(1);
-    expect(overlay.querySelectorAll('.home-fan-card').length).toBeLessThanOrEqual(7);
+    expect(overlay.textContent).toContain('Could not load insights');
+    expect(overlay.textContent).not.toContain('Play some music and this fills in.');
+    expect(overlay.querySelectorAll('.home-fan-card')).toHaveLength(0);
   });
 
-  test('Escape dismisses the open fan', () => {
+  test('focus moves to the new center card after a side click or nav click', async () => {
     const host = clickableNode('main');
-    const fan = loadHomeInsightFan({ host, reducedMotion: true });
-    fan._openHomeInsightFan(richHomePayload());
-    expect(host.querySelectorAll('.home-fan-overlay')).toHaveLength(1);
+    const fan = loadHomeInsightFan({ host, cards: fanCards() });
+    await fan._openHomeInsightFan('your_eras');
 
-    fan.dispatchKey('Escape');
-    expect(host.querySelectorAll('.home-fan-overlay')).toHaveLength(0);
+    const side = host.querySelectorAll('.home-fan-card').find(card => card.textContent === 'Never played');
+    side.click();
+    expect(host.querySelector('.is-center')._focused).toBe(true);
+
+    host.querySelector('.home-fan-next').click();
+    expect(host.querySelector('.is-center')._focused).toBe(true);
+    expect(host.querySelector('.home-fan-count').textContent).toBe('4 of 5');
+  });
+
+  test('side cards fit inside the stage at 1280x720 and 900x720', async () => {
+    const cases = [
+      { viewportWidth: 1280, hostWidth: 1040, cardW: 20, cardH: 26, stageW: 64, stageH: 33 },
+      { viewportWidth: 900, hostWidth: 660, cardW: 16, cardH: 23, stageW: 41.25, stageH: 28 },
+    ];
+    for (const spec of cases) {
+      const host = clickableNode('main');
+      host.clientWidth = spec.hostWidth;
+      const fan = loadHomeInsightFan({ host, cards: fanCards(), viewportWidth: spec.viewportWidth });
+      await fan._openHomeInsightFan('your_clock');
+      const cards = host.querySelectorAll('.home-fan-card');
+      expect(cards).toHaveLength(5);
+      for (const card of cards) {
+        const transform = card.style.transform || '';
+        const x = Number(transform.match(/translateX\(([-0-9.]+)rem\)/)[1]);
+        const y = Number(transform.match(/translateY\(([-0-9.]+)rem\)/)[1]);
+        const rot = Math.abs(Number(transform.match(/rotate\(([-0-9.]+)deg\)/)[1]));
+        const scale = Number(transform.match(/scale\(([-0-9.]+)\)/)[1]);
+        const rad = rot * Math.PI / 180;
+        const halfW = (spec.cardW * scale / 2) * Math.cos(rad) + (spec.cardH * scale / 2) * Math.sin(rad);
+        const halfH = (spec.cardW * scale / 2) * Math.sin(rad) + (spec.cardH * scale / 2) * Math.cos(rad);
+        expect(Math.abs(x) + halfW).toBeLessThanOrEqual(spec.stageW / 2 + 1e-6);
+        expect(y + halfH).toBeLessThanOrEqual(spec.stageH / 2 + 1e-6);
+      }
+    }
+  });
+
+  test('old card builders, dots and their CSS are removed', () => {
+    expect(viewsSource).toContain("api('/home/insights')");
+    expect(viewsSource).not.toContain('_homeInsightCards');
+    expect(viewsSource).not.toContain('_homeInsightFacts');
+    expect(viewsSource).not.toContain('_paintHomeFanDots');
+    expect(viewsSource).not.toContain('HOME_FAN_WEEKDAYS');
+    expect(viewsSource).not.toContain('home-fan-dots');
+    expect(viewsSource).not.toContain('home-fan-dot');
+    expect(viewsSource).not.toContain('unsplash');
+
+    const css = readFileSync(join(import.meta.dir, '../tidal_dl/gui/static/style.css'), 'utf8');
+    expect(css).not.toContain('.home-fan-dots');
+    expect(css).not.toContain('.home-fan-dot');
+    expect(css).not.toContain('.home-fan-facts');
+    expect(css).not.toContain('.home-fan-fact');
+    expect(css).not.toContain('.home-fan-chevron');
+    expect(css).not.toContain('.home-fan-back');
+    expect(cssBlock(css, '.home-fan-card')).toMatch(/background:\s*#1b1816/);
+    expect(cssBlock(css, '.home-fan-card')).not.toContain('var(--glass)');
+    expect(cssBlock(css, '.home-fan-stage')).toMatch(/flex-shrink:\s*0/);
+    expect(cssBlock(css, '.home-fan-overlay')).toMatch(/overflow-y:\s*auto/);
+    const navCss = cssBlock(css, '.home-fan-nav');
+    expect(navCss).toMatch(/min-height:\s*48px/);
+    expect(navCss).toMatch(/color:\s*var\(--accent\)/);
+    expect(navCss).toMatch(/border:\s*1px solid var\(--accent\)/);
   });
 });
 
@@ -3848,5 +3919,34 @@ describe('Tidal album upgrade affordance and cap clarity', () => {
     await upgradeBtn.click();
     expect(calls.map(c => c.url)).toContain('/upgrade/start');
     expect(toasts.some(t => t.type === 'success' && t.message.includes('Upgrade started'))).toBe(true);
+  });
+});
+
+describe('play source decisions', () => {
+  const start = viewsSource.indexOf('function _playSourceForView(view) {');
+  const end = viewsSource.indexOf('\nfunction _setQueueOrder', start);
+  const playSourceForView = new Function(
+    `${viewsSource.slice(start, end)}; return _playSourceForView;`,
+  )();
+
+  test('maps each view to its play source', () => {
+    expect(playSourceForView('library')).toBe('library');
+    expect(playSourceForView('album:123')).toBe('album');
+    expect(playSourceForView('localalbum:Artist:Album')).toBe('album');
+    expect(playSourceForView('localrelease:123')).toBe('album');
+    expect(playSourceForView('artist:Someone')).toBe('artist');
+    expect(playSourceForView('playlist:456')).toBe('playlist');
+    expect(playSourceForView('search')).toBe('search');
+    expect(playSourceForView('recent')).toBe('recent');
+    expect(playSourceForView('recent-added')).toBe('recent');
+    expect(playSourceForView('favorites')).toBe('favorites');
+    expect(playSourceForView('home')).toBe('insight');
+    expect(playSourceForView('downloads')).toBe('other');
+    expect(playSourceForView('')).toBe('other');
+  });
+
+  test('lucky and insight plays pass their source explicitly', () => {
+    expect(viewsSource).toContain("playTrack(track, 0, 'lucky')");
+    expect(viewsSource).toContain("playTrack(track, 0, 'insight')");
   });
 });
