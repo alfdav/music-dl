@@ -184,6 +184,7 @@ class TestCollapseExistingTwins:
         _insert_raw(db, nfc, artist=ARTIST_NFC, title=TITLE, album=ALBUM_NFC)
         _insert_raw(db, nfd, artist=ARTIST_NFC, title=TITLE, album=ALBUM_NFC)
         db.log_play_event(nfd, artist=ARTIST_NFC, duration=1, played_at=10)
+        db.log_skip_event(path=nfd, artist=ARTIST_NFC, title=TITLE, heard_seconds=3, source="library")
         db.add_favorite(path=nfd, artist=ARTIST_NFC, title=TITLE, album=ALBUM_NFC)
         db.commit()
 
@@ -191,8 +192,10 @@ class TestCollapseExistingTwins:
         db.commit()
 
         events = db._conn.execute("SELECT path FROM play_events").fetchall()
+        skips = db._conn.execute("SELECT path FROM skip_events").fetchall()
         favs = db._conn.execute("SELECT path FROM favorites").fetchall()
         assert [row["path"] for row in events] == [nfc]
+        assert [row["path"] for row in skips] == [nfc]
         assert [row["path"] for row in favs] == [nfc]
 
     def test_trusted_path_accepts_nfd_after_collapse(self, tmp_path, monkeypatch):
