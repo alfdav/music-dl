@@ -294,7 +294,8 @@ class TestWorkerPostDownloadIndexing:
         history = service.history(limit=10)["downloads"]
         assert stored.status.value == "cancelled"
         assert history == []
-        assert any(event["type"] == "cancelled" for event in events)
+        assert any(event["type"] == "queue_cancelled" for event in events)
+        assert not any(event["type"] == "cancelled" for event in events)
         assert not any(event["type"] == "complete" for event in events)
 
 
