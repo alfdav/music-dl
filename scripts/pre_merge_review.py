@@ -1,0 +1,252 @@
+#!/usr/bin/env python3
+"""Run a capped pre-merge code review with three reviewers before pushing.
+
+The diff is `git diff <base>...HEAD` where base defaults to `git merge-base HEAD master`
+(falling back to `origin/master`). Each reviewer receives the same prompt: repository
+guidance pointer, the ponytail over-engineering lens, and the diff (capped at 200 KB).
+
+Reviewers run in parallel and must reply with exactly `PASS` when they find nothing;
+any other output blocks the push. The round count is stored per branch in
+`.git/pre-merge-review.json` and capped at 5; after 5 non-passing rounds the gate
+skips the reviewers and exits 0 so the loop cannot run forever. A clean pass or a
+branch change resets the count. If no reviewer can run (missing binary, timeout,
+auth error), the gate warns and exits 0 so offline tools do not block pushes.
+
+Reviewer command overrides (used by tests): PRE_MERGE_CLAUDE_CMD, PRE_MERGE_GROK_CMD,
+PRE_MERGE_NEON_CMD. Each value is a shell command run with the repo root as cwd. The
+prompt is piped on stdin and its path is exported as PRE_MERGE_PROMPT_FILE. Set
+SKIP_PRE_MERGE_REVIEW=1 to bypass the gate.
+
+Reviewers are told to stay read-only. All three run in plan mode, which blocks
+file edits. Headless runs cannot answer tool permission prompts, so Grok passes
+`--always-approve` and Neon passes `--dangerously-skip-permissions` to let them
+read the repository; the plan mode keeps that read-only.
+"""
+
+import argparse
+import concurrent.futures
+import json
+import os
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+MAX_ROUNDS = 5
+DIFF_LIMIT = 200_000
+REVIEW_TIMEOUT = 300
+STATE_FILE = "pre-merge-review.json"
+DEFAULT_REVIEWERS = ("claude", "grok", "neon")
+
+DEFAULT_COMMANDS = {
+    "claude": "claude -p --output-format text --permission-mode plan --no-session-persistence",
+    "grok": 'grok -p --verbatim --cwd "$PWD" --effort high --permission-mode plan --always-approve',
+    "neon": (
+        "agy --mode plan --dangerously-skip-permissions --model gemini-4-neon-high "
+        '--print-timeout 280s -p="$(cat "$PRE_MERGE_PROMPT_FILE")"'
+    ),
+}
+COMMAND_ENV = {
+    "claude": "PRE_MERGE_CLAUDE_CMD",
+    "grok": "PRE_MERGE_GROK_CMD",
+    "neon": "PRE_MERGE_NEON_CMD",
+}
+
+LENS = """\
+You are reviewing the current branch diff before it is merged. You are read-only:
+do not edit, create, or delete any file.
+
+Repository guidance: read AGENTS.md (and CONTRIBUTING.md) in the repository root.
+
+Apply the ponytail over-engineering lens:
+- YAGNI: reject anything not required by the change's stated purpose.
+- Climb the ladder: reuse existing code before adding new code; prefer stdlib or
+  native features over dependencies or custom layers; no speculative abstractions,
+  config knobs, or future-proofing.
+- Prefer deletion over addition and the shortest working diff.
+- Flag over-engineering and correctness bugs (edge cases, missing error handling,
+  broken callers, security issues).
+
+Report each finding as one line: `path:line: <severity>: <problem>. <fix>.`
+where severity is blocker, major, or minor. If there are no findings, reply with
+exactly PASS and nothing else.
+"""
+
+
+def run_git(repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ("git", *args),
+        cwd=repo,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def git_dir(repo: Path) -> Path:
+    result = run_git(repo, "rev-parse", "--git-dir")
+    if result.returncode != 0:
+        return repo / ".git"
+    path = Path(result.stdout.strip())
+    return path if path.is_absolute() else repo / path
+
+
+def resolve_base(repo: Path, explicit: str | None) -> str | None:
+    if explicit:
+        return explicit
+    for ref in ("master", "origin/master"):
+        result = run_git(repo, "merge-base", "HEAD", ref)
+        if result.returncode == 0 and result.stdout.strip():
+            return result.stdout.strip()
+    return None
+
+
+def load_state(path: Path) -> dict:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def save_state(path: Path, branch: str, rounds: int, head: str) -> None:
+    path.write_text(json.dumps({"branch": branch, "rounds": rounds, "head": head}) + "\n", encoding="utf-8")
+
+
+def build_prompt(base: str, diff: str, truncated: bool, total_bytes: int) -> str:
+    note = ""
+    if truncated:
+        note = f"\n(diff truncated at {DIFF_LIMIT} bytes of {total_bytes} bytes)\n"
+    return f"{LENS}{note}\nDiff for `{base}...HEAD`:\n\n```diff\n{diff}\n```\n"
+
+
+def run_reviewer(name: str, command: str, repo: Path, prompt: str, prompt_file: Path) -> tuple[str, str | None, str]:
+    """Return (name, output_or_none, reason_if_unavailable)."""
+    env = dict(os.environ)
+    env["PRE_MERGE_PROMPT_FILE"] = str(prompt_file)
+    try:
+        result = subprocess.run(
+            command,
+            shell=True,
+            cwd=repo,
+            input=prompt,
+            capture_output=True,
+            text=True,
+            timeout=REVIEW_TIMEOUT,
+            env=env,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return name, None, f"timed out after {REVIEW_TIMEOUT}s"
+    except OSError as error:
+        return name, None, str(error)
+    output = result.stdout.strip()
+    if result.returncode != 0:
+        detail = (result.stderr.strip() or output or f"exit code {result.returncode}")
+        detail = detail.splitlines()[0].strip()
+        if len(detail) > 120:
+            detail = detail[:117] + "..."
+        return name, None, detail or f"exit code {result.returncode}"
+    if not output:
+        return name, None, "empty output"
+    return name, output, ""
+
+
+def parse_args(argv: list[str] | None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--base", help="git ref to diff against (default: merge-base with master)")
+    parser.add_argument(
+        "--reviewers",
+        default=",".join(DEFAULT_REVIEWERS),
+        help=f"comma-separated subset of {','.join(DEFAULT_REVIEWERS)}",
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    if os.environ.get("SKIP_PRE_MERGE_REVIEW") == "1":
+        return 0
+
+    reviewers = [name.strip() for name in args.reviewers.split(",") if name.strip()]
+    unknown = [name for name in reviewers if name not in DEFAULT_COMMANDS]
+    if unknown:
+        print(f"pre-merge review: unknown reviewer(s): {', '.join(unknown)}", file=sys.stderr)
+        return 2
+
+    repo = Path(run_git(Path.cwd(), "rev-parse", "--show-toplevel").stdout.strip() or os.getcwd())
+    base = resolve_base(repo, args.base)
+    if base is None:
+        return 0
+    diff_result = run_git(repo, "diff", f"{base}...HEAD", "--no-color", "--no-ext-diff", "--no-textconv")
+    diff = diff_result.stdout
+    if diff_result.returncode != 0 or not diff.strip():
+        return 0
+
+    branch = run_git(repo, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip() or "HEAD"
+    head = run_git(repo, "rev-parse", "HEAD").stdout.strip()
+    state_path = git_dir(repo) / STATE_FILE
+    state = load_state(state_path)
+    rounds = int(state.get("rounds", 0)) if state.get("branch") == branch else 0
+    rounds += 1
+    if rounds > MAX_ROUNDS:
+        save_state(state_path, branch, rounds, head)
+        print(
+            f"pre-merge review: round cap reached ({MAX_ROUNDS} rounds) for {branch}; skipping reviewers. "
+            f"Delete {state_path} to reset."
+        )
+        return 0
+    save_state(state_path, branch, rounds, head)
+
+    total_bytes = len(diff.encode("utf-8"))
+    truncated = total_bytes > DIFF_LIMIT
+    if truncated:
+        diff = diff.encode("utf-8")[:DIFF_LIMIT].decode("utf-8", errors="ignore")
+    prompt = build_prompt(base, diff, truncated, total_bytes)
+
+    with tempfile.NamedTemporaryFile("w", suffix=".md", prefix="pre-merge-review-", delete=False, encoding="utf-8") as handle:
+        handle.write(prompt)
+        prompt_file = Path(handle.name)
+    try:
+        commands = {
+            name: os.environ.get(COMMAND_ENV[name]) or DEFAULT_COMMANDS[name]
+            for name in reviewers
+        }
+        with concurrent.futures.ThreadPoolExecutor(max_workers=len(reviewers)) as pool:
+            results = list(
+                pool.map(
+                    lambda name: run_reviewer(name, commands[name], repo, prompt, prompt_file),
+                    reviewers,
+                )
+            )
+    finally:
+        prompt_file.unlink(missing_ok=True)
+
+    passed = True
+    ran_any = False
+    for name, output, reason in results:
+        print(f"== {name} ==")
+        if output is None:
+            print(f"{name}: unavailable ({reason})")
+            continue
+        ran_any = True
+        print(output)
+        if output.strip().upper() != "PASS":
+            passed = False
+
+    if not ran_any:
+        print(f"pre-merge review: warning: no reviewer ran (round {rounds}/{MAX_ROUNDS}); allowing push.")
+        return 0
+    if not passed:
+        print(
+            f"pre-merge review: findings block this push (round {rounds}/{MAX_ROUNDS}). "
+            "Fix them and re-run `python3 scripts/pre_merge_review.py`."
+        )
+        return 1
+    save_state(state_path, branch, 0, head)
+    print(f"pre-merge review: PASS (round {rounds}/{MAX_ROUNDS}); round count reset.")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
