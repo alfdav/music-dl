@@ -3057,6 +3057,8 @@ describe('Home insight fan decisions', () => {
     expect(css).not.toContain('.home-fan-back');
     expect(cssBlock(css, '.home-fan-card')).toMatch(/background:\s*#1b1816/);
     expect(cssBlock(css, '.home-fan-card')).not.toContain('var(--glass)');
+    expect(cssBlock(css, '.home-fan-stage')).toMatch(/flex-shrink:\s*0/);
+    expect(cssBlock(css, '.home-fan-overlay')).toMatch(/overflow-y:\s*auto/);
     const navCss = cssBlock(css, '.home-fan-nav');
     expect(navCss).toMatch(/min-height:\s*48px/);
     expect(navCss).toMatch(/color:\s*var\(--accent\)/);
