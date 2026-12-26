@@ -91,6 +91,7 @@ jobs:
           uv run --project tidaldl-py --extra test python -m pytest
           tidaldl-py/tests
           tests
+          -n auto
           -q
 
       - name: Build Python package
