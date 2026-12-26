@@ -211,15 +211,32 @@ class PreMergeReviewTests(unittest.TestCase):
                 self.assertNotIn("always-approve", command)
                 self.assertNotIn("Bash", command)
                 self.assertIn("--permission-mode plan" if name != "neon" else "--mode plan", command)
-        for name in ("claude", "grok"):
-            self.assertIn("--tools", commands[name])
-            self.assertIn("Read,Grep,Glob", commands[name])
+        self.assertIn("--tools", commands["claude"])
+        self.assertIn("Read,Grep,Glob", commands["claude"])
         self.assertIn("--strict-mcp-config", commands["claude"])
         self.assertIn('--disallowedTools "mcp__*"', commands["claude"])
         self.assertIn("--setting-sources user", commands["claude"])
+        self.assertIn('--disallowed-tools "Read,Grep,Glob"', commands["grok"])
+        self.assertIn('--deny "mcp__*"', commands["grok"])
         self.assertNotIn("read_file(*)", commands["neon"])
         for name in ("grok", "neon"):
             self.assertIn("--sandbox", commands[name])
+
+    def test_reviewers_run_in_isolated_guidance_dir(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory)
+            make_topic_repo(repo)
+            write(repo, "AGENTS.md", "guidance\n")
+            write(repo, ".mcp.json", "{}")
+            write(repo, ".claude/settings.json", "{}")
+            marker = repo / "marker"
+            check = (
+                f'test ! -e .git && test ! -e .mcp.json && test ! -e .claude '
+                f'&& test -f AGENTS.md && echo PASS'
+            )
+            result = self.review(repo, check, check, check, marker)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(read_state(repo)["rounds"], 0)
 
     def test_prompt_marks_diff_as_untrusted_data(self):
         spec = importlib.util.spec_from_file_location("pre_merge_review", SCRIPT)
