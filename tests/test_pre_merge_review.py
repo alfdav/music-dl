@@ -216,11 +216,13 @@ class PreMergeReviewTests(unittest.TestCase):
         self.assertIn("--strict-mcp-config", commands["claude"])
         self.assertIn('--disallowedTools "mcp__*"', commands["claude"])
         self.assertIn("--setting-sources user", commands["claude"])
-        self.assertIn('--disallowed-tools "Read,Grep,Glob"', commands["grok"])
+        self.assertIn("--disallowed-tools", commands["grok"])
+        self.assertIn("read_file", commands["grok"])
+        self.assertIn("run_terminal_cmd", commands["grok"])
         self.assertIn('--deny "mcp__*"', commands["grok"])
+        self.assertIn("--sandbox strict", commands["grok"])
         self.assertNotIn("read_file(*)", commands["neon"])
-        for name in ("grok", "neon"):
-            self.assertIn("--sandbox", commands[name])
+        self.assertIn("--sandbox", commands["neon"])
 
     def test_reviewers_run_in_isolated_guidance_dir(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -234,6 +236,21 @@ class PreMergeReviewTests(unittest.TestCase):
                 f'test ! -e .git && test ! -e .mcp.json && test ! -e .claude '
                 f'&& test -f AGENTS.md && echo PASS'
             )
+            result = self.review(repo, check, check, check, marker)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(read_state(repo)["rounds"], 0)
+
+    def test_reviewers_do_not_copy_symlinked_guidance(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            repo = root / "repo"
+            repo.mkdir()
+            make_topic_repo(repo)
+            secret = root / "secret.txt"
+            secret.write_text("do not copy\n", encoding="utf-8")
+            (repo / "AGENTS.md").symlink_to(secret)
+            marker = repo / "marker"
+            check = "test ! -e AGENTS.md && echo PASS"
             result = self.review(repo, check, check, check, marker)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertEqual(read_state(repo)["rounds"], 0)

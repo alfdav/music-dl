@@ -24,9 +24,9 @@ so they need only read tools. Each reviewer runs in a fresh temporary directory
 holding only copies of AGENTS.md and CONTRIBUTING.md, so a branch's `.claude/`,
 `.mcp.json`, or other workspace config cannot be discovered or executed. Claude
 gets `--tools "Read,Grep,Glob"` plus user-only settings and no MCP config or
-tools. Grok runs with `--sandbox enabled` and its read tools removed, and Neon
-runs headless with `--sandbox` and an empty `permissions.allow` list, so neither
-auto-approves any tool. All three run in plan mode. No reviewer runs with
+tools. Grok runs with the `strict` sandbox and its internal read/edit tools removed, and
+Neon runs headless with `--sandbox` and an empty `permissions.allow` list, so
+neither auto-approves any tool. All three run in plan mode. No reviewer runs with
 permission-skipping flags.
 """
 
@@ -58,7 +58,8 @@ DEFAULT_COMMANDS = {
     ),
     "grok": (
         'grok -p --verbatim --cwd . --effort high --permission-mode plan '
-        '--disallowed-tools "Read,Grep,Glob" --deny "mcp__*" --sandbox enabled'
+        '--disallowed-tools "read_file,grep,list_dir,run_terminal_cmd,search_replace" '
+        '--deny "mcp__*" --sandbox strict'
     ),
     "neon": (
         "agy --mode plan --sandbox "
@@ -157,10 +158,19 @@ def build_prompt(base: str, diff: str, truncated: bool, total_chars: int) -> str
 def prepare_review_dir(repo: Path) -> Path:
     """Return an isolated cwd with only the repository guidance files."""
     review_dir = Path(tempfile.mkdtemp(prefix="pre-merge-review-"))
+    root = repo.resolve()
     for name in ("AGENTS.md", "CONTRIBUTING.md"):
         source = repo / name
-        if source.is_file():
-            (review_dir / name).write_bytes(source.read_bytes())
+        if source.is_symlink() or not source.is_file():
+            continue
+        if not source.resolve().is_relative_to(root):
+            continue
+        try:
+            fd = os.open(source, os.O_RDONLY | os.O_NOFOLLOW)
+        except OSError:
+            continue
+        with os.fdopen(fd, "rb") as handle:
+            (review_dir / name).write_bytes(handle.read())
     return review_dir
 
 
