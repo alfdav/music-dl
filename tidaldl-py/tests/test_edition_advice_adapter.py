@@ -149,6 +149,52 @@ def test_scorer_error_records_pair_and_continues(db, monkeypatch):
     assert result["aggregate"]["relation"] == "layout_twin_extra"
 
 
+def test_score_group_uses_each_extras_own_row_for_audio_match(db, monkeypatch):
+    keeper = "/music/Artist/Album/01.flac"
+    same = "/music/Artist/Album (Copy)/01.flac"
+    diff = "/music/Artist/Album (Old)/01.flac"
+    for path, digest in ((keeper, "a" * 64), (same, "a" * 64), (diff, "b" * 64)):
+        db.record(
+            path,
+            status="tagged",
+            isrc="US123",
+            artist="Artist",
+            title="Song",
+            album="Album",
+            duration=200,
+            quality="44100Hz/16bit",
+            fmt="FLAC",
+            codec="flac",
+            file_size=100,
+            file_mtime=1,
+            audio_digest=digest,
+            audio_digest_kind="tag_blake2b",
+        )
+    db.commit()
+    group = {
+        "key": "isrc:US123|Album",
+        "status": "auto",
+        "keeper": {"path": keeper},
+        "duplicates": [{"path": same}, {"path": diff}],
+    }
+    monkeypatch.setattr(
+        "tidal_dl.gui.services.edition_advice_adapter.score_pair",
+        lambda *a, **k: {
+            "relation": "layout_twin_extra",
+            "confidence": 0.97,
+            "probabilities": {},
+            "same_isrc_misleading": False,
+            "clarity": None,
+            "model": "jev",
+            "usage": {},
+        },
+    )
+    result = score_group(db, group)
+    by_b = {p["path_b"]: p for p in result["pairs"]}
+    assert by_b[same]["audio_match"] == "identical"
+    assert by_b[diff]["audio_match"] == "different"
+
+
 def test_preview_group_fetches_extra_rows_in_one_query(db):
     group, _keeper, _extra_a, _extra_b = _seed(db)
     statements = []

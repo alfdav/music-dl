@@ -206,12 +206,13 @@ def score_group(db, group: dict, *, force: bool = False) -> dict[str, Any]:
             futures = {
                 pool.submit(edition_advice_adapter.score_pair, item_a, _item_from_row(extra_row)): (
                     extra_path,
+                    extra_row,
                     fp_b,
                 )
                 for extra_path, extra_row, fp_b in to_score
             }
             for future in as_completed(futures):
-                extra_path, fp_b = futures[future]
+                extra_path, extra_row, fp_b = futures[future]
                 try:
                     raw = future.result()
                     db.upsert_edition_advice(
