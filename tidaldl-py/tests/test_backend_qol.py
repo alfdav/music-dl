@@ -17,31 +17,31 @@ from tidal_dl.helper.library_scanner import (
 )
 
 
-def test_collapse_unicode_twins_runs_once_per_db_file(tmp_path, monkeypatch):
+def test_collapse_unicode_twins_runs_once_per_db_file(tmp_path):
     reset_collapsed_db_cache()
     db_path = tmp_path / "library.db"
     calls = 0
-    orig = LibraryDB.collapse_unicode_path_twins
 
-    def spy(self):
-        nonlocal calls
-        calls += 1
-        return orig(self)
+    class SpyDB(LibraryDB):
+        # Count only this test's own opens; lingering background scan/worker
+        # threads from earlier tests in the same xdist worker must not count.
+        def collapse_unicode_path_twins(self):
+            nonlocal calls
+            calls += 1
+            return super().collapse_unicode_path_twins()
 
-    monkeypatch.setattr(LibraryDB, "collapse_unicode_path_twins", spy)
-
-    first = LibraryDB(db_path)
+    first = SpyDB(db_path)
     first.open()
     first.close()
 
-    second = LibraryDB(db_path)
+    second = SpyDB(db_path)
     second.open()
     second.close()
 
     assert calls == 1
 
     # Different DB file in the same process still runs once.
-    other = LibraryDB(tmp_path / "library_other.db")
+    other = SpyDB(tmp_path / "library_other.db")
     other.open()
     other.close()
     assert calls == 2
