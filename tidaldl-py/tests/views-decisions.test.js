@@ -2383,6 +2383,16 @@ describe('DJAI edition advice module', () => {
   });
 });
 
+describe('listening insights start date setting', () => {
+  test('Settings view has a Count listening since date field', () => {
+    const settings = settingsSource();
+    expect(settings).toContain("key: 'insights_since'");
+    expect(settings).toContain("label: 'Count listening since'");
+    expect(settings).toContain("type: 'date'");
+    expect(viewsSource).toContain("field.type === 'date'");
+  });
+});
+
 function loadEditionAdviceHelpers() {
   const start = viewsSource.indexOf('function _mayAutoActEdition');
   const end = viewsSource.indexOf('async function _revealPath');
@@ -3848,5 +3858,34 @@ describe('Tidal album upgrade affordance and cap clarity', () => {
     await upgradeBtn.click();
     expect(calls.map(c => c.url)).toContain('/upgrade/start');
     expect(toasts.some(t => t.type === 'success' && t.message.includes('Upgrade started'))).toBe(true);
+  });
+});
+
+describe('play source decisions', () => {
+  const start = viewsSource.indexOf('function _playSourceForView(view) {');
+  const end = viewsSource.indexOf('\nfunction _setQueueOrder', start);
+  const playSourceForView = new Function(
+    `${viewsSource.slice(start, end)}; return _playSourceForView;`,
+  )();
+
+  test('maps each view to its play source', () => {
+    expect(playSourceForView('library')).toBe('library');
+    expect(playSourceForView('album:123')).toBe('album');
+    expect(playSourceForView('localalbum:Artist:Album')).toBe('album');
+    expect(playSourceForView('localrelease:123')).toBe('album');
+    expect(playSourceForView('artist:Someone')).toBe('artist');
+    expect(playSourceForView('playlist:456')).toBe('playlist');
+    expect(playSourceForView('search')).toBe('search');
+    expect(playSourceForView('recent')).toBe('recent');
+    expect(playSourceForView('recent-added')).toBe('recent');
+    expect(playSourceForView('favorites')).toBe('favorites');
+    expect(playSourceForView('home')).toBe('insight');
+    expect(playSourceForView('downloads')).toBe('other');
+    expect(playSourceForView('')).toBe('other');
+  });
+
+  test('lucky and insight plays pass their source explicitly', () => {
+    expect(viewsSource).toContain("playTrack(track, 0, 'lucky')");
+    expect(viewsSource).toContain("playTrack(track, 0, 'insight')");
   });
 });

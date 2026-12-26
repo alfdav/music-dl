@@ -183,6 +183,7 @@ const state = {
   queue: [],
   queueOriginal: [],
   queueIndex: -1,
+  queueSource: 'other',
   playing: false,
   shuffle: false,
   repeat: 'off',  // 'off' | 'all' | 'one'
