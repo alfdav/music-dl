@@ -537,6 +537,7 @@ def test_scan_new_downloads_and_library_route_metadata_parity(tmp_path):
         "metadata_complete": True,
         "metadata_source": "embedded",
         "is_local": True,
+        "art_available": False,
     }
     wav_meta = read_metadata(wav_file, [music_dir])
     assert wav_meta == {
@@ -566,6 +567,7 @@ def test_scan_new_downloads_and_library_route_metadata_parity(tmp_path):
         "metadata_complete": True,
         "metadata_source": "inferred",
         "is_local": True,
+        "art_available": False,
     }
 
     db_path = Path(path_config_base()) / "library.db"
