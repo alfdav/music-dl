@@ -270,7 +270,7 @@ function loadUpgradeQualityJump(qualityTitle) {
   )(qualityTitle);
 }
 
-function loadWebUpdateCheck(updater, response, renderPanel) {
+function loadWebUpdateCheck(updater, response, renderPanel, extras = {}) {
   const helperSource = playerSource.match(
     /function _checkWebUpdate\(\) \{[\s\S]*?\n\}/,
   );
@@ -293,14 +293,14 @@ function loadWebUpdateCheck(updater, response, renderPanel) {
   )(
     updater,
     () => Promise.resolve(response),
-    { querySelector: () => null },
+    extras.document || { querySelector: () => null },
     () => false,
     renderPanel,
     noop,
-    noop,
-    noop,
-    noop,
-    noop,
+    extras.h || noop,
+    extras.textEl || noop,
+    extras._openExternal || noop,
+    extras.toastSticky || noop,
   );
 }
 
@@ -552,6 +552,198 @@ describe('web update decisions', () => {
 
     expect(updater.webUpdate).toBe(response);
     expect(renderedWith).toBe(settingsEl);
+  });
+
+  test('browser update message keeps the View button', async () => {
+    const updater = { settingsEl: null, webUpdate: null };
+    const response = {
+      current_version: '1.6.9',
+      latest_version: '1.7.0',
+      update_available: true,
+      release_url: 'https://example.test/releases/v1.7.0',
+    };
+    const shown = [];
+    let openedUrl = null;
+    const check = loadWebUpdateCheck(updater, response, () => {}, {
+      h: makeFakeEl,
+      textEl: makeFakeTextEl,
+      toastSticky: el => { shown.push(el); return el; },
+      _openExternal: url => { openedUrl = url; },
+    });
+
+    await check();
+
+    expect(shown).toHaveLength(1);
+    const labels = shown[0].children.filter(c => c.tag === 'button').map(b => b.textContent);
+    expect(labels).toEqual(['View', '\u00d7']);
+    shown[0].children.find(c => c.textContent === 'View').click();
+    expect(openedUrl).toBe('https://example.test/releases/v1.7.0');
+  });
+});
+
+function makeFakeEl(tag, attrs = {}) {
+  return {
+    tag,
+    className: attrs.className || '',
+    textContent: '',
+    children: [],
+    listeners: {},
+    removed: false,
+    appendChild(child) { this.children.push(child); return child; },
+    addEventListener(type, fn) { this.listeners[type] = fn; },
+    remove() { this.removed = true; },
+    click(ev) {
+      if (this.listeners.click) this.listeners.click(ev || { stopPropagation() {} });
+    },
+  };
+}
+
+function makeFakeTextEl(tag, text, className) {
+  const el = makeFakeEl(tag, { className });
+  el.textContent = text;
+  return el;
+}
+
+function loadDesktopUpdateToast(updater, installUpdate) {
+  const helperSource = playerSource.match(
+    /function _desktopUpdatePrompt\(us, laterVersion\) \{[\s\S]*?\n\}\n\nfunction _renderDesktopUpdateToast\(us\) \{[\s\S]*?\n\}/,
+  );
+  if (!helperSource) throw new Error('Desktop update toast helpers not found');
+
+  const shown = [];
+  const render = new Function(
+    '_updater',
+    'h',
+    'textEl',
+    'toastSticky',
+    'installUpdate',
+    `${helperSource[0]}\nreturn _renderDesktopUpdateToast;`,
+  )(
+    updater,
+    makeFakeEl,
+    makeFakeTextEl,
+    el => { shown.push(el); return el; },
+    installUpdate,
+  );
+  return { render, shown };
+}
+
+function loadInstallUpdate(updater, deps = {}) {
+  const helperSource = playerSource.match(/function installUpdate\(\) \{[\s\S]*?\n\}/);
+  if (!helperSource) throw new Error('installUpdate helper not found');
+
+  return new Function(
+    '_updater',
+    '_hasTauriApi',
+    '_savePosition',
+    '_saveQueue',
+    '_tauriInvoke',
+    '_onUpdaterState',
+    'toast',
+    `${helperSource[0]}\nreturn installUpdate;`,
+  )(
+    updater,
+    deps._hasTauriApi || (() => true),
+    deps._savePosition || (() => {}),
+    deps._saveQueue || (() => {}),
+    deps._tauriInvoke || (() => Promise.resolve()),
+    deps._onUpdaterState || (() => {}),
+    deps.toast || (() => {}),
+  );
+}
+
+describe('desktop update message', () => {
+  const ready = {
+    status: 'ready_to_install',
+    available_version: '2.4.0',
+    error_message: '',
+  };
+
+  test('ready update shows Restart & Install and Later', () => {
+    const updater = { laterVersion: null, toastEl: null };
+    let installs = 0;
+    const { render, shown } = loadDesktopUpdateToast(updater, () => { installs += 1; });
+
+    render(ready);
+
+    expect(shown).toHaveLength(1);
+    expect(shown[0].className).toContain('toast-update');
+    const buttons = shown[0].children.filter(c => c.tag === 'button');
+    expect(buttons.map(b => b.textContent)).toEqual(['Restart & Install', 'Later']);
+    buttons[0].click();
+    expect(installs).toBe(1);
+  });
+
+  test('Later hides the message until the next version or next start', () => {
+    const updater = { laterVersion: null, toastEl: null };
+    const { render, shown } = loadDesktopUpdateToast(updater, () => {});
+
+    render(ready);
+    shown[0].children.find(c => c.textContent === 'Later').click();
+    expect(updater.laterVersion).toBe('2.4.0');
+    expect(shown[0].removed).toBe(true);
+
+    render(ready);
+    expect(shown).toHaveLength(1);
+
+    render({ ...ready, available_version: '2.5.0' });
+    expect(shown).toHaveLength(2);
+
+    // Next start: a fresh updater has no remembered version.
+    const nextStart = { laterVersion: null, toastEl: null };
+    const restarted = loadDesktopUpdateToast(nextStart, () => {});
+    restarted.render(ready);
+    expect(restarted.shown).toHaveLength(1);
+  });
+
+  test('failed install says so and offers Try Again', () => {
+    const updater = { laterVersion: null, toastEl: null };
+    let installs = 0;
+    const { render, shown } = loadDesktopUpdateToast(updater, () => { installs += 1; });
+
+    render({
+      status: 'error',
+      available_version: '2.4.0',
+      error_message: 'Install failed: permission denied',
+    });
+
+    expect(shown).toHaveLength(1);
+    expect(shown[0].children[0].textContent).toBe('Install failed: permission denied');
+    const buttons = shown[0].children.filter(c => c.tag === 'button');
+    expect(buttons.map(b => b.textContent)).toEqual(['Try Again', 'Later']);
+    buttons[0].click();
+    expect(installs).toBe(1);
+  });
+
+  test('other errors and states show no message', () => {
+    const updater = { laterVersion: null, toastEl: null };
+    const { render, shown } = loadDesktopUpdateToast(updater, () => {});
+
+    render({ status: 'error', available_version: '2.4.0', error_message: 'Download failed: timeout' });
+    render({ status: 'downloading', available_version: '2.4.0', error_message: '' });
+    render({ status: 'up_to_date', available_version: '', error_message: '' });
+
+    expect(shown).toHaveLength(0);
+  });
+
+  test('install saves queue and position before invoking install', () => {
+    const updater = { laterVersion: '2.4.0', toastEl: null };
+    const calls = [];
+    const install = loadInstallUpdate(updater, {
+      _savePosition: () => calls.push('savePosition'),
+      _saveQueue: () => calls.push('saveQueue'),
+      _tauriInvoke: cmd => { calls.push(cmd); return Promise.resolve(); },
+    });
+
+    install();
+
+    expect(calls).toEqual(['savePosition', 'saveQueue', 'install_update']);
+    expect(updater.laterVersion).toBe(null);
+  });
+
+  test('only the install buttons call installUpdate', () => {
+    const calls = playerSource.match(/(?<!function )installUpdate\(\)/g) || [];
+    expect(calls).toHaveLength(2);
   });
 });
 

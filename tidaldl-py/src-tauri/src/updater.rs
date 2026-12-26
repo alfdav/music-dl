@@ -5,7 +5,7 @@ use log::info;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
 
-use crate::{shutdown_owned_sidecar, Sidecar};
+use crate::{shutdown_owned_sidecar, spawn_owned_sidecar, Sidecar};
 
 // ---------------------------------------------------------------------------
 // State machine
@@ -164,24 +164,42 @@ pub async fn install_update(
     );
 
     // Install and restart
-    if let Err(e) = update.install(bytes) {
+    let version = update.version.clone();
+    if let Err(e) = update.install(&bytes) {
         info!("updater: install failed");
-        set_state(
-            &app,
-            &shared,
-            UpdaterState {
-                phase: UpdatePhase::Error,
-                version: None,
-                error: Some(format!("Install failed: {e}")),
-                progress_pct: None,
-            },
-        );
-        return Err(format!("Install failed: {e}"));
+        // Keep the staged update so the user can retry, and bring the server
+        // back so the app keeps working.
+        *staged.0.lock().unwrap() = Some((update, bytes));
+        let restart_error = spawn_owned_sidecar(&app, &sidecar.0, false).err();
+        let failed = install_failure_state(Some(version), &e.to_string(), restart_error);
+        let message = failed.error.clone().unwrap_or_default();
+        set_state(&app, &shared, failed);
+        return Err(message);
     }
 
     // Restart the app via the process plugin
     info!("updater: install complete, restarting app");
     app.restart();
+}
+
+/// State shown after a failed install. The staged version stays in the state
+/// so the message offers a retry. A failed server restart is included so the
+/// user knows the server is not back yet.
+fn install_failure_state(
+    version: Option<String>,
+    install_error: &str,
+    restart_error: Option<String>,
+) -> UpdaterState {
+    let mut error = format!("Install failed: {install_error}");
+    if let Some(restart_error) = restart_error {
+        error.push_str(&format!(" Server restart failed: {restart_error}"));
+    }
+    UpdaterState {
+        phase: UpdatePhase::Error,
+        version,
+        error: Some(error),
+        progress_pct: None,
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -582,6 +600,55 @@ mod tests {
         assert!(!should_skip_auto_check(
             &UpdatePhase::UnsupportedInstallContext
         ));
+    }
+
+    #[test]
+    fn install_failure_state_reports_error_and_keeps_version_for_retry() {
+        let state = install_failure_state(Some("2.1.0".into()), "permission denied", None);
+        assert_eq!(state.phase, UpdatePhase::Error);
+        assert_eq!(state.version.as_deref(), Some("2.1.0"));
+        assert_eq!(
+            state.error.as_deref(),
+            Some("Install failed: permission denied")
+        );
+    }
+
+    #[test]
+    fn install_failure_state_mentions_failed_server_restart() {
+        let state = install_failure_state(
+            Some("2.1.0".into()),
+            "disk full",
+            Some("port busy".into()),
+        );
+        assert_eq!(
+            state.error.as_deref(),
+            Some("Install failed: disk full Server restart failed: port busy")
+        );
+    }
+
+    #[test]
+    fn failed_install_restages_update_and_restarts_server() {
+        let source = include_str!("updater.rs")
+            .split("#[cfg(test)]")
+            .next()
+            .unwrap();
+        assert!(source.contains("update.install(&bytes)"));
+        assert!(source.contains("*staged.0.lock().unwrap() = Some((update, bytes));"));
+        assert!(source.contains("spawn_owned_sidecar(&app, &sidecar.0, false)"));
+    }
+
+    #[test]
+    fn automatic_check_never_installs_or_restarts() {
+        let source = include_str!("updater.rs")
+            .split("#[cfg(test)]")
+            .next()
+            .unwrap();
+        let scheduler = source
+            .split("pub fn spawn_update_check")
+            .nth(1)
+            .expect("scheduler source");
+        assert!(!scheduler.contains("install("));
+        assert!(!scheduler.contains("restart()"));
     }
 
     #[test]
