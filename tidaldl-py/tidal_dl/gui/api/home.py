@@ -45,19 +45,26 @@ class PlayEvent(BaseModel):
     artist: str | None = None
     genre: str | None = None
     duration: int | None = None
+    play_key: str | None = None
+    title: str | None = None
+    album: str | None = None
+    tidal_id: int | None = None
+    played_at: int | None = None
 
 
 @router.post("/home/play", status_code=204)
 def record_play(event: PlayEvent):
     """Record a play event. Increments scanned.play_count if path matches.
 
-    Server-side dedup: rejects duplicate plays for the same path within 60s.
+    A play with a play_key is stored once. Without one, rejects the same path
+    within 60s.
     """
     db = library_db()
 
     # --- Dedup guard: same path within 60 seconds is rejected silently ---
+    # Only for legacy requests without a play_key; keyed plays use the unique index.
     stored_path = event.path
-    if event.path:
+    if not event.play_key and event.path:
         from tidal_dl.helper.library_db.utils import library_path_lookup_keys
 
         row = db.get(event.path)
@@ -103,14 +110,19 @@ def record_play(event: PlayEvent):
                 genre = inferred_genre
         except Exception:  # noqa: BLE001, S110 - best-effort, failure is non-fatal
             pass
-    if event.path:
-        db.increment_play(event.path)
-    db.log_play_event(
+    stored = db.log_play_event(
         path=event.path,
         artist=event.artist,
         genre=genre,
         duration=event.duration,
+        played_at=event.played_at,
+        play_key=event.play_key,
+        title=event.title,
+        album=event.album,
+        tidal_id=event.tidal_id,
     )
+    if stored and event.path:
+        db.increment_play(event.path)
     db.commit()
     return Response(status_code=204)
 
