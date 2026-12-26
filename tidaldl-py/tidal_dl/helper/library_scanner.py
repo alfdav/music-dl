@@ -15,6 +15,7 @@ Supported formats and tag locations (mirrors the write logic in metadata.py):
 from __future__ import annotations
 
 import asyncio
+import functools
 import os
 import pathlib
 import re
@@ -421,6 +422,24 @@ class ScanResult:
 
 
 def _extract_isrc(path: pathlib.Path) -> str | None:
+    """Return the ISRC from *path*, cached per (path, mtime_ns, size).
+
+    Download skip logic re-reads every sibling file in an album folder on
+    each track; the mtime/size key invalidates when the file changes.
+    """
+    try:
+        st = os.stat(path)
+    except OSError:
+        return _read_isrc(path)
+    return _read_isrc_cached(str(path), st.st_mtime_ns, st.st_size)
+
+
+@functools.lru_cache(maxsize=4096)
+def _read_isrc_cached(path_str: str, mtime_ns: int, size: int) -> str | None:
+    return _read_isrc(pathlib.Path(path_str))
+
+
+def _read_isrc(path: pathlib.Path) -> str | None:
     """Return the ISRC string from *path*'s audio metadata, or None if absent.
 
     Mirrors the tag keys written by :class:`~tidal_dl.metadata.Metadata`:
