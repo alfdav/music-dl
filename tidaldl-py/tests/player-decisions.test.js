@@ -741,6 +741,21 @@ describe('desktop update message', () => {
     expect(updater.laterVersion).toBe(null);
   });
 
+  test('failed install state event replaces the catch toast', async () => {
+    const updater = { laterVersion: null, toastEl: null };
+    const toasts = [];
+    const makeInstall = rejection => loadInstallUpdate(updater, {
+      _tauriInvoke: () => Promise.reject(rejection),
+      toast: (msg, type) => toasts.push([msg, type]),
+    });
+
+    makeInstall('Install failed: permission denied')();
+    makeInstall('No staged update available')();
+    await new Promise(resolve => setTimeout(resolve, 0));
+
+    expect(toasts).toEqual([['Install failed: No staged update available', 'error']]);
+  });
+
   test('only the install buttons call installUpdate', () => {
     const calls = playerSource.match(/(?<!function )installUpdate\(\)/g) || [];
     expect(calls).toHaveLength(2);

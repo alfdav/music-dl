@@ -3911,6 +3911,9 @@ function installUpdate() {
   _savePosition();
   _saveQueue();
   _tauriInvoke('install_update').then(_onUpdaterState).catch(e => {
+    // The failed state event already shows a persistent message for install
+    // failures, so only toast other errors.
+    if (String(e).startsWith('Install failed:')) return;
     toast('Install failed: ' + e, 'error');
   });
 }
