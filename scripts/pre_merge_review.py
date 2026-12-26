@@ -21,10 +21,12 @@ SKIP_PRE_MERGE_REVIEW=1 to bypass the gate.
 
 Reviewers are told to stay read-only, and the diff is fully inline in the prompt,
 so they need only read tools. Claude and Grok get `--tools "Read,Grep,Glob"` (no
-Bash or write tools); Grok also runs with `--sandbox enabled`. Neon runs headless
-with `--sandbox` and a read-only `permissions.allow` list (`read_file`, `grep`,
-`glob`), so any other tool is auto-denied instead of approved. All three run in
-plan mode. No reviewer runs with permission-skipping flags.
+Bash or write tools); Grok also runs with `--sandbox enabled`. Claude also skips
+project/local settings and MCP configs and blocks MCP tools, so a branch's
+`.claude/` hooks or `.mcp.json` cannot run in the reviewer. Neon runs headless
+with `--sandbox` and an empty `permissions.allow` list, so no tool is
+auto-approved. All three run in plan mode. No reviewer runs with
+permission-skipping flags.
 """
 
 from __future__ import annotations
@@ -47,14 +49,18 @@ STATE_FILE = "pre-merge-review.json"
 DEFAULT_REVIEWERS = ("claude", "grok", "neon")
 
 DEFAULT_COMMANDS = {
-    "claude": 'claude -p --output-format text --permission-mode plan --no-session-persistence --tools "Read,Grep,Glob"',
+    "claude": (
+        'claude -p --output-format text --permission-mode plan --no-session-persistence '
+        '--setting-sources user --strict-mcp-config --disallowedTools "mcp__*" '
+        '--tools "Read,Grep,Glob"'
+    ),
     "grok": (
         'grok -p --verbatim --cwd . --effort high --permission-mode plan '
         '--tools "Read,Grep,Glob" --sandbox enabled'
     ),
     "neon": (
         "agy --mode plan --sandbox "
-        '--settings \'{"permissions":{"allow":["read_file(*)","grep(*)","glob(*)"]}}\' '
+        '--settings \'{"permissions":{"allow":[]}}\' '
         "--model gemini-4-neon-high "
         '--print-timeout 280s -p="$(cat "$PRE_MERGE_PROMPT_FILE")"'
     ),

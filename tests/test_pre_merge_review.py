@@ -214,6 +214,10 @@ class PreMergeReviewTests(unittest.TestCase):
         for name in ("claude", "grok"):
             self.assertIn("--tools", commands[name])
             self.assertIn("Read,Grep,Glob", commands[name])
+        self.assertIn("--strict-mcp-config", commands["claude"])
+        self.assertIn('--disallowedTools "mcp__*"', commands["claude"])
+        self.assertIn("--setting-sources user", commands["claude"])
+        self.assertNotIn("read_file(*)", commands["neon"])
         for name in ("grok", "neon"):
             self.assertIn("--sandbox", commands[name])
 
