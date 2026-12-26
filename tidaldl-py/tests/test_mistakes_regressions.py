@@ -92,7 +92,7 @@ def test_playback_allowlist_exact_matches_db_before_validate_and_never_resolves_
     from tidal_dl.helper.library_db import LibraryDB
 
     root = tmp_path / "Music"
-    audio = root / "Alizée" / "song.wav"
+    audio = root / "Marée" / "song.wav"
     audio.parent.mkdir(parents=True)
     audio.write_bytes(b"RIFF")
     nfc = str(audio)
@@ -101,7 +101,7 @@ def test_playback_allowlist_exact_matches_db_before_validate_and_never_resolves_
 
     db = LibraryDB(tmp_path / "library.db")
     db.open()
-    db.record(nfc, status="tagged", artist="Alizée", title="Song", album="LP")
+    db.record(nfc, status="tagged", artist="Marée", title="Song", album="LP")
     db.commit()
     db.close()
     _patch_library_root(monkeypatch, tmp_path, root)
@@ -425,17 +425,17 @@ def test_hostname_catches_value_error_and_album_fallback_requires_no_artist_matc
     assert _hostname("[::1%]") == ""
     assert looks_like_web_url("[::1%]") is False
 
-    carlos_track = SimpleNamespace(
-        name="La gota fría",
-        full_name="La gota fría",
-        artists=[SimpleNamespace(name="Carlos Vives")],
+    artist_track = SimpleNamespace(
+        name="La brisa fría",
+        full_name="La brisa fría",
+        artists=[SimpleNamespace(name="Mateo Rios")],
     )
     # A strong artist query keeps the track hits; it does not trigger album fallback.
-    assert _use_album_title_fallback("Carlos Vives", [carlos_track]) is False
+    assert _use_album_title_fallback("Mateo Rios", [artist_track]) is False
     # Empty track search and an album-title query both fall back.
-    assert _use_album_title_fallback("Carlos Vives", []) is True
-    assert _use_album_title_fallback("La gota fría", [carlos_track]) is False
-    assert _use_album_title_fallback("Clásicos de la Provincia", [carlos_track]) is True
+    assert _use_album_title_fallback("Mateo Rios", []) is True
+    assert _use_album_title_fallback("La brisa fría", [artist_track]) is False
+    assert _use_album_title_fallback("Clásicos de la Comarca", [artist_track]) is True
 
 
 # ---------------------------------------------------------------------------

@@ -216,6 +216,61 @@ class _RaisingFuture:
         raise self.error
 
 
+class _SignalOnEnterLock:
+    """Wraps a lock and signals when another thread reaches it."""
+
+    def __init__(self, real):
+        self._real = real
+        self.entered = threading.Event()
+
+    def __enter__(self):
+        self.entered.set()
+        return self._real.__enter__()
+
+    def __exit__(self, *exc_info):
+        return self._real.__exit__(*exc_info)
+
+
+def test_auth_reset_checks_refresh_in_flight_inside_login_lock(monkeypatch):
+    from tidal_dl.gui.api import settings as settings_api
+
+    tidal = _ResetTidal()
+    settings_api._login_state.clear()
+    settings_api._login_state.update({"status": "idle"})
+
+    refresh_in_flight = False
+    monkeypatch.setattr(
+        settings_api,
+        "token_refresh_in_flight",
+        lambda: refresh_in_flight,
+    )
+
+    real_lock = settings_api._login_lock
+    signal_lock = _SignalOnEnterLock(real_lock)
+    monkeypatch.setattr(settings_api, "_login_lock", signal_lock)
+
+    outcome = {}
+
+    def run_reset():
+        try:
+            outcome["result"] = settings_api.auth_reset(tidal)
+        except HTTPException as exc:
+            outcome["error"] = exc
+
+    with real_lock:
+        worker = threading.Thread(target=run_reset)
+        worker.start()
+        assert signal_lock.entered.wait(timeout=5), "auth_reset never reached _login_lock"
+        # A refresh starts while the reset is waiting for the lock.
+        refresh_in_flight = True
+    worker.join(timeout=5)
+
+    assert not worker.is_alive()
+    assert "error" in outcome, outcome
+    assert outcome["error"].status_code == 409
+    assert tidal.calls == []
+
+
 def test_login_state_machine_transition_table():
     from tidal_dl.gui.api import settings as settings_api
 

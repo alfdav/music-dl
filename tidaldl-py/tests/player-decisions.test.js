@@ -503,13 +503,13 @@ describe('now-playing download visibility', () => {
   test('hides Download for a local library track', () => {
     const hidden = loadNowPlayingDownloadHidden();
 
-    expect(hidden({ is_local: true, name: 'Huelepega' }, '')).toBe(true);
+    expect(hidden({ is_local: true, name: 'Paperlane' }, '')).toBe(true);
   });
 
   test('shows Download for a Tidal-only queue item', () => {
     const hidden = loadNowPlayingDownloadHidden();
 
-    expect(hidden({ id: 42, name: 'Huelepega', artist: 'Sandy, PAPO', is_local: false }, '/api/playback/stream/42')).toBe(false);
+    expect(hidden({ id: 42, name: 'Paperlane', artist: 'Marlo, VINCE', is_local: false }, '/api/playback/stream/42')).toBe(false);
   });
 
   test('hides Download when a Tidal item is already stamped local', () => {
@@ -518,17 +518,17 @@ describe('now-playing download visibility', () => {
     expect(hidden({
       id: 42,
       is_local: true,
-      local_path: '/music/Sandy, PAPO/Otra Vez/Huelepega.flac',
+      local_path: '/music/Marlo, VINCE/Once More/Paperlane.flac',
     }, '/api/playback/stream/42')).toBe(true);
     expect(hidden({
       id: 42,
       is_local: false,
-      local_path: '/music/Sandy, PAPO/Otra Vez/Huelepega.flac',
+      local_path: '/music/Marlo, VINCE/Once More/Paperlane.flac',
     }, '/api/playback/stream/42')).toBe(true);
     expect(hidden({
       id: 42,
       is_local: false,
-      path: '/music/Sandy, PAPO/Otra Vez/Huelepega.flac',
+      path: '/music/Marlo, VINCE/Once More/Paperlane.flac',
     }, '/api/playback/stream/42')).toBe(false);
   });
 
@@ -537,7 +537,7 @@ describe('now-playing download visibility', () => {
 
     expect(hidden(
       { id: 42, is_local: false },
-      '/api/playback/local?path=%2Fmusic%2FHuelepega.flac',
+      '/api/playback/local?path=%2Fmusic%2FPaperlane.flac',
     )).toBe(true);
   });
 });
@@ -548,10 +548,10 @@ describe('now-playing source chip', () => {
 
     expect(source(
       { id: 42, is_local: false },
-      '/api/playback/local?path=%2Fmusic%2FHuelepega.flac',
+      '/api/playback/local?path=%2Fmusic%2FPaperlane.flac',
     )).toBe('local');
     expect(source(
-      { id: 42, is_local: true, local_path: '/music/Huelepega.flac' },
+      { id: 42, is_local: true, local_path: '/music/Paperlane.flac' },
       '/api/playback/stream/42',
     )).toBe('tidal');
   });
@@ -559,10 +559,10 @@ describe('now-playing source chip', () => {
   test('falls back to on-disk vs Tidal id when src is empty', () => {
     const source = loadNowPlayingSource();
 
-    expect(source({ is_local: true, name: 'Huelepega' }, '')).toBe('local');
-    expect(source({ path: '/music/Huelepega.flac' }, '')).toBe(null);
-    expect(source({ local_path: '/music/Huelepega.flac' }, '')).toBe('local');
-    expect(source({ id: 42, name: 'Huelepega' }, '')).toBe('tidal');
+    expect(source({ is_local: true, name: 'Paperlane' }, '')).toBe('local');
+    expect(source({ path: '/music/Paperlane.flac' }, '')).toBe(null);
+    expect(source({ local_path: '/music/Paperlane.flac' }, '')).toBe('local');
+    expect(source({ id: 42, name: 'Paperlane' }, '')).toBe('tidal');
   });
 
   test('hides when idle and pairs source with the download hide rule', () => {
@@ -571,16 +571,16 @@ describe('now-playing source chip', () => {
 
     expect(source(null, '')).toBe(null);
 
-    const localSrc = '/api/playback/local?path=%2Fmusic%2FHuelepega.flac';
+    const localSrc = '/api/playback/local?path=%2Fmusic%2FPaperlane.flac';
     const localTrack = {
       id: 42,
       is_local: true,
-      local_path: '/music/Sandy, PAPO/Otra Vez/Huelepega.flac',
+      local_path: '/music/Marlo, VINCE/Once More/Paperlane.flac',
     };
     expect(source(localTrack, localSrc)).toBe('local');
     expect(hidden(localTrack, localSrc)).toBe(true);
 
-    const streamTrack = { id: 99, name: 'Huelepega', is_local: false };
+    const streamTrack = { id: 99, name: 'Paperlane', is_local: false };
     const streamSrc = '/api/playback/stream/99';
     expect(source(streamTrack, streamSrc)).toBe('tidal');
     expect(hidden(streamTrack, streamSrc)).toBe(false);
@@ -688,10 +688,10 @@ describe('local playback decisions', () => {
     loadPlayTrack(audio, { playing: false })({
       id: 42,
       is_local: false,
-      local_path: '/music/Huelepega.flac',
+      local_path: '/music/Paperlane.flac',
     });
 
-    expect(audio.src).toBe('/api/playback/local?path=%2Fmusic%2FHuelepega.flac');
+    expect(audio.src).toBe('/api/playback/local?path=%2Fmusic%2FPaperlane.flac');
   });
 
   test('loads a selected local source after installing the readiness listener', () => {
@@ -1408,6 +1408,92 @@ describe('login state machine', () => {
       ['ABCDE', 'https://link.tidal.com/ABCDE'],
       ['ABCDE', 'https://link.tidal.com/ABCDE'],
     ]);
+  });
+
+  function loadLoginFlow(deps = {}) {
+    const source = playerSource.match(
+      /let _loginState = 'idle';[\s\S]*?\n\}\n\nasync function _refreshSearchAfterLogin/,
+    )[0].replace(/\nasync function _refreshSearchAfterLogin$/, '');
+    const trigger = playerSource.match(/async function triggerLogin\(\) \{[\s\S]*?\n\}\n/)[0];
+    const { _loginNextState } = loadLoginStateMachine();
+    const shown = [];
+    const toasts = [];
+    const requests = [];
+    const intervals = [];
+    const cleared = [];
+    const dismissed = [];
+    let intervalSeq = 0;
+    const controller = new Function(
+      '_loginNextState', 'api', 'document', 'setInterval', 'clearInterval',
+      '_showDeviceCodeModal', '_openExternal', 'toast', 'refreshStatusLights', 'console',
+      '_dismissDeviceCodeModal',
+      `${source}\n${trigger}\nreturn {
+        triggerLogin,
+        _cancelPendingLogin,
+        _loginState: () => _loginState,
+        _loginGeneration: () => _loginGeneration,
+      };`,
+    )(
+      _loginNextState,
+      deps.api || (async path => { requests.push(path); return { status: 'pending' }; }),
+      deps.document || { getElementById: () => null },
+      fn => { intervals.push(fn); return ++intervalSeq; },
+      id => cleared.push(id),
+      (code, uri) => shown.push([code, uri]),
+      () => {},
+      (message, kind) => toasts.push([message, kind]),
+      () => {},
+      console,
+      () => { dismissed.push(true); },
+    );
+    return { controller, shown, toasts, requests, intervals, cleared, dismissed };
+  }
+
+  test('reset cancels a login response that resolves afterwards', async () => {
+    let resolveLogin;
+    const loginResponse = new Promise(resolve => { resolveLogin = resolve; });
+    const { controller, shown, requests, intervals } = loadLoginFlow({
+      api: async path => {
+        requests.push(path);
+        await loginResponse;
+        return { status: 'pending', user_code: 'ABCDE', verification_uri: 'https://link.tidal.com/ABCDE' };
+      },
+    });
+
+    const login = controller.triggerLogin();
+    controller._cancelPendingLogin();
+    resolveLogin();
+    await login;
+
+    expect(requests).toEqual(['/auth/login']);
+    expect(shown).toEqual([]);
+    expect(intervals).toEqual([]);
+    expect(controller._loginState()).toBe('idle');
+  });
+
+  test('reset discards a poll that resolves after the reset', async () => {
+    let resolveStatus;
+    const statusResponse = new Promise(resolve => { resolveStatus = resolve; });
+    const { controller, toasts, intervals, cleared } = loadLoginFlow({
+      api: async path => {
+        if (path === '/auth/login') {
+          return { status: 'pending', user_code: 'ABCDE', verification_uri: 'https://link.tidal.com/ABCDE' };
+        }
+        if (path === '/auth/login/status') return statusResponse;
+        throw new Error('unexpected request: ' + path);
+      },
+    });
+
+    await controller.triggerLogin();
+    expect(intervals).toHaveLength(1);
+    const pollRun = intervals[0]();
+    controller._cancelPendingLogin();
+    resolveStatus({ status: 'timeout' });
+    await pollRun;
+
+    expect(cleared).toEqual([1]);
+    expect(toasts).toEqual([]);
+    expect(controller._loginState()).toBe('idle');
   });
 
   test('refreshStatusLights arms triggerLogin when idle and logged out', async () => {

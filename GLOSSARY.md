@@ -61,5 +61,5 @@ The provenance from which evidence was obtained, used to measure corroboration a
 _Avoid_: Evidence Family, field
 
 **Grouping Decision**:
-The automatic or user-confirmed instruction to present two Local Album Groups as one Release card or keep them separate.
+The automatic or user-confirmed instruction to present two Local Album Groups as one Release card or keep them separate. Groups with the same title and album artist are one Release by default, even with no song in common, unless edition markers, album folder names, bit depth, or identifiers conflict.
 _Avoid_: Merge, deduplication

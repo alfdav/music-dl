@@ -62,7 +62,7 @@ def _write_flac(path: Path, sample_rate: int, bit_depth: int) -> None:
 
 
 def _mux_flac_into_m4a_with_cover(flac_path: Path, cover_path: Path, out_path: Path) -> None:
-    """Reproduce the Zeratool file: FLAC audio + MJPEG cover inside an MP4 box.
+    """Reproduce a reported file: FLAC audio + MJPEG cover inside an MP4 box.
 
     The ipod/.m4a muxer cannot store FLAC. Tidal DASH uses ISO BMFF (`-f mp4`).
     """
@@ -129,11 +129,11 @@ def _flac_track() -> Track:
 
         @property
         def id(self):
-            return 534789853
+            return 100000002
 
         @property
         def name(self):
-            return "The Last Ship"
+            return "The Long Tide"
 
         @property
         def full_name(self):
@@ -284,7 +284,7 @@ def test_flac_in_mp4_with_cover_writes_native_flac(tmp_path: Path):
     assert header[4:8] == b"ftyp"
 
     dl = _download_subject(tmp_path)
-    dest = tmp_path / "out" / "The Last Ship.flac"
+    dest = tmp_path / "out" / "The Long Tide.flac"
     dest.parent.mkdir(parents=True, exist_ok=True)
 
     def _copy_boxed(*, media, stream_manifest, path_file, event_stop=None):
@@ -352,10 +352,10 @@ def test_flac_in_mp4_keeps_cover_as_flac_picture(tmp_path: Path):
         meta = Metadata(
             path_file=tmp_path_file,
             target_upc={"FLAC": "UPC", "MP3": "UPC", "MP4": "UPC"},
-            title="The Last Ship",
+            title="The Long Tide",
             album="Live",
-            artists="Sting",
-            albumartist="Sting",
+            artists="Rowan",
+            albumartist="Rowan",
             cover_data=_JPEG,
         )
         meta.save()
@@ -494,7 +494,7 @@ def test_boxed_flac_fails_closed_when_extract_disabled(tmp_path: Path):
 
     dl = _download_subject(tmp_path)
     dl.settings.data.extract_flac = False
-    dest = tmp_path / "out" / "The Last Ship.flac"
+    dest = tmp_path / "out" / "The Long Tide.flac"
     dest.parent.mkdir(parents=True, exist_ok=True)
 
     def _copy_boxed(*, media, stream_manifest, path_file, event_stop=None):

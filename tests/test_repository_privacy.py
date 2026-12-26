@@ -249,6 +249,85 @@ class PrivacyCliTests(unittest.TestCase):
             self.assertEqual(log.read_text(encoding="utf-8").splitlines()[0], "ls-tree")
 
 
+# Built from parts, so this file does not trip the gate it tests.
+MAC_HOME = "/Users/" + "jdoe"
+LAN_ADDRESS = "10.0." + "9.8"
+PRIVATE_EMAIL = "jdoe@" + "mailbox.net"
+
+
+class PrivacyContentTests(unittest.TestCase):
+    def test_personal_details_are_named_by_kind(self):
+        policy = load_policy()
+        home = "home folder of a named account"
+        for text, reason in (
+            (f"open {MAC_HOME}/Music/a.flac", home),
+            ("C:\\Users\\" + "jdoe\\Music", home),
+            ("cd /home/" + "jdoe/music", home),
+            (f"smb://{LAN_ADDRESS}/music", "private network address"),
+            ("http://192.168." + "7.20:8765.", "private network address"),
+            (f"contact {PRIVATE_EMAIL}", "email address"),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(policy.personal_details(text), [reason])
+
+    def test_placeholders_routes_and_versions_are_allowed(self):
+        policy = load_policy()
+        for text in (
+            "/Users/example/Music",
+            "/Users/<name>/Music",
+            "/home/user/music",
+            "/home/runner/work",
+            "/api/home/play",
+            "api('/home/recent')",
+            "127.0.0.1:8765",
+            "version 10.0.19041.1",
+            "name@example.com",
+            "noreply@anthropic.com",
+            "actions/checkout@v6",
+            "icons/128x128@2x.png",
+            "package@1.2.3",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(policy.personal_details(text), [])
+
+    def test_tracked_and_staged_modes_report_the_line_without_the_value(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory)
+            init_repo(repo)
+            write(repo / "docs" / "my notes.md", f"clean\n{MAC_HOME}/Music\n")
+            git(repo, "add", ".")
+            for mode in ("--tracked", "--staged"):
+                with self.subTest(mode=mode):
+                    result = checker(repo, mode)
+                    self.assertEqual(result.returncode, 1)
+                    self.assertIn('"docs/my notes.md" line 2: home folder', result.stderr)
+                    self.assertNotIn("jdoe", result.stderr)
+
+    def test_staged_mode_ignores_details_that_were_already_committed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory)
+            init_repo(repo)
+            write(repo / "notes.md", f"{MAC_HOME}\nsecond\n")
+            git(repo, "add", ".")
+            git(repo, "commit", "-qm", "seed")
+            write(repo / "notes.md", f"{MAC_HOME}\nchanged\n")
+            git(repo, "add", ".")
+            self.assertEqual(checker(repo, "--staged").returncode, 0)
+            write(repo / "notes.md", "changed\n")
+            git(repo, "add", ".")
+            self.assertEqual(checker(repo, "--staged").returncode, 0)
+
+    def test_added_lines_that_look_like_diff_headers_are_still_checked(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory)
+            init_repo(repo)
+            write(repo / "notes.md", f"++ b/{PRIVATE_EMAIL}\n@@ -1 +1 @@\n{LAN_ADDRESS}\n")
+            git(repo, "add", ".")
+            result = checker(repo, "--staged")
+            self.assertIn('"notes.md" line 1: email address', result.stderr)
+            self.assertIn('"notes.md" line 3: private network address', result.stderr)
+
+
 class PrivacyHookTests(unittest.TestCase):
     def test_real_pre_commit_hook_blocks_forbidden_staged_file(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -309,6 +388,36 @@ class PrivacyHookTests(unittest.TestCase):
             result = git(repo, "push", "origin", "HEAD:refs/heads/topic", check=False)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("openspec/plan.md", result.stderr)
+
+    def test_pre_push_scans_details_added_then_removed_but_not_older_history(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            remote = root / "remote.git"
+            repo = root / "work"
+            remote.mkdir()
+            repo.mkdir()
+            git(remote, "init", "--bare", "-q")
+            init_repo(repo)
+            install_gate(repo)
+            git(repo, "remote", "add", "origin", str(remote))
+            write(repo / "old.md", f"{MAC_HOME}\n")
+            git(repo, "add", ".")
+            git(repo, "commit", "-qm", "base", "--no-verify")
+            git(repo, "push", "-q", "--no-verify", "origin", "HEAD:refs/heads/master")
+            git(repo, "fetch", "-q", "origin")
+            write(repo / "new.md", "clean\n")
+            git(repo, "add", ".")
+            git(repo, "commit", "-qm", "clean change")
+            clean = git(repo, "push", "origin", "HEAD:refs/heads/clean", check=False)
+            self.assertEqual(clean.returncode, 0, clean.stderr)
+            write(repo / "new.md", f"{PRIVATE_EMAIL}\n")
+            git(repo, "commit", "-qam", "leak", "--no-verify")
+            write(repo / "new.md", "clean\n")
+            git(repo, "commit", "-qam", "remove leak", "--no-verify")
+            leaked = git(repo, "push", "origin", "HEAD:refs/heads/leaked", check=False)
+            self.assertNotEqual(leaked.returncode, 0)
+            self.assertIn('"new.md" line 1: email address', leaked.stderr)
+            self.assertNotIn("old.md", leaked.stderr)
 
     def test_pre_push_scans_tip_already_reachable_from_remote(self):
         with tempfile.TemporaryDirectory() as directory:

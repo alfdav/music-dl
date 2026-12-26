@@ -176,7 +176,7 @@ def test_artist_albums_groups_only_that_artists_rows(tmp_path, monkeypatch):
 
     db = LibraryDB(tmp_path / "library.db")
     db.open()
-    _seed_album(db, artist="Sandy, PAPO", album="Otra Vez", tracks=9, prefix="sandy")
+    _seed_album(db, artist="Marlo, VINCE", album="Once More", tracks=9, prefix="marlo")
     for index in range(40):
         _seed_album(
             db,
@@ -197,14 +197,14 @@ def test_artist_albums_groups_only_that_artists_rows(tmp_path, monkeypatch):
 
     monkeypatch.setattr(album_grouping, "build_local_album_groups", spy_build)
 
-    payload = library_api.artist_albums("Sandy, PAPO")
+    payload = library_api.artist_albums("Marlo, VINCE")
 
     assert payload["total"] == 1
-    assert payload["albums"][0]["name"] == "Otra Vez"
+    assert payload["albums"][0]["name"] == "Once More"
     assert payload["albums"][0]["track_count"] == 9
     assert payload["albums"][0]["id"].startswith("release:")
     assert grouped_artists
-    assert all(artists == {"Sandy, PAPO"} for artists in grouped_artists)
+    assert all(artists == {"Marlo, VINCE"} for artists in grouped_artists)
     db.close()
 
 
@@ -216,7 +216,7 @@ def test_release_tracks_and_unknown_release_do_not_group_unrelated_artists(
 
     db = LibraryDB(tmp_path / "library.db")
     db.open()
-    _seed_album(db, artist="Sandy, PAPO", album="Otra Vez", tracks=9, prefix="sandy")
+    _seed_album(db, artist="Marlo, VINCE", album="Once More", tracks=9, prefix="marlo")
     for index in range(40):
         _seed_album(
             db,
@@ -236,8 +236,8 @@ def test_release_tracks_and_unknown_release_do_not_group_unrelated_artists(
 
     monkeypatch.setattr(album_grouping, "build_local_album_groups", spy_build)
 
-    ReleaseGallery(db).regroup(db.tracks_for_artist("Sandy, PAPO"))
-    albums = library_api.artist_albums("Sandy, PAPO")
+    ReleaseGallery(db).regroup(db.tracks_for_artist("Marlo, VINCE"))
+    albums = library_api.artist_albums("Marlo, VINCE")
     release_hash = albums["albums"][0]["id"].split(":", 1)[1]
     db.all_tracks = _raise_if_whole_library
     grouped_artists.clear()
@@ -245,11 +245,11 @@ def test_release_tracks_and_unknown_release_do_not_group_unrelated_artists(
     detail = library_api.release_tracks(release_hash)
 
     assert detail["total"] == 9
-    assert detail["album"] == "Otra Vez"
+    assert detail["album"] == "Once More"
     assert detail["id"] == "release:" + release_hash
     assert "cover_url" in detail
     assert grouped_artists
-    assert all(artists == {"Sandy, PAPO"} for artists in grouped_artists)
+    assert all(artists == {"Marlo, VINCE"} for artists in grouped_artists)
     db.close()
 
 
@@ -259,7 +259,7 @@ def test_artist_album_tracks_groups_only_that_artists_rows(tmp_path, monkeypatch
 
     db = LibraryDB(tmp_path / "library.db")
     db.open()
-    _seed_album(db, artist="Sandy, PAPO", album="Otra Vez", tracks=9, prefix="sandy")
+    _seed_album(db, artist="Marlo, VINCE", album="Once More", tracks=9, prefix="marlo")
     _seed_album(db, artist="Unrelated", album="Other Album", tracks=3, prefix="other")
     monkeypatch.setattr(library_api, "library_db", lambda: db)
     db.all_tracks = _raise_if_whole_library
@@ -273,11 +273,11 @@ def test_artist_album_tracks_groups_only_that_artists_rows(tmp_path, monkeypatch
 
     monkeypatch.setattr(album_grouping, "build_local_album_groups", spy_build)
 
-    payload = library_api.artist_album_tracks("Sandy, PAPO", "Otra Vez")
+    payload = library_api.artist_album_tracks("Marlo, VINCE", "Once More")
 
     assert payload["total"] == 9
     assert grouped_artists
-    assert all(artists == {"Sandy, PAPO"} for artists in grouped_artists)
+    assert all(artists == {"Marlo, VINCE"} for artists in grouped_artists)
     db.close()
 
 
@@ -288,7 +288,7 @@ def test_one_artist_and_release_reads_are_cheap_on_a_12k_row_library(tmp_path, m
 
     db = LibraryDB(tmp_path / "library.db")
     db.open()
-    _seed_album(db, artist="Sandy, PAPO", album="Otra Vez", tracks=9, prefix="sandy")
+    _seed_album(db, artist="Marlo, VINCE", album="Once More", tracks=9, prefix="marlo")
     assert db._conn
     db._conn.executemany(
         """INSERT INTO scanned (path, status, artist, title, album, album_artist,
@@ -306,12 +306,12 @@ def test_one_artist_and_release_reads_are_cheap_on_a_12k_row_library(tmp_path, m
         ],
     )
     db.commit()
-    ReleaseGallery(db).regroup(db.tracks_for_artist("Sandy, PAPO"))
+    ReleaseGallery(db).regroup(db.tracks_for_artist("Marlo, VINCE"))
     monkeypatch.setattr(library_api, "library_db", lambda: db)
     db.all_tracks = _raise_if_whole_library
 
     started = time.perf_counter()
-    albums = library_api.artist_albums("Sandy, PAPO")
+    albums = library_api.artist_albums("Marlo, VINCE")
     artist_ms = (time.perf_counter() - started) * 1000
     release_hash = albums["albums"][0]["id"].split(":", 1)[1]
 
@@ -352,11 +352,11 @@ def test_release_tracks_recovers_a_real_hash_when_stamps_are_missing(tmp_path, m
 
     db = LibraryDB(tmp_path / "library.db")
     db.open()
-    _seed_album(db, artist="Sandy, PAPO", album="Otra Vez", tracks=9, prefix="sandy")
+    _seed_album(db, artist="Marlo, VINCE", album="Once More", tracks=9, prefix="marlo")
     _seed_album(db, artist="Unrelated", album="Other Album", tracks=3, prefix="other")
     monkeypatch.setattr(library_api, "library_db", lambda: db)
 
-    release_hash = library_api.artist_albums("Sandy, PAPO")["albums"][0]["id"].split(":", 1)[1]
+    release_hash = library_api.artist_albums("Marlo, VINCE")["albums"][0]["id"].split(":", 1)[1]
     db.clear_release_ids()
     db.commit()
     assert db.tracks_for_release("release:" + release_hash) == []
@@ -380,7 +380,7 @@ def test_release_tracks_recovers_a_real_hash_when_stamps_are_missing(tmp_path, m
 
     detail = library_api.release_tracks(release_hash)
 
-    assert detail["album"] == "Otra Vez"
+    assert detail["album"] == "Once More"
     assert detail["total"] == 9
     assert detail["id"] == "release:" + release_hash
     assert full_walks["count"] == 1
@@ -450,7 +450,7 @@ def test_recent_albums_groups_only_the_page_not_the_whole_library(tmp_path, monk
 
     db = LibraryDB(tmp_path / "library.db")
     db.open()
-    _seed_album(db, artist="Sandy, PAPO", album="Otra Vez", tracks=9, prefix="sandy")
+    _seed_album(db, artist="Marlo, VINCE", album="Once More", tracks=9, prefix="marlo")
     assert db._conn
     db._conn.executemany(
         """INSERT INTO scanned (path, status, artist, title, album, album_artist,
@@ -480,9 +480,9 @@ def test_recent_albums_groups_only_the_page_not_the_whole_library(tmp_path, monk
 
     monkeypatch.setattr(album_grouping, "build_local_album_groups", spy_build)
 
-    expected_id = library_api.artist_albums("Sandy, PAPO")["albums"][0]["id"]
+    expected_id = library_api.artist_albums("Marlo, VINCE")["albums"][0]["id"]
     payload = library_api.library_recent_albums(limit=12, offset=0)
-    sandy = next(album for album in payload["albums"] if album["name"] == "Otra Vez")
+    sandy = next(album for album in payload["albums"] if album["name"] == "Once More")
 
     assert sandy["id"] == expected_id
     assert payload["total"] >= 12
@@ -649,7 +649,7 @@ def test_all_albums_is_cheap_on_a_12k_row_library(tmp_path, monkeypatch):
     assert all(album["id"].startswith("release:") for album in payload["albums"])
     assert all("cover_url" in album for album in payload["albums"])
     # Same <250ms budget as artist/release and warmed recent-albums.
-    # Full regroup of this fixture is combinations(~1565, 2) and is too
+    # Full regroup of this fixture is combinations(~1500, 2) and is too
     # slow for CI; stamps must be the gallery path.
     assert warmed_ms < 250
     db.close()
@@ -730,7 +730,7 @@ def test_all_albums_does_not_regroup_whole_library_when_stamps_are_complete(
 
     db = LibraryDB(tmp_path / "library.db")
     db.open()
-    _seed_album(db, artist="Sandy, PAPO", album="Otra Vez", tracks=9, prefix="sandy")
+    _seed_album(db, artist="Marlo, VINCE", album="Once More", tracks=9, prefix="marlo")
     _stamp_unique_album_release_ids(db)
     monkeypatch.setattr(library_api, "library_db", lambda: db)
 

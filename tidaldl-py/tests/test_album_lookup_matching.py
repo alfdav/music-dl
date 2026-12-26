@@ -67,8 +67,8 @@ def test_album_lookup_prefers_candidate_with_local_track_overlap(monkeypatch, cl
     live_a.write_bytes(b"fLaC")
     live_b.write_bytes(b"fLaC")
     local_tracks = [
-        {"title": "Mas De Ti", "artist": "Don Moen, Paul Wilbur, Aline Barros", "album": "Más De Ti (En Vivo)", "path": str(live_a)},
-        {"title": "Celebrad Al Dios De Amor", "artist": "Don Moen, Paul Wilbur, Aline Barros", "album": "Más De Ti (En Vivo)", "path": str(live_b)},
+        {"title": "Cafe Azul", "artist": "Ann Reed, Paul Hale, Lina Cole", "album": "Café Azul (En Vivo)", "path": str(live_a)},
+        {"title": "Luz Del Norte Claro", "artist": "Ann Reed, Paul Hale, Lina Cole", "album": "Café Azul (En Vivo)", "path": str(live_b)},
     ]
 
     wrong = _album(
@@ -82,11 +82,11 @@ def test_album_lookup_prefers_candidate_with_local_track_overlap(monkeypatch, cl
     )
     correct = _album(
         2,
-        "Más De Ti (En Vivo)",
-        "Don Moen",
+        "Café Azul (En Vivo)",
+        "Ann Reed",
         [
-            _track("Mas De Ti", "Don Moen, Paul Wilbur, Aline Barros", "Más De Ti (En Vivo)", 21),
-            _track("Celebrad Al Dios De Amor", "Don Moen, Paul Wilbur, Aline Barros", "Más De Ti (En Vivo)", 22),
+            _track("Cafe Azul", "Ann Reed, Paul Hale, Lina Cole", "Café Azul (En Vivo)", 21),
+            _track("Luz Del Norte Claro", "Ann Reed, Paul Hale, Lina Cole", "Café Azul (En Vivo)", 22),
         ],
     )
     fake_session = SimpleNamespace(
@@ -98,11 +98,11 @@ def test_album_lookup_prefers_candidate_with_local_track_overlap(monkeypatch, cl
     monkeypatch.setattr(albums_api, "library_db", lambda: _FakeAlbumDB(local_tracks))
     monkeypatch.setattr(albums_api, "_serialize_track", _serialize_stub)
 
-    result = albums_api.album_lookup("Don Moen, Paul Wilbur, Aline Barros", "Más De Ti (En Vivo)")
+    result = albums_api.album_lookup("Ann Reed, Paul Hale, Lina Cole", "Café Azul (En Vivo)")
 
     assert result["album"]["id"] == 2
-    assert result["album"]["artist"] == "Don Moen"
-    assert [t["name"] for t in result["tracks"]] == ["Mas De Ti", "Celebrad Al Dios De Amor"]
+    assert result["album"]["artist"] == "Ann Reed"
+    assert [t["name"] for t in result["tracks"]] == ["Cafe Azul", "Luz Del Norte Claro"]
     assert [t["is_local"] for t in result["tracks"]] == [True, True]
     assert [t.get("path") for t in result["tracks"]] == [str(live_a), str(live_b)]
     assert [t.get("local_path") for t in result["tracks"]] == [str(live_a), str(live_b)]
@@ -113,7 +113,7 @@ def test_album_lookup_rejects_weak_match_with_no_track_overlap(monkeypatch, clea
     from tidal_dl.gui.api import albums as albums_api
 
     local_tracks = [
-        {"title": "Mas De Ti", "artist": "Don Moen, Paul Wilbur, Aline Barros", "album": "Más De Ti (En Vivo)", "path": "/music/1.flac"},
+        {"title": "Cafe Azul", "artist": "Ann Reed, Paul Hale, Lina Cole", "album": "Café Azul (En Vivo)", "path": "/music/1.flac"},
     ]
 
     wrong = _album(
@@ -132,7 +132,7 @@ def test_album_lookup_rejects_weak_match_with_no_track_overlap(monkeypatch, clea
     monkeypatch.setattr(albums_api, "_serialize_track", _serialize_stub)
 
     with pytest.raises(HTTPException) as exc:
-        albums_api.album_lookup("Don Moen, Paul Wilbur, Aline Barros", "Más De Ti (En Vivo)")
+        albums_api.album_lookup("Ann Reed, Paul Hale, Lina Cole", "Café Azul (En Vivo)")
 
     assert exc.value.status_code == 404
     assert "confident" in exc.value.detail.lower()
@@ -151,15 +151,15 @@ def test_album_lookup_ignores_empty_normalized_local_titles(monkeypatch, clear_s
     from tidal_dl.gui.api import albums as albums_api
 
     local_tracks = [
-        {"title": "!!!", "artist": "Don Moen", "album": "Más De Ti (En Vivo)", "path": "/music/1.flac"},
+        {"title": "!!!", "artist": "Ann Reed", "album": "Café Azul (En Vivo)", "path": "/music/1.flac"},
     ]
 
     correct = _album(
         2,
-        "Más De Ti (En Vivo)",
-        "Don Moen",
+        "Café Azul (En Vivo)",
+        "Ann Reed",
         [
-            _track("Mas De Ti", "Don Moen", "Más De Ti (En Vivo)", 21),
+            _track("Cafe Azul", "Ann Reed", "Café Azul (En Vivo)", 21),
         ],
     )
     fake_session = SimpleNamespace(
@@ -171,7 +171,7 @@ def test_album_lookup_ignores_empty_normalized_local_titles(monkeypatch, clear_s
     monkeypatch.setattr(albums_api, "library_db", lambda: _FakeAlbumDB(local_tracks))
     monkeypatch.setattr(albums_api, "_serialize_track", _serialize_stub)
 
-    result = albums_api.album_lookup("Don Moen", "Más De Ti (En Vivo)")
+    result = albums_api.album_lookup("Ann Reed", "Café Azul (En Vivo)")
 
     assert result["album"]["id"] == 2
     assert result["missing_count"] == 1
@@ -180,22 +180,22 @@ def test_album_lookup_ignores_empty_normalized_local_titles(monkeypatch, clear_s
 def test_album_lookup_marks_local_when_tidal_album_string_differs(monkeypatch, clear_singletons, tmp_path):
     from tidal_dl.gui.api import albums as albums_api
 
-    live = tmp_path / "Sandy, PAPO" / "Otra Vez" / "Huelepega.flac"
+    live = tmp_path / "Marlo, VINCE" / "Once More" / "Paperlane.flac"
     live.parent.mkdir(parents=True)
     live.write_bytes(b"fLaC")
     local_tracks = [
         {
-            "title": "Huelepega",
-            "artist": "Sandy, PAPO",
-            "album": "Otra Vez",
+            "title": "Paperlane",
+            "artist": "Marlo, VINCE",
+            "album": "Once More",
             "path": str(live),
         },
     ]
     tidal = _album(
         9,
-        "Otra Vez (Explicit)",
-        "Sandy",
-        [_track("Huelepega", "Sandy, PAPO", "Otra Vez (Explicit)", 91)],
+        "Once More (Explicit)",
+        "Marlo",
+        [_track("Paperlane", "Marlo, VINCE", "Once More (Explicit)", 91)],
     )
     fake_session = SimpleNamespace(
         check_login=lambda: True,
@@ -206,7 +206,7 @@ def test_album_lookup_marks_local_when_tidal_album_string_differs(monkeypatch, c
     monkeypatch.setattr(albums_api, "library_db", lambda: _FakeAlbumDB(local_tracks))
     monkeypatch.setattr(albums_api, "_serialize_track", _serialize_stub)
 
-    result = albums_api.album_lookup("Sandy, PAPO", "Otra Vez")
+    result = albums_api.album_lookup("Marlo, VINCE", "Once More")
 
     assert result["tracks"][0]["is_local"] is True
     assert result["tracks"][0]["path"] == str(live)
@@ -222,10 +222,10 @@ def test_album_lookup_does_not_mark_same_title_from_a_different_album(monkeypatc
     other.write_bytes(b"fLaC")
     local_tracks = [
         {
-            "title": "Huelepega",
-            "artist": "Sandy, PAPO",
-            "album": "Otra Vez",
-            "path": "/music/Sandy, PAPO/Otra Vez/Huelepega.flac",
+            "title": "Paperlane",
+            "artist": "Marlo, VINCE",
+            "album": "Once More",
+            "path": "/music/Marlo, VINCE/Once More/Paperlane.flac",
         },
         {
             "title": "Other Song",
@@ -239,7 +239,7 @@ def test_album_lookup_does_not_mark_same_title_from_a_different_album(monkeypatc
         "Hits",
         "Other Artist",
         [
-            _track("Huelepega", "Sandy, PAPO", "Hits", 31),
+            _track("Paperlane", "Marlo, VINCE", "Hits", 31),
             _track("Other Song", "Other Artist", "Hits", 32),
         ],
     )
@@ -252,8 +252,8 @@ def test_album_lookup_does_not_mark_same_title_from_a_different_album(monkeypatc
         data = _serialize_stub(track, _library_db)
         if track.id == 31:
             data["is_local"] = True
-            data["local_path"] = "/music/Sandy, PAPO/Otra Vez/Huelepega.flac"
-            data["path"] = "/music/Sandy, PAPO/Otra Vez/Huelepega.flac"
+            data["local_path"] = "/music/Marlo, VINCE/Once More/Paperlane.flac"
+            data["path"] = "/music/Marlo, VINCE/Once More/Paperlane.flac"
         return data
 
     monkeypatch.setattr(albums_api, "Tidal", lambda: SimpleNamespace(session=fake_session))
@@ -263,9 +263,9 @@ def test_album_lookup_does_not_mark_same_title_from_a_different_album(monkeypatc
     result = albums_api.album_lookup("Other Artist", "Hits")
 
     by_name = {track["name"]: track for track in result["tracks"]}
-    assert by_name["Huelepega"]["is_local"] is False
-    assert by_name["Huelepega"].get("path") in (None, "")
-    assert by_name["Huelepega"].get("local_path") in (None, "")
+    assert by_name["Paperlane"]["is_local"] is False
+    assert by_name["Paperlane"].get("path") in (None, "")
+    assert by_name["Paperlane"].get("local_path") in (None, "")
     assert by_name["Other Song"]["is_local"] is True
     assert by_name["Other Song"]["path"] == str(other)
 
@@ -275,17 +275,17 @@ def test_album_lookup_does_not_stamp_local_when_indexed_file_is_missing(monkeypa
 
     local_tracks = [
         {
-            "title": "Huelepega",
-            "artist": "Sandy, PAPO",
-            "album": "Otra Vez",
-            "path": "/music/does-not-exist/Huelepega.flac",
+            "title": "Paperlane",
+            "artist": "Marlo, VINCE",
+            "album": "Once More",
+            "path": "/music/does-not-exist/Paperlane.flac",
         },
     ]
     tidal = _album(
         9,
-        "Otra Vez",
-        "Sandy",
-        [_track("Huelepega", "Sandy, PAPO", "Otra Vez", 91)],
+        "Once More",
+        "Marlo",
+        [_track("Paperlane", "Marlo, VINCE", "Once More", 91)],
     )
     fake_session = SimpleNamespace(
         check_login=lambda: True,
@@ -296,7 +296,7 @@ def test_album_lookup_does_not_stamp_local_when_indexed_file_is_missing(monkeypa
     monkeypatch.setattr(albums_api, "library_db", lambda: _FakeAlbumDB(local_tracks))
     monkeypatch.setattr(albums_api, "_serialize_track", _serialize_stub)
 
-    result = albums_api.album_lookup("Sandy, PAPO", "Otra Vez")
+    result = albums_api.album_lookup("Marlo, VINCE", "Once More")
 
     track = result["tracks"][0]
     assert track["is_local"] is False
@@ -309,22 +309,22 @@ def test_album_lookup_does_not_stamp_local_when_indexed_file_is_missing(monkeypa
 def test_album_lookup_stamps_local_only_when_file_exists(monkeypatch, clear_singletons, tmp_path):
     from tidal_dl.gui.api import albums as albums_api
 
-    live = tmp_path / "Sandy, PAPO" / "Otra Vez" / "Huelepega.flac"
+    live = tmp_path / "Marlo, VINCE" / "Once More" / "Paperlane.flac"
     live.parent.mkdir(parents=True)
     live.write_bytes(b"fLaC")
     local_tracks = [
         {
-            "title": "Huelepega",
-            "artist": "Sandy, PAPO",
-            "album": "Otra Vez",
+            "title": "Paperlane",
+            "artist": "Marlo, VINCE",
+            "album": "Once More",
             "path": str(live),
         },
     ]
     tidal = _album(
         9,
-        "Otra Vez",
-        "Sandy",
-        [_track("Huelepega", "Sandy, PAPO", "Otra Vez", 91)],
+        "Once More",
+        "Marlo",
+        [_track("Paperlane", "Marlo, VINCE", "Once More", 91)],
     )
     fake_session = SimpleNamespace(
         check_login=lambda: True,
@@ -335,7 +335,7 @@ def test_album_lookup_stamps_local_only_when_file_exists(monkeypatch, clear_sing
     monkeypatch.setattr(albums_api, "library_db", lambda: _FakeAlbumDB(local_tracks))
     monkeypatch.setattr(albums_api, "_serialize_track", _serialize_stub)
 
-    result = albums_api.album_lookup("Sandy, PAPO", "Otra Vez")
+    result = albums_api.album_lookup("Marlo, VINCE", "Once More")
 
     track = result["tracks"][0]
     assert track["is_local"] is True

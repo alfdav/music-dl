@@ -44,26 +44,26 @@ class TestLibraryTracks:
         db = LibraryDB(tmp_path / "library.db")
         db.open()
         remastered = (
-            "/music/Carlos Vives/"
-            "Clásicos de la Provincia 30 Años (Remastered & Expanded)/"
-            "La gota fría (Remastered 30 años).flac"
+            "/music/Mateo Rios/"
+            "Clásicos de la Comarca 30 Años (Remastered & Expanded)/"
+            "La brisa fría (Remastered 30 años).flac"
         )
         db.record(
             remastered,
             status="tagged",
-            artist="Carlos Vives",
-            title="La gota fría (Remastered 30 años)",
-            album="Clásicos de la Provincia 30 Años (Remastered & Expanded)",
+            artist="Mateo Rios",
+            title="La brisa fría (Remastered 30 años)",
+            album="Clásicos de la Comarca 30 Años (Remastered & Expanded)",
             quality="44100Hz/24bit",
             fmt="FLAC",
             codec="flac",
         )
         db.record(
-            "/music/Carlos Vives/Clasicos de la Provincia/Carlos Vives - La Gota Fria.flac",
+            "/music/Mateo Rios/Clasicos de la Comarca/Mateo Rios - La Brisa Fria.flac",
             status="tagged",
-            artist="Carlos Vives",
-            title="La Gota Fria",
-            album="Clasicos de la Provincia",
+            artist="Mateo Rios",
+            title="La Brisa Fria",
+            album="Clasicos de la Comarca",
             quality="44100Hz/16bit",
             fmt="FLAC",
             codec="flac",
@@ -72,18 +72,18 @@ class TestLibraryTracks:
         monkeypatch.setattr(library_api, "library_db", lambda: db)
 
         try:
-            for query in ("Fria", "gota fria"):
+            for query in ("Fria", "brisa fria"):
                 payload = library_api.library(sort="title", limit=50, offset=0, q=query)
                 by_name = {track["name"]: track for track in payload["tracks"]}
-                remaster = by_name.get("La gota fría (Remastered 30 años)")
+                remaster = by_name.get("La brisa fría (Remastered 30 años)")
                 assert remaster is not None, query
                 assert remaster["album"] == (
-                    "Clásicos de la Provincia 30 Años (Remastered & Expanded)"
+                    "Clásicos de la Comarca 30 Años (Remastered & Expanded)"
                 )
                 assert remaster["quality"] == "44100Hz/24bit"
-                short = by_name.get("La Gota Fria")
+                short = by_name.get("La Brisa Fria")
                 assert short is not None, query
-                assert short["album"] == "Clasicos de la Provincia"
+                assert short["album"] == "Clasicos de la Comarca"
                 assert short["quality"] == "44100Hz/16bit"
         finally:
             db.close()

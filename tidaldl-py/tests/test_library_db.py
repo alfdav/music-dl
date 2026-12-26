@@ -560,37 +560,37 @@ class TestPagination:
 
     def test_tracks_page_search_folds_accents(self, db):
         remastered = (
-            "/music/Carlos Vives/"
-            "Clásicos de la Provincia 30 Años (Remastered & Expanded)/"
-            "La gota fría (Remastered 30 años).flac"
+            "/music/Mateo Rios/"
+            "Clásicos de la Comarca 30 Años (Remastered & Expanded)/"
+            "La brisa fría (Remastered 30 años).flac"
         )
         db.record(
             remastered,
             status="tagged",
-            artist="Carlos Vives",
-            title="La gota fría (Remastered 30 años)",
-            album="Clásicos de la Provincia 30 Años (Remastered & Expanded)",
+            artist="Mateo Rios",
+            title="La brisa fría (Remastered 30 años)",
+            album="Clásicos de la Comarca 30 Años (Remastered & Expanded)",
             quality="44100Hz/24bit",
             fmt="FLAC",
             codec="flac",
         )
         db.record(
-            "/music/Carlos Vives/Clasicos de la Provincia/Carlos Vives - La Gota Fria.flac",
+            "/music/Mateo Rios/Clasicos de la Comarca/Mateo Rios - La Brisa Fria.flac",
             status="tagged",
-            artist="Carlos Vives",
-            title="La Gota Fria",
-            album="Clasicos de la Provincia",
+            artist="Mateo Rios",
+            title="La Brisa Fria",
+            album="Clasicos de la Comarca",
             quality="44100Hz/16bit",
             fmt="FLAC",
             codec="flac",
         )
         db.commit()
 
-        for query in ("Fria", "gota fria"):
+        for query in ("Fria", "brisa fria"):
             rows, total = db.tracks_page(query=query, limit=50, offset=0)
             titles = [row["title"] for row in rows]
             assert total == 2, query
-            assert "La gota fría (Remastered 30 años)" in titles, query
+            assert "La brisa fría (Remastered 30 años)" in titles, query
 
     def test_artists_page(self, db):
         self._seed(db)
@@ -1038,7 +1038,7 @@ class TestMigration:
         assert "audio_digest" in cols
         assert "audio_digest_kind" in cols
         assert "stream_audio_digest" in cols
-        assert LibraryDB._SCHEMA_VERSION == 18
+        assert LibraryDB._SCHEMA_VERSION == 19
         assert (
             db._conn.execute("PRAGMA user_version").fetchone()[0]
             == LibraryDB._SCHEMA_VERSION
@@ -1231,6 +1231,26 @@ class TestMigration:
             assert row2["stream_audio_digest"] is None
         finally:
             db2.close()
+
+    def test_v18_to_v19_clears_release_cards_for_one_regroup(self, tmp_path):
+        """The same-album rule changes cards, so warm stamps must not survive."""
+        db = LibraryDB(tmp_path / "v18.db")
+        db.open()
+        db.record("/music/a.flac", status="tagged", artist="Artist", title="Song", album="Album")
+        db._conn.execute("UPDATE scanned SET release_id = 'release:old'")
+        db._conn.execute(
+            "INSERT INTO release_stamps (release_id, name, member_titles_json) VALUES ('release:old', 'Album', '[]')"
+        )
+        db._conn.execute("PRAGMA user_version = 18")
+        db.commit()
+        db.close()
+
+        db.open()
+        try:
+            assert db.get("/music/a.flac")["release_id"] is None
+            assert db._conn.execute("SELECT count(*) FROM release_stamps").fetchone()[0] == 0
+        finally:
+            db.close()
 
     def test_v15_to_v16_clears_release_stamps_and_release_ids(self, tmp_path):
         """Signature v3 invalidates warm release cards; migration forces full regroup."""

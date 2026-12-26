@@ -98,7 +98,7 @@ def _path_key_or_none(path: object) -> str | None:
 class LibraryDBCore:
     """Thin wrapper around a SQLite scan ledger."""
 
-    _SCHEMA_VERSION = 18
+    _SCHEMA_VERSION = 19
 
     def __init__(self, db_path: pathlib.Path) -> None:
         self._path = db_path
@@ -651,6 +651,11 @@ class LibraryDBCore:
         # v16 → v18: older signatures ignore folders and need no album_pair.
         if prior_version in (16, 17):
             self._backfill_album_pairs()
+
+        # v18 → v19: folders of one album now share a card, so regroup once.
+        if prior_version < 19:
+            self._conn.execute("DELETE FROM release_stamps")
+            self._conn.execute("UPDATE scanned SET release_id = NULL")
 
     def _backfill_album_pairs(self) -> None:
         """Name the albums of saved Grouping Decisions while their signatures still match."""

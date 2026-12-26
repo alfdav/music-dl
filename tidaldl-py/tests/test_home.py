@@ -269,7 +269,7 @@ def test_home_stats_this_week_with_recent_plays(db):
     now = int(time.time())
     old = now - 30 * 86400  # 30 days ago
 
-    db.record("a.flac", status="tagged", artist="Linkin Park", title="Numb",
+    db.record("a.flac", status="tagged", artist="Harbor Lane", title="Numb",
               album="Meteora", duration=200, genre="Rock")
     db.record("b.flac", status="tagged", artist="Deftones", title="Change",
               album="White Pony", duration=300, genre="Alt Rock")
@@ -278,7 +278,7 @@ def test_home_stats_this_week_with_recent_plays(db):
     for _ in range(50):
         db._conn.execute(
             "INSERT INTO play_events (path, artist, genre, duration, played_at) VALUES (?,?,?,?,?)",
-            ("a.flac", "Linkin Park", "Rock", 200, old),
+            ("a.flac", "Harbor Lane", "Rock", 200, old),
         )
     for _ in range(8):
         db._conn.execute(
@@ -289,7 +289,7 @@ def test_home_stats_this_week_with_recent_plays(db):
 
     stats = db.home_stats()
 
-    assert stats["top_artist"]["name"] == "Linkin Park"
+    assert stats["top_artist"]["name"] == "Harbor Lane"
     assert stats["top_artist"]["play_count"] == 50
 
     assert stats["this_week"]["total_plays"] == 8
@@ -305,14 +305,14 @@ def test_home_stats_this_week_empty_when_no_recent(db):
     now = int(time.time())
     old = now - 30 * 86400
 
-    db.record("a.flac", status="tagged", artist="Linkin Park", title="Numb",
+    db.record("a.flac", status="tagged", artist="Harbor Lane", title="Numb",
               album="Meteora", duration=200, genre="Rock")
     db.commit()
 
     for _ in range(10):
         db._conn.execute(
             "INSERT INTO play_events (path, artist, genre, duration, played_at) VALUES (?,?,?,?,?)",
-            ("a.flac", "Linkin Park", "Rock", 200, old),
+            ("a.flac", "Harbor Lane", "Rock", 200, old),
         )
     db.commit()
 

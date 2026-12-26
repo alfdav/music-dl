@@ -223,7 +223,7 @@ TIDAL_CDN_HOSTS  = {"audio.tidal.com", "sp-ad-cf.audio.tidal.com", ...}
 
 ## 7. Database Schema
 
-SQLite at `~/.config/music-dl/library.db`. Schema version 18, WAL mode, and a
+SQLite at `~/.config/music-dl/library.db`. Schema version 19, WAL mode, and a
 5-second busy timeout.
 
 ### Tables
@@ -394,6 +394,7 @@ Additive only. `open()` reads SQLite's native `PRAGMA user_version`: any databas
 14. **v14 → v15**: Add nullable `stream_audio_digest` so verify can keep a tag-stripped BLAKE2b beside a Tier-0 `flac_md5` without clobbering it
 15. **v15 → v16**: Clear `release_stamps` and set `scanned.release_id = NULL` so the version-3 album grouping signature forces one full regroup. Also clear `stream_audio_digest` and legacy `stream_blake2b` primary digests because stream hashing gained a domain separator; `flac_md5` and other primary digest kinds survive unchanged. This resets derived cache and stamp state only; user data, scanned rows, and grouping decisions are untouched
 16. **v16 → v18**: Add `album_pair` and `decided_at` to `album_grouping_assessments` so a grouping decision survives a folder change. Fill in `album_pair` for decisions whose signatures still match the library. Version 17 is skipped because unreleased builds used it for different columns
+17. **v18 → v19**: Clear `release_stamps` and set `scanned.release_id = NULL` so the same-album grouping rule forces one full regroup. This resets derived card state only; user data, scanned rows, and grouping decisions are untouched
 17. **Late additions**: Add `cover_url` and `quality` to `download_history`
 18. **Download jobs and favorites**: Create their tables and lookup indexes when absent
 
@@ -737,9 +738,11 @@ class BaseConfig(Generic[ConfigModelT]):
 | `playlist_sync_plex_server_prefix` | str | `""` | Path prefix Plex sees for those files |
 | `playlist_sync_plex_scan_timeout_sec` | int | `600` | Seconds to wait for one scanned file to appear |
 
-Nothing schedules a cycle yet, and there is no API route or UI for one. `music-dl playlist-sync --dry-run` runs one cycle by hand. It forces `dry_run` on whatever the settings say, so it never downloads from Tidal and never writes to Plex. The only file it writes is the sync ledger, `playlist_sync.db` in the config folder. It prints one line per planned change (`would download:`, `would add:`, `would remove:`) and exits `0`, or `2` if the cycle halted. Without `--dry-run` the command refuses to run and exits `2`. `music-dl sync` is a different, interactive command and ignores these settings.
+Nothing schedules a cycle yet, and there is no API route or UI for one. `music-dl playlist-sync --dry-run` runs one cycle by hand. It forces `dry_run` on whatever the settings say, so it never downloads from Tidal and never writes to Plex. The files it writes are the sync ledger, `playlist_sync.db` in the config folder, and its lock file. It prints one line per planned change (`would download:`, `would add:`, `would remove:`) and exits `0`, or `2` if the cycle halted. Without `--dry-run` the command refuses to run and exits `2`. `music-dl sync` is a different, interactive command and ignores these settings.
 
 When the same recording shows up twice in one source playlist, the second copy is reported as `duplicate_in_source` and marked for review. It is not planned as a second Plex add or a second download.
+
+A cycle holds an exclusive lock on `playlist_sync.db.lock` beside the ledger. A second cycle that starts while one holds the lock stops with `halted_reason="already_running"` and does no work. The daily cap is reserved in the ledger before a download starts, and the ledger writes `queued` only when the row still has the status the cycle read. Opening a legacy ledger rebuilds `tracks` with the status CHECK constraint.
 
 ### Download share check
 
