@@ -6,12 +6,16 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query, Request
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 
 from tidal_dl.config import Settings, Tidal
 from tidal_dl.helper.local_log import record_stream_failure
 
 router = APIRouter()
+
+
+class _StorageOfflineError(Exception):
+    """A library song's configured music folder is not reachable."""
 
 
 def get_download_paths() -> list[str]:
@@ -51,6 +55,7 @@ def _resolve_on_disk_audio(path: str, allowed: list[str]) -> Path | None:
 
 def _resolve_local_playback_path(path: str):
     from tidal_dl.gui.api.library import (
+        _library_path_storage_offline,
         _library_row_under_roots,
         _path_in_library,
         _trusted_library_path,
@@ -94,6 +99,9 @@ def _resolve_local_playback_path(path: str):
         if resolution.kind == "ok" and resolution.path is not None:
             return resolution.path
 
+    if _library_path_storage_offline(path, allowed):
+        raise _StorageOfflineError
+
     if not _library_row_under_roots(path):
         raise HTTPException(status_code=403, detail="Access denied")
 
@@ -116,6 +124,8 @@ def serve_local_file(path: str = Query(..., description="Absolute path to audio 
     """Serve a local audio file. Path must be within a configured download directory."""
     try:
         validated_path = _resolve_local_playback_path(path)
+    except _StorageOfflineError:
+        return JSONResponse(status_code=503, content={"reason": "storage_offline"})
     except HTTPException as exc:
         error_type = {
             400: "invalid_path",
