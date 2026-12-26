@@ -4,7 +4,7 @@
 The diff is `git diff <base>...HEAD` where base defaults to `git merge-base HEAD
 origin/master` (falling back to `master`). Each reviewer receives the same prompt:
 repository guidance pointer, the ponytail over-engineering lens, and the diff (capped
-at 100 KB).
+at 100,000 characters).
 
 Reviewers run in parallel and pass when their output has a standalone `PASS` line and
 no finding lines (`path:line: ...`); any other output blocks the push. The round count
@@ -126,9 +126,7 @@ def load_state(path: Path) -> dict:
 
 def save_state(path: Path, branch: str, rounds: int, head: str) -> None:
     payload = json.dumps({"branch": branch, "rounds": rounds, "head": head}) + "\n"
-    temp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
-    temp.write_text(payload, encoding="utf-8")
-    os.replace(temp, path)
+    path.write_text(payload, encoding="utf-8")
 
 
 def state_rounds(state: dict) -> int:
@@ -141,10 +139,10 @@ def state_rounds(state: dict) -> int:
 FINDING_RE = re.compile(r"^\s*\S+:\d+:")
 
 
-def build_prompt(base: str, diff: str, truncated: bool, total_bytes: int) -> str:
+def build_prompt(base: str, diff: str, truncated: bool, total_chars: int) -> str:
     note = ""
     if truncated:
-        note = f"\n(diff truncated at {DIFF_LIMIT} bytes of {total_bytes} bytes)\n"
+        note = f"\n(diff truncated at {DIFF_LIMIT} characters of {total_chars} characters)\n"
     return f"{LENS}{note}\nDiff for `{base}...HEAD`:\n\n```diff\n{diff}\n```\n"
 
 
@@ -173,10 +171,7 @@ def run_reviewer(name: str, command: str, repo: Path, prompt: str, prompt_file: 
             os.killpg(proc.pid, signal.SIGKILL)
         except OSError:
             pass
-        try:
-            proc.communicate(timeout=5)
-        except (subprocess.TimeoutExpired, OSError):
-            pass
+        proc.wait()
         return name, None, f"timed out after {REVIEW_TIMEOUT}s"
     output = stdout.strip()
     if proc.returncode != 0:
@@ -243,11 +238,11 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     save_state(state_path, branch, rounds, head)
 
-    total_bytes = len(diff.encode("utf-8"))
-    truncated = total_bytes > DIFF_LIMIT
+    total_chars = len(diff)
+    truncated = total_chars > DIFF_LIMIT
     if truncated:
-        diff = diff.encode("utf-8")[:DIFF_LIMIT].decode("utf-8", errors="ignore")
-    prompt = build_prompt(base, diff, truncated, total_bytes)
+        diff = diff[:DIFF_LIMIT]
+    prompt = build_prompt(base, diff, truncated, total_chars)
 
     with tempfile.NamedTemporaryFile(
         "w", suffix=".md", prefix="pre-merge-review-", delete=False, encoding="utf-8"
