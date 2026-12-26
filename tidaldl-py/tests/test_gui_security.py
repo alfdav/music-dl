@@ -291,7 +291,7 @@ class TestPathValidation:
         from tidal_dl.helper.library_db import LibraryDB
 
         root = tmp_path / "Music"
-        audio = root / "Alizée" / "song.wav"
+        audio = root / "Marée" / "song.wav"
         audio.parent.mkdir(parents=True)
         audio.write_bytes(b"RIFF")
         nfc = str(audio)
@@ -299,7 +299,7 @@ class TestPathValidation:
         assert nfc != nfd
         db = LibraryDB(tmp_path / "library.db")
         db.open()
-        db.record(nfc, status="tagged", artist="Alizée", title="Song", album="LP")
+        db.record(nfc, status="tagged", artist="Marée", title="Song", album="LP")
         db.commit()
         db.close()
 

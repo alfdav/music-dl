@@ -6,15 +6,15 @@ from tidal_dl.helper.path import resolve_library_relative, resolve_live_library_
 
 
 def test_resolves_into_existing_artist_prefixed_album_folder(tmp_path: Path) -> None:
-    artist = tmp_path / "Carlos Vives"
-    (artist / "Carlos Vives - Clasicos de la Provincia").mkdir(parents=True)
+    artist = tmp_path / "Mateo Rios"
+    (artist / "Mateo Rios - Clasicos de la Comarca").mkdir(parents=True)
 
     result = resolve_library_relative(
         tmp_path,
-        "Carlos Vives/Clásicos de la Provincia/La gota fría",
+        "Mateo Rios/Clásicos de la Comarca/La brisa fría",
     )
 
-    assert result == "Carlos Vives/Carlos Vives - Clasicos de la Provincia/La gota fría"
+    assert result == "Mateo Rios/Mateo Rios - Clasicos de la Comarca/La brisa fría"
 
 
 def test_root_codec_folder_without_artist_prefix_is_not_reused(tmp_path: Path) -> None:
@@ -22,125 +22,125 @@ def test_root_codec_folder_without_artist_prefix_is_not_reused(tmp_path: Path) -
 
     result = resolve_library_relative(
         tmp_path,
-        "Billy Idol/Greatest Hits/White Wedding",
+        "Danny Frost/Greatest Hits/Winter Garden",
     )
 
-    assert result == "Billy Idol/Greatest Hits/White Wedding"
+    assert result == "Danny Frost/Greatest Hits/Winter Garden"
 
 
 def test_resolves_into_existing_root_artist_album_flac_folder(tmp_path: Path) -> None:
-    (tmp_path / "Billy Idol - Greatest Hits [FLAC]").mkdir()
+    (tmp_path / "Danny Frost - Greatest Hits [FLAC]").mkdir()
 
     result = resolve_library_relative(
         tmp_path,
-        "Billy Idol/Greatest Hits/White Wedding",
+        "Danny Frost/Greatest Hits/Winter Garden",
     )
 
-    assert result == "Billy Idol - Greatest Hits [FLAC]/White Wedding"
+    assert result == "Danny Frost - Greatest Hits [FLAC]/Winter Garden"
 
 
 def test_remastered_edition_does_not_collapse_into_original(tmp_path: Path) -> None:
-    artist = tmp_path / "Carlos Vives"
-    (artist / "Clasicos de la Provincia").mkdir(parents=True)
-    (artist / "Carlos Vives - Clasicos de la Provincia").mkdir()
+    artist = tmp_path / "Mateo Rios"
+    (artist / "Clasicos de la Comarca").mkdir(parents=True)
+    (artist / "Mateo Rios - Clasicos de la Comarca").mkdir()
 
     result = resolve_library_relative(
         tmp_path,
-        "Carlos Vives/Clásicos de la Provincia 30 Años (Remastered & Expanded)"
-        "/La gota fría (Remastered 30 años)",
+        "Mateo Rios/Clásicos de la Comarca 30 Años (Remastered & Expanded)"
+        "/La brisa fría (Remastered 30 años)",
     )
 
     assert result == (
-        "Carlos Vives/Clásicos de la Provincia 30 Años (Remastered & Expanded)"
-        "/La gota fría (Remastered 30 años)"
+        "Mateo Rios/Clásicos de la Comarca 30 Años (Remastered & Expanded)"
+        "/La brisa fría (Remastered 30 años)"
     )
 
 
 def test_flattened_codec_folder_is_not_minted(tmp_path: Path) -> None:
     result = resolve_library_relative(
         tmp_path,
-        "Billy Idol - Greatest Hits [FLAC]/White Wedding",
+        "Danny Frost - Greatest Hits [FLAC]/Winter Garden",
     )
 
-    assert result == "Billy Idol/Greatest Hits/White Wedding"
+    assert result == "Danny Frost/Greatest Hits/Winter Garden"
     assert "[FLAC]" not in result
-    assert not result.startswith("Billy Idol - ")
+    assert not result.startswith("Danny Frost - ")
 
 
 def test_artist_prefixed_album_folder_is_not_minted(tmp_path: Path) -> None:
     result = resolve_library_relative(
         tmp_path,
-        "Carlos Vives/Carlos Vives - Clasicos de la Provincia/La gota fría",
+        "Mateo Rios/Mateo Rios - Clasicos de la Comarca/La brisa fría",
     )
 
-    assert result == "Carlos Vives/Clasicos de la Provincia/La gota fría"
+    assert result == "Mateo Rios/Clasicos de la Comarca/La brisa fría"
 
 
 def test_accent_folded_sibling_is_reused(tmp_path: Path) -> None:
-    (tmp_path / "Carlos Vives" / "Clasicos de la Provincia").mkdir(parents=True)
+    (tmp_path / "Mateo Rios" / "Clasicos de la Comarca").mkdir(parents=True)
 
     result = resolve_library_relative(
         tmp_path,
-        "Carlos Vives/Clásicos de la Provincia/La gota fría",
+        "Mateo Rios/Clásicos de la Comarca/La brisa fría",
     )
 
-    assert result == "Carlos Vives/Clasicos de la Provincia/La gota fría"
+    assert result == "Mateo Rios/Clasicos de la Comarca/La brisa fría"
 
 
 def test_playlist_layout_is_left_alone(tmp_path: Path) -> None:
-    relative = "Playlists/Road Trip/01. Billy Idol - White Wedding"
+    relative = "Playlists/Road Trip/01. Danny Frost - Winter Garden"
 
     assert resolve_library_relative(tmp_path, relative) == relative
 
 
 def test_cd_subdir_is_kept_when_reusing_legacy_album(tmp_path: Path) -> None:
-    (tmp_path / "Billy Idol - Greatest Hits [FLAC]").mkdir()
+    (tmp_path / "Danny Frost - Greatest Hits [FLAC]").mkdir()
 
     result = resolve_library_relative(
         tmp_path,
-        "Billy Idol/Greatest Hits/CD1/White Wedding",
+        "Danny Frost/Greatest Hits/CD1/Winter Garden",
     )
 
-    assert result == "Billy Idol - Greatest Hits [FLAC]/CD1/White Wedding"
+    assert result == "Danny Frost - Greatest Hits [FLAC]/CD1/Winter Garden"
 
 
 def test_flat_album_with_disc_reuses_existing_root_folder(tmp_path: Path) -> None:
-    (tmp_path / "Billy Idol - Greatest Hits [FLAC]").mkdir()
+    (tmp_path / "Danny Frost - Greatest Hits [FLAC]").mkdir()
 
     result = resolve_library_relative(
         tmp_path,
-        "Billy Idol - Greatest Hits [FLAC]/CD1/White Wedding",
+        "Danny Frost - Greatest Hits [FLAC]/CD1/Winter Garden",
     )
 
-    assert result == "Billy Idol - Greatest Hits [FLAC]/CD1/White Wedding"
+    assert result == "Danny Frost - Greatest Hits [FLAC]/CD1/Winter Garden"
 
 
 def test_flat_album_with_disc_is_not_minted(tmp_path: Path) -> None:
     result = resolve_library_relative(
         tmp_path,
-        "Billy Idol - Greatest Hits [FLAC]/CD1/White Wedding",
+        "Danny Frost - Greatest Hits [FLAC]/CD1/Winter Garden",
     )
 
-    assert result == "Billy Idol/Greatest Hits/CD1/White Wedding"
+    assert result == "Danny Frost/Greatest Hits/CD1/Winter Garden"
     assert "[FLAC]" not in result
-    assert not result.startswith("Billy Idol - ")
+    assert not result.startswith("Danny Frost - ")
 
 
 def test_prefers_bare_sibling_over_prefixed_when_both_exist(tmp_path: Path) -> None:
-    artist = tmp_path / "Carlos Vives"
-    (artist / "Clasicos de la Provincia").mkdir(parents=True)
-    (artist / "Carlos Vives - Clasicos de la Provincia").mkdir()
+    artist = tmp_path / "Mateo Rios"
+    (artist / "Clasicos de la Comarca").mkdir(parents=True)
+    (artist / "Mateo Rios - Clasicos de la Comarca").mkdir()
 
     result = resolve_library_relative(
         tmp_path,
-        "Carlos Vives/Clásicos de la Provincia/La gota fría",
+        "Mateo Rios/Clásicos de la Comarca/La brisa fría",
     )
 
-    assert result == "Carlos Vives/Clasicos de la Provincia/La gota fría"
+    assert result == "Mateo Rios/Clasicos de la Comarca/La brisa fría"
 
 
 def test_mix_layout_is_left_alone(tmp_path: Path) -> None:
-    relative = "Mix/My Mix/Billy Idol - White Wedding"
+    relative = "Mix/My Mix/Danny Frost - Winter Garden"
 
     assert resolve_library_relative(tmp_path, relative) == relative
 

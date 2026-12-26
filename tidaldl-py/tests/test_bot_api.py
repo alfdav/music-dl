@@ -235,7 +235,7 @@ class TestStreamTokens:
         monkeypatch.setenv("MUSIC_DL_BOT_TOKEN", TEST_TOKEN)
         import tidal_dl.gui.security as sec
 
-        secret_path = "/Users/hackbook/Music/secret_album/track.flac"
+        secret_path = "/Users/example/Music/secret_album/track.flac"
         token = sec.sign_bot_stream_token({"kind": "local", "path": secret_path})
         blob = base64.urlsafe_b64decode(token)
         assert secret_path.encode() not in blob
