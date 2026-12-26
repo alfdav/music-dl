@@ -64,7 +64,7 @@ function _playableLocalPathForTest(track) {
 }
 
 function loadPlayTrack(audio, state, opts = {}) {
-  const functionSource = playerSource.split('function playTrack(track, startAt) {')[1]
+  const functionSource = playerSource.split('function playTrack(track, startAt, source) {')[1]
     .split('\nfunction updateNowPlaying(track) {')[0];
 
   if (!functionSource) throw new Error('playTrack function not found');
@@ -89,8 +89,9 @@ function loadPlayTrack(audio, state, opts = {}) {
     'highlightPlayingTrack',
     'updatePlayerHeart',
     '_saveQueue',
-    `let _lastPlaybackTime = 0;\nfunction playTrack(track, startAt) {${functionSource}\nreturn playTrack;`,
-  )(audio, state, track => track?.local_path || track?.path || null, _playableLocalPathForTest, opts.resetPlayCount || noop, opts.playCountTrack || null, opts.cancelStorageWait || noop, opts.startStallWatch || noop, noop, noop, opts.updatePlayButton || noop, noop, noop, noop, noop, noop, noop, noop, noop);
+    '_finishPlay',
+    `let _lastPlaybackTime = 0;\nfunction playTrack(track, startAt, source) {${functionSource}\nreturn playTrack;`,
+  )(audio, state, track => track?.local_path || track?.path || null, _playableLocalPathForTest, opts.resetPlayCount || noop, opts.playCountTrack || null, opts.cancelStorageWait || noop, opts.startStallWatch || noop, noop, noop, opts.updatePlayButton || noop, noop, noop, noop, noop, noop, noop, noop, opts.finishPlay || noop);
 }
 
 function loadPreloadNext(state) {
@@ -270,7 +271,7 @@ function loadUpgradeQualityJump(qualityTitle) {
   )(qualityTitle);
 }
 
-function loadWebUpdateCheck(updater, response, renderPanel) {
+function loadWebUpdateCheck(updater, response, renderPanel, extras = {}) {
   const helperSource = playerSource.match(
     /function _checkWebUpdate\(\) \{[\s\S]*?\n\}/,
   );
@@ -293,14 +294,14 @@ function loadWebUpdateCheck(updater, response, renderPanel) {
   )(
     updater,
     () => Promise.resolve(response),
-    { querySelector: () => null },
+    extras.document || { querySelector: () => null },
     () => false,
     renderPanel,
     noop,
-    noop,
-    noop,
-    noop,
-    noop,
+    extras.h || noop,
+    extras.textEl || noop,
+    extras._openExternal || noop,
+    extras.toastSticky || noop,
   );
 }
 
@@ -478,6 +479,89 @@ function loadRecentSync(recentlyPlayed, api) {
   );
 }
 
+function makePlayStore() {
+  const data = {};
+  return {
+    getItem: key => (key in data ? data[key] : null),
+    setItem: (key, value) => { data[key] = String(value); },
+  };
+}
+
+function loadPlayLogging(opts = {}) {
+  const start = playerSource.indexOf('let _playCountLogged = false;');
+  const end = playerSource.indexOf('function _tickPlayCount()');
+  if (start < 0 || end < 0) throw new Error('play logging helpers not found');
+
+  const store = opts.localStorage || makePlayStore();
+  let uuidSeq = 0;
+  const cryptoStub = opts.crypto || { randomUUID: () => `uuid-${++uuidSeq}` };
+  let secret = 'secret-1';
+  const audioStub = opts.audio || { played: { length: 0 } };
+  const stateStub = opts.state || { queueSource: 'other', shuffle: false };
+  const log = new Function(
+    'fetch',
+    'localStorage',
+    'crypto',
+    'ensureUiSecret',
+    'refreshCsrfToken',
+    'Date',
+    'audio',
+    'state',
+    'CSRF_TOKEN',
+    '_cookieUiSecret',
+    `${playerSource.slice(start, end)}
+     return {
+       _resetPlayCount, _logPlayEvent, _playPayload, _readPendingPlays, _flushPendingPlays,
+       _finishPlay, _skipPayload,
+       _setPlayFailed: value => { _playFailed = value; },
+     };`,
+  )(
+    opts.fetch || (async () => ({ ok: true, status: 204 })),
+    store,
+    cryptoStub,
+    async () => secret,
+    async () => { secret = 'secret-2'; return secret; },
+    { now: () => (opts.now || 1700000000) * 1000 },
+    audioStub,
+    stateStub,
+    opts.csrfToken || '',
+    opts.cookieUiSecret || (() => ''),
+  );
+  return { ...log, store, audio: audioStub, state: stateStub };
+}
+
+function loadEndedHandler(deps = {}) {
+  const start = playerSource.indexOf("audio.addEventListener('ended', () => {");
+  const end = playerSource.indexOf("\n\naudio.addEventListener('pause'", start);
+  if (start < 0 || end < 0) throw new Error('ended handler not found');
+  const block = playerSource.slice(start, end);
+  const arrow = block.slice(block.indexOf('() => {'), block.lastIndexOf(');'));
+  return new Function(
+    'state',
+    '_playCountTrack',
+    '_logPlayEvent',
+    '_finishPlay',
+    'playTrack',
+    'btnNext',
+    'updatePlayButton',
+    'progressFill',
+    'timeElapsed',
+    'localStorage',
+    `return ${arrow};`,
+  )(
+    deps.state || { queue: [], queueIndex: 0, repeat: 'off', playing: true },
+    deps.playCountTrack || null,
+    deps.logPlayEvent || (() => {}),
+    deps.finishPlay || (() => {}),
+    deps.playTrack || (() => {}),
+    deps.btnNext || { click: () => {} },
+    deps.updatePlayButton || (() => {}),
+    deps.progressFill || { style: {} },
+    deps.timeElapsed || { textContent: '' },
+    deps.localStorage || makePlayStore(),
+  );
+}
+
 describe('player onboarding decisions', () => {
   test('blocks only when scan paths are missing', () => {
     const { _setupMustBlock } = loadDecisionHelpers();
@@ -552,6 +636,213 @@ describe('web update decisions', () => {
 
     expect(updater.webUpdate).toBe(response);
     expect(renderedWith).toBe(settingsEl);
+  });
+
+  test('browser update message keeps the View button', async () => {
+    const updater = { settingsEl: null, webUpdate: null };
+    const response = {
+      current_version: '1.6.9',
+      latest_version: '1.7.0',
+      update_available: true,
+      release_url: 'https://example.test/releases/v1.7.0',
+    };
+    const shown = [];
+    let openedUrl = null;
+    const check = loadWebUpdateCheck(updater, response, () => {}, {
+      h: makeFakeEl,
+      textEl: makeFakeTextEl,
+      toastSticky: el => { shown.push(el); return el; },
+      _openExternal: url => { openedUrl = url; },
+    });
+
+    await check();
+
+    expect(shown).toHaveLength(1);
+    const labels = shown[0].children.filter(c => c.tag === 'button').map(b => b.textContent);
+    expect(labels).toEqual(['View', '\u00d7']);
+    shown[0].children.find(c => c.textContent === 'View').click();
+    expect(openedUrl).toBe('https://example.test/releases/v1.7.0');
+  });
+});
+
+function makeFakeEl(tag, attrs = {}) {
+  return {
+    tag,
+    className: attrs.className || '',
+    textContent: '',
+    children: [],
+    listeners: {},
+    removed: false,
+    appendChild(child) { this.children.push(child); return child; },
+    addEventListener(type, fn) { this.listeners[type] = fn; },
+    remove() { this.removed = true; },
+    click(ev) {
+      if (this.listeners.click) this.listeners.click(ev || { stopPropagation() {} });
+    },
+  };
+}
+
+function makeFakeTextEl(tag, text, className) {
+  const el = makeFakeEl(tag, { className });
+  el.textContent = text;
+  return el;
+}
+
+function loadDesktopUpdateToast(updater, installUpdate) {
+  const helperSource = playerSource.match(
+    /function _desktopUpdatePrompt\(us, laterVersion\) \{[\s\S]*?\n\}\n\nfunction _renderDesktopUpdateToast\(us\) \{[\s\S]*?\n\}/,
+  );
+  if (!helperSource) throw new Error('Desktop update toast helpers not found');
+
+  const shown = [];
+  const render = new Function(
+    '_updater',
+    'h',
+    'textEl',
+    'toastSticky',
+    'installUpdate',
+    `${helperSource[0]}\nreturn _renderDesktopUpdateToast;`,
+  )(
+    updater,
+    makeFakeEl,
+    makeFakeTextEl,
+    el => { shown.push(el); return el; },
+    installUpdate,
+  );
+  return { render, shown };
+}
+
+function loadInstallUpdate(updater, deps = {}) {
+  const helperSource = playerSource.match(/function installUpdate\(\) \{[\s\S]*?\n\}/);
+  if (!helperSource) throw new Error('installUpdate helper not found');
+
+  return new Function(
+    '_updater',
+    '_hasTauriApi',
+    '_savePosition',
+    '_saveQueue',
+    '_tauriInvoke',
+    '_onUpdaterState',
+    'toast',
+    `${helperSource[0]}\nreturn installUpdate;`,
+  )(
+    updater,
+    deps._hasTauriApi || (() => true),
+    deps._savePosition || (() => {}),
+    deps._saveQueue || (() => {}),
+    deps._tauriInvoke || (() => Promise.resolve()),
+    deps._onUpdaterState || (() => {}),
+    deps.toast || (() => {}),
+  );
+}
+
+describe('desktop update message', () => {
+  const ready = {
+    status: 'ready_to_install',
+    available_version: '2.4.0',
+    error_message: '',
+  };
+
+  test('ready update shows Restart & Install and Later', () => {
+    const updater = { laterVersion: null, toastEl: null };
+    let installs = 0;
+    const { render, shown } = loadDesktopUpdateToast(updater, () => { installs += 1; });
+
+    render(ready);
+
+    expect(shown).toHaveLength(1);
+    expect(shown[0].className).toContain('toast-update');
+    const buttons = shown[0].children.filter(c => c.tag === 'button');
+    expect(buttons.map(b => b.textContent)).toEqual(['Restart & Install', 'Later']);
+    buttons[0].click();
+    expect(installs).toBe(1);
+  });
+
+  test('Later hides the message until the next version or next start', () => {
+    const updater = { laterVersion: null, toastEl: null };
+    const { render, shown } = loadDesktopUpdateToast(updater, () => {});
+
+    render(ready);
+    shown[0].children.find(c => c.textContent === 'Later').click();
+    expect(updater.laterVersion).toBe('2.4.0');
+    expect(shown[0].removed).toBe(true);
+
+    render(ready);
+    expect(shown).toHaveLength(1);
+
+    render({ ...ready, available_version: '2.5.0' });
+    expect(shown).toHaveLength(2);
+
+    // Next start: a fresh updater has no remembered version.
+    const nextStart = { laterVersion: null, toastEl: null };
+    const restarted = loadDesktopUpdateToast(nextStart, () => {});
+    restarted.render(ready);
+    expect(restarted.shown).toHaveLength(1);
+  });
+
+  test('failed install says so and offers Try Again', () => {
+    const updater = { laterVersion: null, toastEl: null };
+    let installs = 0;
+    const { render, shown } = loadDesktopUpdateToast(updater, () => { installs += 1; });
+
+    render({
+      status: 'error',
+      available_version: '2.4.0',
+      error_message: 'Install failed: permission denied',
+    });
+
+    expect(shown).toHaveLength(1);
+    expect(shown[0].children[0].textContent).toBe('Install failed: permission denied');
+    const buttons = shown[0].children.filter(c => c.tag === 'button');
+    expect(buttons.map(b => b.textContent)).toEqual(['Try Again', 'Later']);
+    buttons[0].click();
+    expect(installs).toBe(1);
+  });
+
+  test('other errors and states show no message', () => {
+    const updater = { laterVersion: null, toastEl: null };
+    const { render, shown } = loadDesktopUpdateToast(updater, () => {});
+
+    render({ status: 'error', available_version: '2.4.0', error_message: 'Download failed: timeout' });
+    render({ status: 'downloading', available_version: '2.4.0', error_message: '' });
+    render({ status: 'up_to_date', available_version: '', error_message: '' });
+
+    expect(shown).toHaveLength(0);
+  });
+
+  test('install saves queue and position before invoking install', () => {
+    const updater = { laterVersion: '2.4.0', toastEl: null };
+    const calls = [];
+    const install = loadInstallUpdate(updater, {
+      _savePosition: () => calls.push('savePosition'),
+      _saveQueue: () => calls.push('saveQueue'),
+      _tauriInvoke: cmd => { calls.push(cmd); return Promise.resolve(); },
+    });
+
+    install();
+
+    expect(calls).toEqual(['savePosition', 'saveQueue', 'install_update']);
+    expect(updater.laterVersion).toBe(null);
+  });
+
+  test('failed install state event replaces the catch toast', async () => {
+    const updater = { laterVersion: null, toastEl: null };
+    const toasts = [];
+    const makeInstall = rejection => loadInstallUpdate(updater, {
+      _tauriInvoke: () => Promise.reject(rejection),
+      toast: (msg, type) => toasts.push([msg, type]),
+    });
+
+    makeInstall('Install failed: permission denied')();
+    makeInstall('No staged update available')();
+    await new Promise(resolve => setTimeout(resolve, 0));
+
+    expect(toasts).toEqual([['Install failed: No staged update available', 'error']]);
+  });
+
+  test('only the install buttons call installUpdate', () => {
+    const calls = playerSource.match(/(?<!function )installUpdate\(\)/g) || [];
+    expect(calls).toHaveLength(2);
   });
 });
 
@@ -1483,6 +1774,31 @@ describe('local playback decisions', () => {
     expect(resets).toEqual([track]);
   });
 
+  test('changing tracks finishes the previous play before starting the next', () => {
+    const audio = {
+      src: '',
+      muted: false,
+      pause: () => {},
+      addEventListener: () => {},
+      load: () => {},
+    };
+    const previous = { is_local: true, local_path: '/music/previous.flac' };
+    const next = { is_local: true, local_path: '/music/next.flac' };
+    const events = [];
+    const playTrack = loadPlayTrack(audio, { playing: false }, {
+      playCountTrack: previous,
+      finishPlay: keepalive => events.push(['finish', keepalive]),
+      resetPlayCount: (item, source) => events.push(['reset', item, source]),
+    });
+
+    playTrack(next, 0, 'library');
+
+    expect(events).toEqual([
+      ['finish', false],
+      ['reset', next, 'library'],
+    ]);
+  });
+
   test('a local song with no progress for 10 seconds checks storage and waits', async () => {
     const h = makeStorageWaitHarness({ lastPlaybackTime: 17 });
     h.loaded.audio.currentTime = 17;
@@ -2056,5 +2372,394 @@ describe('login state machine', () => {
 
     expect(calls).toEqual([]);
     expect(tidalEl.onclick).toBe(triggerLoginStub);
+  });
+});
+
+describe('play event logging', () => {
+  const streamedTrack = {
+    name: 'Song One',
+    artist: 'Artist One',
+    album: 'Album One',
+    genre: 'Rock',
+    duration: 180,
+    is_local: false,
+    id: 42,
+  };
+
+  test('sends play_key, title, album, Tidal id and played_at', async () => {
+    const sent = [];
+    const log = loadPlayLogging({
+      fetch: async (url, opts) => {
+        sent.push({ url, headers: opts.headers, body: JSON.parse(opts.body) });
+        return { ok: true, status: 204 };
+      },
+    });
+    log._resetPlayCount(streamedTrack);
+    await log._logPlayEvent(streamedTrack);
+
+    expect(sent).toHaveLength(1);
+    expect(sent[0].url).toBe('/api/home/play');
+    expect(sent[0].headers['X-CSRF-Token']).toBe('secret-1');
+    expect(sent[0].body).toEqual({
+      play_key: 'uuid-1',
+      path: null,
+      artist: 'Artist One',
+      genre: 'Rock',
+      duration: 180,
+      title: 'Song One',
+      album: 'Album One',
+      tidal_id: 42,
+      played_at: 1700000000,
+      heard_seconds: null,
+      source: 'other',
+      shuffled: 0,
+    });
+  });
+
+  test('sends the view the queue was built from and whether it was shuffled', async () => {
+    const sent = [];
+    const log = loadPlayLogging({
+      state: { queueSource: 'album', shuffle: true },
+      fetch: async (url, opts) => {
+        sent.push(JSON.parse(opts.body));
+        return { ok: true, status: 204 };
+      },
+    });
+    log._resetPlayCount(streamedTrack);
+    await log._logPlayEvent(streamedTrack);
+
+    expect(sent[0].source).toBe('album');
+    expect(sent[0].shuffled).toBe(1);
+  });
+
+  test('an explicit source overrides the queue source', async () => {
+    const sent = [];
+    const log = loadPlayLogging({
+      state: { queueSource: 'library', shuffle: false },
+      fetch: async (url, opts) => {
+        sent.push(JSON.parse(opts.body));
+        return { ok: true, status: 204 };
+      },
+    });
+    log._resetPlayCount(streamedTrack, 'lucky');
+    await log._logPlayEvent(streamedTrack);
+
+    expect(sent[0].source).toBe('lucky');
+  });
+
+  test('finishing a logged play sends the same play_key with heard_seconds', async () => {
+    const sent = [];
+    const audio = { played: { length: 1, start: () => 0, end: () => 187 } };
+    const log = loadPlayLogging({
+      audio,
+      fetch: async (url, opts) => {
+        sent.push({ url, body: JSON.parse(opts.body), keepalive: opts.keepalive });
+        return { ok: true, status: 204 };
+      },
+    });
+    log._resetPlayCount(streamedTrack);
+    await log._logPlayEvent(streamedTrack);
+    await log._finishPlay(false);
+
+    expect(sent).toHaveLength(2);
+    expect(sent[1].url).toBe('/api/home/play');
+    expect(sent[1].body.play_key).toBe('uuid-1');
+    expect(sent[1].body.heard_seconds).toBe(187);
+    expect(sent[1].body.source).toBe('other');
+    expect(sent[1].keepalive).toBe(false);
+
+    await log._finishPlay(false);
+    expect(sent).toHaveLength(2);
+  });
+
+  test('moving on before 30 seconds records a skip, not a play', async () => {
+    const sent = [];
+    const audio = { played: { length: 1, start: () => 0, end: () => 9 } };
+    const log = loadPlayLogging({
+      audio,
+      state: { queueSource: 'playlist', shuffle: false },
+      fetch: async (url, opts) => {
+        sent.push({ url, body: JSON.parse(opts.body) });
+        return { ok: true, status: 204 };
+      },
+    });
+    log._resetPlayCount(streamedTrack);
+    await log._finishPlay(false);
+
+    expect(sent).toEqual([{
+      url: '/api/home/skip',
+      body: {
+        path: null,
+        tidal_id: 42,
+        artist: 'Artist One',
+        title: 'Song One',
+        heard_seconds: 9,
+        source: 'playlist',
+      },
+    }]);
+    expect(log._readPendingPlays()).toEqual([]);
+  });
+
+  test('a playback error is not a skip', async () => {
+    const sent = [];
+    const audio = { played: { length: 1, start: () => 0, end: () => 4 } };
+    const log = loadPlayLogging({
+      audio,
+      fetch: async (url, opts) => {
+        sent.push({ url, body: JSON.parse(opts.body) });
+        return { ok: true, status: 204 };
+      },
+    });
+    log._resetPlayCount(streamedTrack);
+    log._setPlayFailed(true);
+    await log._finishPlay(false);
+
+    expect(sent).toEqual([]);
+  });
+
+  test('page close sends heard_seconds with keepalive', async () => {
+    const sent = [];
+    const audio = { played: { length: 1, start: () => 0, end: () => 102 } };
+    const log = loadPlayLogging({
+      audio,
+      fetch: async (url, opts) => {
+        sent.push({ url, body: JSON.parse(opts.body), keepalive: opts.keepalive });
+        return { ok: true, status: 204 };
+      },
+    });
+    log._resetPlayCount(streamedTrack);
+    await log._logPlayEvent(streamedTrack);
+    log._finishPlay(true);
+
+    expect(sent[1].url).toBe('/api/home/play');
+    expect(sent[1].body.play_key).toBe('uuid-1');
+    expect(sent[1].body.heard_seconds).toBe(102);
+    expect(sent[1].keepalive).toBe(true);
+  });
+
+  test('page close starts the keepalive fetch synchronously with the cached token', async () => {
+    const sent = [];
+    const audio = { played: { length: 1, start: () => 0, end: () => 88 } };
+    const log = loadPlayLogging({
+      audio,
+      csrfToken: 'cached-secret',
+      fetch: (url, opts) => {
+        sent.push({ url, body: JSON.parse(opts.body), headers: opts.headers, keepalive: opts.keepalive });
+        return Promise.resolve({ ok: true, status: 204 });
+      },
+    });
+    log._resetPlayCount(streamedTrack);
+    await log._logPlayEvent(streamedTrack);
+
+    log._finishPlay(true);
+
+    expect(sent[1].url).toBe('/api/home/play');
+    expect(sent[1].headers['X-CSRF-Token']).toBe('cached-secret');
+    expect(sent[1].body.heard_seconds).toBe(88);
+    expect(sent[1].keepalive).toBe(true);
+  });
+
+  test('page close falls back to the UI secret cookie when no token is cached', async () => {
+    const sent = [];
+    const audio = { played: { length: 1, start: () => 0, end: () => 77 } };
+    const log = loadPlayLogging({
+      audio,
+      csrfToken: '',
+      cookieUiSecret: () => 'cookie-secret',
+      fetch: (url, opts) => {
+        sent.push({ url, body: JSON.parse(opts.body), headers: opts.headers, keepalive: opts.keepalive });
+        return Promise.resolve({ ok: true, status: 204 });
+      },
+    });
+    log._resetPlayCount(streamedTrack);
+    await log._logPlayEvent(streamedTrack);
+
+    log._finishPlay(true);
+
+    expect(sent[1].headers['X-CSRF-Token']).toBe('cookie-secret');
+    expect(sent[1].body.heard_seconds).toBe(77);
+  });
+
+  test('page close before 30 seconds sends nothing', async () => {
+    const sent = [];
+    const audio = { played: { length: 1, start: () => 0, end: () => 6 } };
+    const log = loadPlayLogging({
+      audio,
+      fetch: async (url, opts) => {
+        sent.push({ url, body: JSON.parse(opts.body) });
+        return { ok: true, status: 204 };
+      },
+    });
+    log._resetPlayCount(streamedTrack);
+    await log._finishPlay(true);
+
+    expect(sent).toEqual([]);
+  });
+
+  test('local tracks send their path and no Tidal id', async () => {
+    const sent = [];
+    const log = loadPlayLogging({
+      fetch: async (url, opts) => {
+        sent.push(JSON.parse(opts.body));
+        return { ok: true, status: 204 };
+      },
+    });
+    const track = {
+      name: 'Local Song',
+      artist: 'Artist Two',
+      album: 'Local Album',
+      duration: 200,
+      is_local: true,
+      local_path: '/music/local.flac',
+    };
+    log._resetPlayCount(track);
+    await log._logPlayEvent(track);
+
+    expect(sent[0].path).toBe('/music/local.flac');
+    expect(sent[0].tidal_id).toBe(null);
+    expect(sent[0].title).toBe('Local Song');
+    expect(sent[0].album).toBe('Local Album');
+  });
+
+  test('a failed play is kept in localStorage and sent on the next play', async () => {
+    let down = true;
+    const sent = [];
+    const log = loadPlayLogging({
+      fetch: async (url, opts) => {
+        sent.push(JSON.parse(opts.body));
+        if (down) throw new Error('backend down');
+        return { ok: true, status: 204 };
+      },
+    });
+
+    log._resetPlayCount(streamedTrack);
+    await log._logPlayEvent(streamedTrack);
+    expect(JSON.parse(log.store.getItem('pendingPlayEvents'))).toHaveLength(1);
+
+    down = false;
+    log._resetPlayCount(streamedTrack);
+    await log._logPlayEvent(streamedTrack);
+
+    expect(JSON.parse(log.store.getItem('pendingPlayEvents'))).toEqual([]);
+    expect(sent.map(p => p.play_key)).toEqual(['uuid-1', 'uuid-1', 'uuid-2']);
+  });
+
+  test('a rejected play is kept in localStorage', async () => {
+    const log = loadPlayLogging({
+      fetch: async () => ({ ok: false, status: 500, clone: () => ({ json: async () => ({}) }) }),
+    });
+    log._resetPlayCount(streamedTrack);
+    await log._logPlayEvent(streamedTrack);
+    expect(JSON.parse(log.store.getItem('pendingPlayEvents'))).toHaveLength(1);
+  });
+
+  test('retries once with a fresh token on a 403', async () => {
+    const sent = [];
+    let calls = 0;
+    const log = loadPlayLogging({
+      fetch: async (url, opts) => {
+        calls++;
+        sent.push({ token: opts.headers['X-CSRF-Token'], body: JSON.parse(opts.body) });
+        if (calls === 1) {
+          return {
+            ok: false,
+            status: 403,
+            clone: () => ({
+              json: async () => ({ detail: 'Forbidden: invalid or missing CSRF token' }),
+            }),
+          };
+        }
+        return { ok: true, status: 204 };
+      },
+    });
+    log._resetPlayCount(streamedTrack);
+    await log._logPlayEvent(streamedTrack);
+
+    expect(sent.map(s => s.token)).toEqual(['secret-1', 'secret-2']);
+    expect(log._readPendingPlays()).toEqual([]);
+  });
+
+  test('caps the pending list at 500', async () => {
+    const store = makePlayStore();
+    const existing = Array.from({ length: 500 }, (_, i) => ({ play_key: `old-${i}` }));
+    store.setItem('pendingPlayEvents', JSON.stringify(existing));
+    const log = loadPlayLogging({
+      localStorage: store,
+      fetch: async () => { throw new Error('backend down'); },
+    });
+    log._resetPlayCount(streamedTrack);
+    await log._logPlayEvent(streamedTrack);
+
+    const pending = JSON.parse(store.getItem('pendingPlayEvents'));
+    expect(pending).toHaveLength(500);
+    expect(pending[0].play_key).toBe('old-1');
+    expect(pending[499].play_key).toBe('uuid-1');
+  });
+
+  test('ended logs the track being counted, not the queue track', () => {
+    const logged = [];
+    const queueTrack = { name: 'Queue Song' };
+    const countedTrack = { name: 'Lucky Song' };
+    const ended = loadEndedHandler({
+      state: { queue: [queueTrack], queueIndex: 0, repeat: 'off', playing: true },
+      playCountTrack: countedTrack,
+      logPlayEvent: track => logged.push(track),
+    });
+    ended();
+    expect(logged).toEqual([countedTrack]);
+  });
+
+  test('repeat one restarts the track being counted', () => {
+    const logged = [];
+    const played = [];
+    const queueTrack = { name: 'Queue Song' };
+    const countedTrack = { name: 'Lucky Song' };
+    const ended = loadEndedHandler({
+      state: { queue: [queueTrack], queueIndex: 0, repeat: 'one', playing: true },
+      playCountTrack: countedTrack,
+      logPlayEvent: track => logged.push(track),
+      playTrack: track => played.push(track),
+    });
+    ended();
+    expect(logged).toEqual([countedTrack]);
+    expect(played).toEqual([countedTrack]);
+  });
+
+  test('ended logs the play and reports heard seconds', () => {
+    const logged = [];
+    const finished = [];
+    const countedTrack = { name: 'Ended Song' };
+    const ended = loadEndedHandler({
+      state: { queue: [countedTrack], queueIndex: 0, repeat: 'off', playing: true },
+      playCountTrack: countedTrack,
+      logPlayEvent: track => logged.push(track),
+      finishPlay: keepalive => finished.push(keepalive),
+    });
+    ended();
+    expect(logged).toEqual([countedTrack]);
+    expect(finished).toEqual([false]);
+  });
+});
+
+function loadHomeInsightFanOpen() {
+  const helperSource = playerSource.match(/function _homeInsightFanOpen\(\) \{[\s\S]*?\n\}/);
+  if (!helperSource) throw new Error('home insight fan guard not found');
+  return new Function('document', `${helperSource[0]}\nreturn _homeInsightFanOpen;`);
+}
+
+describe('home insight fan keyboard guard', () => {
+  test('arrow keys do not reach the player while the fan is open', () => {
+    const open = loadHomeInsightFanOpen()({
+      querySelector: (selector) => (selector === '.home-fan-overlay' ? {} : null),
+    });
+    const closed = loadHomeInsightFanOpen()({
+      querySelector: () => null,
+    });
+    expect(open()).toBe(true);
+    expect(closed()).toBe(false);
+
+    const handler = playerSource.split("document.addEventListener('keydown'")[1] || '';
+    expect(handler).toMatch(/if \(_homeInsightFanOpen\(\)\) return;/);
+    expect(handler.indexOf('_homeInsightFanOpen()')).toBeLessThan(handler.indexOf("case 'ArrowRight'"));
   });
 });

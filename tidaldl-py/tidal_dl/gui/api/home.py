@@ -45,19 +45,39 @@ class PlayEvent(BaseModel):
     artist: str | None = None
     genre: str | None = None
     duration: int | None = None
+    play_key: str | None = None
+    title: str | None = None
+    album: str | None = None
+    tidal_id: int | None = None
+    played_at: int | None = None
+    heard_seconds: int | None = None
+    source: str | None = None
+    shuffled: int | None = None
+
+
+class SkipEvent(BaseModel):
+    path: str | None = None
+    tidal_id: int | None = None
+    artist: str | None = None
+    title: str | None = None
+    heard_seconds: int | None = None
+    source: str | None = None
 
 
 @router.post("/home/play", status_code=204)
 def record_play(event: PlayEvent):
     """Record a play event. Increments scanned.play_count if path matches.
 
-    Server-side dedup: rejects duplicate plays for the same path within 60s.
+    A play with a play_key is stored once. Sending the same play_key again with
+    heard_seconds updates that row. Without a play_key, rejects the same path
+    within 60s.
     """
     db = library_db()
 
     # --- Dedup guard: same path within 60 seconds is rejected silently ---
+    # Only for legacy requests without a play_key; keyed plays use the unique index.
     stored_path = event.path
-    if event.path:
+    if not event.play_key and event.path:
         from tidal_dl.helper.library_db.utils import library_path_lookup_keys
 
         row = db.get(event.path)
@@ -67,6 +87,14 @@ def record_play(event: PlayEvent):
         last_played = db.latest_played_at(keys)
         if last_played is not None and (time.time() - last_played) < 60:
             return Response(status_code=204)
+
+    if (
+        event.play_key
+        and event.heard_seconds is not None
+        and db.set_play_heard_seconds(event.play_key, event.heard_seconds)
+    ):
+        db.commit()
+        return Response(status_code=204)
 
     genre = event.genre
     # If genre missing but we have a file path, read it from the file
@@ -103,13 +131,37 @@ def record_play(event: PlayEvent):
                 genre = inferred_genre
         except Exception:  # noqa: BLE001, S110 - best-effort, failure is non-fatal
             pass
-    if event.path:
-        db.increment_play(event.path)
-    db.log_play_event(
+    stored = db.log_play_event(
         path=event.path,
         artist=event.artist,
         genre=genre,
         duration=event.duration,
+        played_at=event.played_at,
+        play_key=event.play_key,
+        title=event.title,
+        album=event.album,
+        tidal_id=event.tidal_id,
+        heard_seconds=event.heard_seconds,
+        source=event.source,
+        shuffled=event.shuffled,
+    )
+    if stored and event.path:
+        db.increment_play(event.path)
+    db.commit()
+    return Response(status_code=204)
+
+
+@router.post("/home/skip", status_code=204)
+def record_skip(event: SkipEvent):
+    """Record a skip (moving on before 30 seconds) outside play_events."""
+    db = library_db()
+    db.log_skip_event(
+        path=event.path,
+        tidal_id=event.tidal_id,
+        artist=event.artist,
+        title=event.title,
+        heard_seconds=event.heard_seconds,
+        source=event.source,
     )
     db.commit()
     return Response(status_code=204)
@@ -217,6 +269,14 @@ def home_stats():
         tw["most_replayed"].pop("cover_path", None)
 
     return stats
+
+
+@router.get("/home/insights")
+def home_insights():
+    """Return up to five ready-to-show listening insight cards."""
+    from tidal_dl.helper.library_db.insights import insight_cards
+
+    return {"cards": insight_cards(library_db())}
 
 
 @router.get("/home/artist-image")

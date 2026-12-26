@@ -237,8 +237,9 @@ padding: 0;
 | Artist tile | Navigate to artist view (`artist:`). Do not open the insight fan. |
 | Most Replayed tile | Play track |
 | On Repeat half | Play track (does not open the fan) |
-| Genre tile | Open the local insight fan overlay |
-| Listening time / tracks / albums tiles | Open the local insight fan overlay |
+| Genre tile | Open the insight fan on Your eras (first card if missing) |
+| Listening time tile | Open the insight fan on Your clock (first card if missing) |
+| Tracks / albums tiles | Open the insight fan on Never played (first card if missing) |
 
 ### Accessibility
 
@@ -267,7 +268,7 @@ padding: 0;
 - Expand: `cubic-bezier(0.16, 1, 0.3, 1)` — bento detail reveal
 - Home fan spring: CSS `linear()` sampled from GSAP `elastic.out(1.05, .78)`, 1.2s, 0.06s stagger. No GSAP.
 
-**Reduced motion:** All animations reduced to 0.01ms via `prefers-reduced-motion: reduce`. The Home insight fan also skips the elastic arc and shows one static centered card plus chevrons.
+**Reduced motion:** All animations reduced to 0.01ms via `prefers-reduced-motion: reduce`. The Home insight fan shows the same fan without movement.
 
 ---
 
@@ -289,11 +290,15 @@ padding: 0;
 - `#now-source` reuses the track-row `source-tag` / `local-tag` / `tidal-tag` chip and names `local` or `tidal` from the audio src (`/api/playback/local` vs `/api/playback/stream/`), then on-disk flags vs Tidal id. Hidden when idle.
 
 ### Home insight fan
-- Quiet overlay on `.main` (not a hash view). Data tiles stash the already-loaded `GET /home` payload on `_homeData` and open `_openHomeInsightFan`. No extra network call. Play history never leaves the machine.
-- Cards are number/label portraits built only from fields present on that payload: `total_plays`, `listening_time_hours`, `top_artist` / `top_artists`, `most_replayed`, `track_count`, `album_count`, `genre_breakdown`, `weekly_activity`, `this_week`, `recent_albums` (names only). Skip empty cards. Do not invent stats. First-paint `/home` uses `extras=False`, so `recent_albums` is usually absent and that card is skipped.
-- Hierarchy on each card: gold serif hero, uppercase label, optional detail, then 1–3 left-aligned `.home-fan-fact` lines in the middle. Facts come from unused `/home` fields already on the payload (`streak`, `most_replayed`, collection size, `this_week.most_replayed` / `genre_breakdown`, `top_artist.genre` / `album_count` / `track_count`, weekly peak). Skip a fact when the value is missing or zero. Empty library stays empty.
-- Motion: max 7 visible, center slot 3, published FAN_POSITIONS. Entrance from a stacked deck (`y: 12rem`, `scale: 0.5`) into the arc. Chevrons cycle `centerIndex`. Dots only when there are more than 7 cards. Counts ease; they do not snap.
-- Dismiss: Escape, overlay click, `.home-fan-back`, and `navigate(view, opts)` (sidebar `{ jump: true }` included). `.nav-back` stays the drill-in stack control. Artist tiles stay `navigate('artist:' + name)`.
+- Quiet overlay on `.main` (not a hash view). Tiles open `_openHomeInsightFan(preferredId)`, which calls `GET /api/home/insights` on open. Play history never leaves the machine.
+- Tile preference: Genre → `your_eras`, Listening time → `your_clock`, Tracks / Albums → `never_played`. If the preferred card is missing, open the first card.
+- Five cards at most. The center card (`.home-fan-card.is-center`) shows its title (`.home-fan-title`), serif headline (`.home-fan-headline`), one or two lines of proof (`.home-fan-body-line`), an optional `.home-fan-chart`, and one `.home-fan-action` button that plays the card's tracks with source `insight`.
+- Side cards (`.home-fan-card.is-side`, `.is-left` / `.is-right`) show only their title (`.home-fan-side-title`) on the visible outer edge. Card backgrounds are solid `#1b1816`; no text is clipped. Clicking a side card brings it to the center.
+- Below the fan, `.home-fan-controls` holds `‹ previous card's name`, `N of M`, and `next card's name ›`. `.home-fan-nav` buttons are at least `48px` tall with gold text and border. There are no dots and no arrows on the cards. One card shows no nav arrows.
+- Motion: max 5 visible, center slot 2, published `HOME_FAN_POSITIONS`. Entrance from a stacked deck (`y: 12rem`, `scale: 0.5`) into the arc. Fewer than five cards still form a centered fan. Reduced motion shows the same fan without movement.
+- Keyboard: `ArrowLeft` / `ArrowRight` move the cards and are blocked from the player while the fan is open. `Escape` closes.
+- Dismiss: Escape, click outside the cards, the `×` `.home-fan-close` button at the top right, and `navigate(view, opts)` (sidebar `{ jump: true }` included). `.nav-back` stays the drill-in stack control. Artist tiles stay `navigate('artist:' + name)`.
+- Empty: no cards shows `Play some music and this fills in.` inside the overlay. If the insights request fails, show `Could not load insights. Try again in a moment.` instead.
 
 ### Queue Panel
 - Fixed right, 380px wide, slide-in (`Escape` closes and restores focus to `#btn-queue`)

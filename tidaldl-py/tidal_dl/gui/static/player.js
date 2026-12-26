@@ -1113,31 +1113,181 @@ let _playCountLogged = false;
 let _playCountElapsed = 0;       // seconds of real playback accumulated
 let _playCountLastTime = null;   // last audio.currentTime seen in timeupdate
 let _playCountTrack = null;      // track being counted
+let _playKey = null;             // unique key for the current playback
+let _playSource = 'other';       // view the queue was built from
+let _playShuffled = 0;           // 1 when the queue was shuffled
+let _playFailed = false;         // a playback error is not a skip
+let _playHeardReported = false;  // heard_seconds already sent for this play
+const _PENDING_PLAYS_KEY = 'pendingPlayEvents';
+const _PENDING_PLAYS_MAX = 500;
+
+function _trackTidalId(track) {
+  const rawId = track.tidal_id != null ? track.tidal_id : (track.is_local ? null : track.id);
+  const tidalId = Number(rawId);
+  return rawId != null && Number.isInteger(tidalId) ? tidalId : null;
+}
+
+function _trackPath(track) {
+  return (track.is_local && track.local_path) ? track.local_path : (track.path || null);
+}
+
+function _heardSeconds() {
+  try {
+    const played = audio.played;
+    if (!played || !played.length) return 0;
+    let total = 0;
+    for (let i = 0; i < played.length; i++) total += played.end(i) - played.start(i);
+    return Math.max(0, Math.round(total));
+  } catch (_) {
+    return 0;
+  }
+}
+
+function _playPayload(track, heardSeconds) {
+  return {
+    play_key: _playKey,
+    path: _trackPath(track),
+    artist: track.artist || null,
+    genre: track.genre || null,
+    duration: track.duration || null,
+    title: track.name || track.title || null,
+    album: track.album || null,
+    tidal_id: _trackTidalId(track),
+    played_at: Math.floor(Date.now() / 1000),
+    heard_seconds: heardSeconds != null ? heardSeconds : null,
+    source: _playSource,
+    shuffled: _playShuffled,
+  };
+}
+
+function _skipPayload(track) {
+  return {
+    path: _trackPath(track),
+    tidal_id: _trackTidalId(track),
+    artist: track.artist || null,
+    title: track.name || track.title || null,
+    heard_seconds: _heardSeconds(),
+    source: _playSource,
+  };
+}
+
+function _readPendingPlays() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(_PENDING_PLAYS_KEY) || '[]');
+    return Array.isArray(raw) ? raw : [];
+  } catch (_) {
+    return [];
+  }
+}
+
+function _writePendingPlays(list) {
+  try {
+    localStorage.setItem(_PENDING_PLAYS_KEY, JSON.stringify(list.slice(-_PENDING_PLAYS_MAX)));
+  } catch (_) {}
+}
+
+function _queuePendingPlay(payload) {
+  const list = _readPendingPlays();
+  list.push(payload);
+  _writePendingPlays(list);
+}
+
+async function _postEvent(url, payload, retried, keepalive) {
+  const secret = await ensureUiSecret();
+  let resp;
+  try {
+    resp = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-CSRF-Token': secret,
+        'X-Music-DL-UI': secret,
+      },
+      body: JSON.stringify(payload),
+      keepalive: !!keepalive,
+    });
+  } catch (_) {
+    return false;
+  }
+  if (resp.status === 403 && !retried) {
+    const data = await resp.clone().json().catch(() => ({}));
+    const detail = data && data.detail;
+    if (detail === 'Forbidden: invalid or missing CSRF token' ||
+        detail === 'Forbidden: invalid or missing UI secret') {
+      await refreshCsrfToken();
+      return _postEvent(url, payload, true, keepalive);
+    }
+  }
+  return resp.ok;
+}
+
+async function _flushPendingPlays() {
+  const list = _readPendingPlays();
+  if (!list.length) return;
+  const remaining = [];
+  for (const payload of list) {
+    if (remaining.length || !(await _postEvent('/api/home/play', payload, false, false))) remaining.push(payload);
+  }
+  _writePendingPlays(remaining);
+}
+
+function _postKeepaliveEvent(url, payload) {
+  // Page close: start the fetch synchronously, before any await can outlive unload.
+  let secret = '';
+  try {
+    if (typeof CSRF_TOKEN !== 'undefined' && CSRF_TOKEN) secret = CSRF_TOKEN;
+    else if (typeof _cookieUiSecret === 'function') secret = _cookieUiSecret();
+  } catch (_) {}
+  try {
+    fetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-CSRF-Token': secret,
+        'X-Music-DL-UI': secret,
+      },
+      body: JSON.stringify(payload),
+      keepalive: true,
+    });
+  } catch (_) {}
+}
+
+async function _sendPlayEvent(payload, keepalive) {
+  await _flushPendingPlays();
+  if (!(await _postEvent('/api/home/play', payload, false, keepalive))) {
+    if (!keepalive) _queuePendingPlay(payload);
+  }
+}
 
 function _logPlayEvent(track) {
   if (_playCountLogged) return;
   _playCountLogged = true;
-  fetch('/api/home/play', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'X-CSRF-Token': CSRF_TOKEN,
-      'X-Music-DL-UI': CSRF_TOKEN,
-    },
-    body: JSON.stringify({
-      path: (track.is_local && track.local_path) ? track.local_path : (track.path || null),
-      artist: track.artist || null,
-      genre: track.genre || null,
-      duration: track.duration || null,
-    }),
-  }).catch(() => {});
+  return _sendPlayEvent(_playPayload(track));
 }
 
-function _resetPlayCount(track) {
+function _finishPlay(keepalive) {
+  if (!_playCountTrack || _playHeardReported) return;
+  if (_playCountLogged) {
+    _playHeardReported = true;
+    const payload = _playPayload(_playCountTrack, _heardSeconds());
+    if (keepalive) return _postKeepaliveEvent('/api/home/play', payload);
+    return _sendPlayEvent(payload);
+  }
+  if (keepalive || _playFailed) return;
+  _playHeardReported = true;
+  return _postEvent('/api/home/skip', _skipPayload(_playCountTrack), false, false);
+}
+
+function _resetPlayCount(track, source) {
   _playCountLogged = false;
   _playCountElapsed = 0;
   _playCountLastTime = null;
   _playCountTrack = track;
+  _playKey = crypto.randomUUID();
+  _playSource = source || (state && state.queueSource) || 'other';
+  _playShuffled = (state && state.shuffle) ? 1 : 0;
+  _playFailed = false;
+  _playHeardReported = false;
 }
 
 function _tickPlayCount() {
@@ -1173,7 +1323,7 @@ function _recordRecentlyPlayed(track) {
 
 let _lastPlaybackTime = 0;
 
-function playTrack(track, startAt) {
+function playTrack(track, startAt, source) {
   if (!track) return;
   const localPath = _playableLocalPath(track);
   if (!localPath && !track.id) {
@@ -1187,7 +1337,10 @@ function playTrack(track, startAt) {
 
   // Play count: fires after 30s of actual playback (or on ended for short tracks)
   // A resumed song keeps its count so it does not log a second play.
-  if (!(resumeAt > 0 && track === _playCountTrack)) _resetPlayCount(track);
+  if (!(resumeAt > 0 && track === _playCountTrack)) {
+    _finishPlay(false);
+    _resetPlayCount(track, source);
+  }
 
   // Stop current playback — mute to prevent bleed during source switch
   audio.pause();
@@ -1475,12 +1628,15 @@ audio.addEventListener('timeupdate', () => {
 
 audio.addEventListener('ended', () => {
   // Log play for short tracks that ended before 30s threshold
-  const current = state.queue[state.queueIndex];
-  if (current) _logPlayEvent(current);
+  const endedTrack = _playCountTrack || state.queue[state.queueIndex];
+  if (endedTrack) {
+    _logPlayEvent(endedTrack);
+    _finishPlay(false);
+  }
 
   if (state.repeat === 'one') {
     // Re-trigger via playTrack for a clean source reload — currentTime=0 + play() is unreliable after 'ended'
-    playTrack(current || state.queue[state.queueIndex]);
+    playTrack(endedTrack);
     return;
   }
   const hasNext = state.queueIndex < state.queue.length - 1;
@@ -1508,6 +1664,10 @@ audio.addEventListener('pause', () => {
   document.querySelectorAll('.eq-bars').forEach(b => b.classList.add('paused'));
   // Freeze play count accumulation — resumes on next timeupdate after play
   _playCountLastTime = null;
+});
+
+window.addEventListener('pagehide', () => {
+  _finishPlay(true);
 });
 
 let _consecutiveErrors = 0;
@@ -1790,6 +1950,7 @@ async function _handleRemotePlaybackError(track, resumeAt) {
 }
 
 audio.addEventListener('error', () => {
+  _playFailed = true;
   state.playing = false;
   updatePlayButton();
   setWaveformPlaying(false);
@@ -1829,6 +1990,7 @@ audio.addEventListener('error', () => {
 });
 
 audio.addEventListener('play', () => {
+  _playFailed = false;
   const current = state.queue[state.queueIndex];
   if (current && !current.is_local) {
     _setRemotePlaybackUnavailable(false);
@@ -2034,6 +2196,11 @@ function _isPlaylistListTarget(target) {
   return !!(target.closest('.tracks-virtual') || target.closest('.track.selected'));
 }
 
+function _homeInsightFanOpen() {
+  return typeof document !== 'undefined' && !!document.querySelector
+    && !!document.querySelector('.home-fan-overlay');
+}
+
 function _focusSearchShortcut() {
   navigate('search');
   setTimeout(() => {
@@ -2045,6 +2212,7 @@ function _focusSearchShortcut() {
 // Keyboard shortcuts (YouTube-style)
 document.addEventListener('keydown', (e) => {
   if (_isTypingTarget(e.target)) return;
+  if (_homeInsightFanOpen()) return;
   if (_isPlaylistListTarget(e.target) && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) return;
   if (e.code === 'Escape' && typeof document !== 'undefined') {
     const sb = document.getElementById('sidebar');
@@ -3540,7 +3708,7 @@ function _restorePlayerPrefs() {
 
 function _saveQueue() {
   try {
-    const data = { queue: state.queue, queueOriginal: state.queueOriginal, queueIndex: state.queueIndex, shuffle: state.shuffle, repeat: state.repeat };
+    const data = { queue: state.queue, queueOriginal: state.queueOriginal, queueIndex: state.queueIndex, shuffle: state.shuffle, repeat: state.repeat, queueSource: state.queueSource };
     localStorage.setItem('playerQueue', JSON.stringify(data));
   } catch (_) { /* quota exceeded — ignore */ }
 }
@@ -3554,6 +3722,7 @@ function _restoreQueue() {
       state.queue = data.queue;
       state.queueOriginal = (data.queueOriginal && data.queueOriginal.length > 0) ? data.queueOriginal : data.queue.slice();
       state.queueIndex = typeof data.queueIndex === 'number' ? data.queueIndex : 0;
+      state.queueSource = data.queueSource || 'other';
       state.shuffle = !!data.shuffle;
       state.repeat = data.repeat || 'off';
       btnShuffle.classList.toggle('active', state.shuffle);
@@ -3806,7 +3975,7 @@ function _sidecarWaitThenReload() {
 
 // ── Updater ──────────────────────────────────────────────────────────────────
 
-const _updater = { state: null, settingsEl: null, webUpdate: null };
+const _updater = { state: null, settingsEl: null, webUpdate: null, laterVersion: null, toastEl: null };
 
 function _isTauri() {
   return !!(window.__TAURI__ || window.__TAURI_INTERNALS__);
@@ -3841,7 +4010,51 @@ function _onUpdaterState(us) {
   const normalized = _normalizeUpdaterState(us);
   _updater.state = normalized;
   _renderUpdaterIndicator(normalized);
+  _renderDesktopUpdateToast(normalized);
   if (_updater.settingsEl) renderUpdaterSettings(_updater.settingsEl, normalized);
+}
+
+function _desktopUpdatePrompt(us, laterVersion) {
+  if (!us) return null;
+  const version = us.available_version || '';
+  let prompt = null;
+  if (us.status === 'ready_to_install') {
+    prompt = { version, text: 'v' + version + ' is ready to install', action: 'Restart & Install' };
+  } else if (us.status === 'error' && (us.error_message || '').startsWith('Install failed:')) {
+    prompt = { version, text: us.error_message, action: 'Try Again' };
+  }
+  if (!prompt) return null;
+  if (version && version === laterVersion) return null;
+  return prompt;
+}
+
+function _renderDesktopUpdateToast(us) {
+  const prompt = _desktopUpdatePrompt(us, _updater.laterVersion);
+  if (_updater.toastEl) {
+    _updater.toastEl.remove();
+    _updater.toastEl = null;
+  }
+  if (!prompt) return;
+
+  const t = h('div', { className: 'toast toast-update' });
+  t.appendChild(textEl('span', prompt.text, ''));
+  const installBtn = h('button', { className: 'toast-update-link', type: 'button' });
+  installBtn.textContent = prompt.action;
+  installBtn.addEventListener('click', e => {
+    e.stopPropagation();
+    installUpdate();
+  });
+  t.appendChild(installBtn);
+  const laterBtn = h('button', { className: 'toast-update-dismiss', type: 'button' });
+  laterBtn.textContent = 'Later';
+  laterBtn.addEventListener('click', () => {
+    _updater.laterVersion = prompt.version || null;
+    t.remove();
+    if (_updater.toastEl === t) _updater.toastEl = null;
+  });
+  t.appendChild(laterBtn);
+  toastSticky(t);
+  _updater.toastEl = t;
 }
 
 function initUpdater() {
@@ -3861,7 +4074,15 @@ function checkForUpdates() {
 
 function installUpdate() {
   if (!_hasTauriApi()) return;
+  // The app restarts without a page unload event, so save the queue and
+  // position now so the next start resumes at the same song and second.
+  _updater.laterVersion = null;
+  _savePosition();
+  _saveQueue();
   _tauriInvoke('install_update').then(_onUpdaterState).catch(e => {
+    // The failed state event already shows a persistent message for install
+    // failures, so only toast other errors.
+    if (String(e).startsWith('Install failed:')) return;
     toast('Install failed: ' + e, 'error');
   });
 }
@@ -3926,8 +4147,9 @@ function renderUpdaterSettings(container, us) {
   btn.onclick = () => { if (!busy) checkForUpdates(); };
   actions.appendChild(btn);
 
-  if (us.status === 'ready_to_install') {
-    const installBtn = h('button', { className: 'updater-btn-install', type: 'button' }, 'Restart & Install');
+  const installFailed = us.status === 'error' && (us.error_message || '').startsWith('Install failed:');
+  if (us.status === 'ready_to_install' || installFailed) {
+    const installBtn = h('button', { className: 'updater-btn-install', type: 'button' }, installFailed ? 'Try Again' : 'Restart & Install');
     installBtn.onclick = () => installUpdate();
     actions.appendChild(installBtn);
   }
@@ -4091,6 +4313,7 @@ async function _initApp() {
 
 // Setup check on load — wizard or normal app
 (async () => {
+  _flushPendingPlays();
   const needsSetup = await _checkSetup();
   if (!needsSetup) {
     _initApp();
