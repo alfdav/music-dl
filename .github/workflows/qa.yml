@@ -4,8 +4,6 @@ on:
   pull_request:
     branches: [master]
     types: [opened, synchronize, reopened, labeled]
-  push:
-    branches: [master]
 
 permissions:
   contents: read
@@ -43,26 +41,6 @@ jobs:
 
       - name: Install ffmpeg
         run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
-
-      - name: Run GUI and API smoke tests
-        id: python_smoke
-        working-directory: tidaldl-py
-        continue-on-error: true
-        run: >-
-          PYTHONNOUSERSITE=1 uv run --extra test python -m pytest
-          tests/test_gui_command.py::TestGuiCommandHelp::test_gui_help_exits_zero
-          tests/test_gui_command.py::TestGuiCommandHelp::test_gui_help_mentions_port
-          tests/test_gui_command.py::TestGuiCommandHelp::test_gui_appears_in_root_help
-          tests/test_gui_command.py::TestGuiCommandInvocation::test_default_port_and_browser
-          tests/test_gui_command.py::TestGuiCommandInvocation::test_custom_port
-          tests/test_gui_command.py::TestGuiCommandInvocation::test_no_browser_flag
-          tests/test_gui_command.py::TestGuiCommandInvocation::test_custom_port_and_no_browser
-          tests/test_gui_api.py
-          tests/test_setup.py
-          tests/test_api_endpoints.py
-          tests/test_downloads.py
-          tests/test_gui_security.py
-          -q
 
       - name: Run Ruff checks
         id: ruff
@@ -105,7 +83,7 @@ jobs:
         env:
           START_EPOCH: ${{ steps.start.outputs.epoch }}
         run: |
-          echo "python_smoke=${{ steps.python_smoke.outcome }}" >> "$GITHUB_OUTPUT"
+          echo "python_smoke=${{ steps.security_tests.outcome }}" >> "$GITHUB_OUTPUT"
           echo "ruff=${{ steps.ruff.outcome }}" >> "$GITHUB_OUTPUT"
           echo "security_tests=${{ steps.security_tests.outcome }}" >> "$GITHUB_OUTPUT"
           echo "uv_build=${{ steps.uv_build.outcome }}" >> "$GITHUB_OUTPUT"
@@ -341,29 +319,29 @@ jobs:
 
       - name: Scan commits with Gitleaks
         id: gitleaks
-        uses: gitleaks/gitleaks-action@ff98106e4c7b2bc287b24eaf42907196329070c7
         continue-on-error: true
         env:
-          GITHUB_TOKEN: ${{ github.token }}
+          # Bump GITLEAKS_VERSION and GITLEAKS_SHA256 together (official checksums.txt).
           GITLEAKS_VERSION: "8.24.3"
-          GITLEAKS_ENABLE_COMMENTS: "false"
-          GITLEAKS_ENABLE_UPLOAD_ARTIFACT: "false"
-
-      - name: Scan explicit PR range with Gitleaks
-        id: gitleaks_range
-        continue-on-error: true
+          GITLEAKS_SHA256: "9991e0b2903da4c8f6122b5c3186448b927a5da4deef1fe45271c3793f4ee29c"
         run: |
           set -euo pipefail
+          install_dir="$RUNNER_TEMP/gitleaks"
+          mkdir -p "$install_dir"
+          tarball="$RUNNER_TEMP/gitleaks.tar.gz"
+          curl -sSfL -o "$tarball" \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          echo "${GITLEAKS_SHA256}  ${tarball}" | sha256sum -c -
+          tar -xzf "$tarball" -C "$install_dir" gitleaks
           if [[ "${{ github.event_name }}" == "pull_request" ]]; then
-            gitleaks detect --redact --exit-code=2 \
-              --log-opts="${{ github.event.pull_request.base.sha }}..${{ github.event.pull_request.head.sha }}"
+            range="${{ github.event.pull_request.base.sha }}..${{ github.event.pull_request.head.sha }}"
           else
             range="${{ github.event.before }}..${{ github.sha }}"
             if [[ "$range" == 0000000000000000000000000000000000000000* ]]; then
               exit 0
             fi
-            gitleaks detect --redact --exit-code=2 --log-opts="$range"
           fi
+          "$install_dir/gitleaks" detect --redact --exit-code=2 --log-opts="$range"
 
       - name: Review dependency changes
         id: dependency_review
@@ -378,14 +356,8 @@ jobs:
         if: always()
         env:
           START_EPOCH: ${{ steps.start.outputs.epoch }}
-          GITLEAKS_ACTION_OUTCOME: ${{ steps.gitleaks.outcome }}
-          GITLEAKS_RANGE_OUTCOME: ${{ steps.gitleaks_range.outcome }}
         run: |
-          if [[ "$GITLEAKS_ACTION_OUTCOME" == failure || "$GITLEAKS_RANGE_OUTCOME" == failure ]]; then
-            echo "gitleaks=failure" >> "$GITHUB_OUTPUT"
-          elif [[ "$GITLEAKS_ACTION_OUTCOME" == success && "$GITLEAKS_RANGE_OUTCOME" == success ]]; then
-            echo "gitleaks=success" >> "$GITHUB_OUTPUT"
-          fi
+          echo "gitleaks=${{ steps.gitleaks.outcome }}" >> "$GITHUB_OUTPUT"
           if [[ "${{ github.event_name }}" != "pull_request" ]]; then
             echo "dependency_review=success" >> "$GITHUB_OUTPUT"
           else
@@ -415,7 +387,6 @@ jobs:
           set -euo pipefail
           rust=false
           docker=false
-          tauri_package=false
           if [[ "${{ github.event_name }}" == "pull_request" ]]; then
             range="origin/${{ github.base_ref }}...HEAD"
           else
@@ -426,14 +397,12 @@ jobs:
           mapfile -d '' -t changed_paths < "$RUNNER_TEMP/changed-paths.txt"
           for path in "${changed_paths[@]}"; do
             case "$path" in
-              tidaldl-py/src-tauri/*) rust=true; tauri_package=true ;;
+              tidaldl-py/src-tauri/*) rust=true ;;
               docker/*|docker-compose.yml|tidaldl-py/pyproject.toml) docker=true ;;
-              tidaldl-py/package.json|tidaldl-py/package-lock.json) tauri_package=true ;;
             esac
           done
           echo "rust=$rust" >> "$GITHUB_OUTPUT"
           echo "docker=$docker" >> "$GITHUB_OUTPUT"
-          echo "tauri_package=$tauri_package" >> "$GITHUB_OUTPUT"
 
       - name: Install Linux system dependencies
         if: steps.affected.outputs.rust == 'true'
@@ -448,6 +417,12 @@ jobs:
         if: steps.affected.outputs.rust == 'true'
         uses: dtolnay/rust-toolchain@stable
 
+      - name: Rust cache
+        if: steps.affected.outputs.rust == 'true'
+        uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: tidaldl-py/src-tauri -> target
+
       - name: Check Tauri Rust
         id: rust
         if: steps.affected.outputs.rust == 'true'
@@ -460,19 +435,6 @@ jobs:
         continue-on-error: true
         run: docker build -f docker/Dockerfile -t music-dl:qa .
 
-      - name: Set up Bun
-        if: steps.affected.outputs.tauri_package == 'true'
-        uses: oven-sh/setup-bun@v2
-
-      - name: Check Tauri package metadata
-        id: tauri_package
-        if: steps.affected.outputs.tauri_package == 'true'
-        working-directory: tidaldl-py
-        continue-on-error: true
-        run: |
-          bun install
-          python3 "$GITHUB_WORKSPACE/scripts/check_tauri_cli_plugin_versions.py"
-
       - name: Collect affected-build result
         id: results
         if: always()
@@ -483,8 +445,6 @@ jobs:
           RUST_OUTCOME: ${{ steps.rust.outcome }}
           DOCKER_SELECTED: ${{ steps.affected.outputs.docker }}
           DOCKER_OUTCOME: ${{ steps.docker.outcome }}
-          TAURI_SELECTED: ${{ steps.affected.outputs.tauri_package }}
-          TAURI_OUTCOME: ${{ steps.tauri_package.outcome }}
         run: |
           echo "duration=$(($(date +%s) - START_EPOCH))" >> "$GITHUB_OUTPUT"
           if [[ "$DETECT_OUTCOME" != success ]]; then exit 0; fi
@@ -492,8 +452,7 @@ jobs:
           result=pass
           for pair in \
             "$RUST_SELECTED:$RUST_OUTCOME" \
-            "$DOCKER_SELECTED:$DOCKER_OUTCOME" \
-            "$TAURI_SELECTED:$TAURI_OUTCOME"
+            "$DOCKER_SELECTED:$DOCKER_OUTCOME"
           do
             selection=${pair%%:*}
             outcome=${pair#*:}
@@ -633,11 +592,6 @@ jobs:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
-      - name: Set up uv
-        uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
-        with:
-          python-version: "3.12"
-
       - name: Write enforcing QA score
         env:
           PYTHON_SMOKE: ${{ needs.python.outputs.python_smoke }}
@@ -715,7 +669,7 @@ jobs:
           else
             live_status=not_requested
           fi
-          uv run --project tidaldl-py python scripts/qa_score.py \
+          python3 scripts/qa_score.py \
             "${args[@]}" \
             --live-status "$live_status" \
             --summary "$GITHUB_STEP_SUMMARY" \

@@ -2196,6 +2196,11 @@ function _isPlaylistListTarget(target) {
   return !!(target.closest('.tracks-virtual') || target.closest('.track.selected'));
 }
 
+function _homeInsightFanOpen() {
+  return typeof document !== 'undefined' && !!document.querySelector
+    && !!document.querySelector('.home-fan-overlay');
+}
+
 function _focusSearchShortcut() {
   navigate('search');
   setTimeout(() => {
@@ -2207,6 +2212,7 @@ function _focusSearchShortcut() {
 // Keyboard shortcuts (YouTube-style)
 document.addEventListener('keydown', (e) => {
   if (_isTypingTarget(e.target)) return;
+  if (_homeInsightFanOpen()) return;
   if (_isPlaylistListTarget(e.target) && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) return;
   if (e.code === 'Escape' && typeof document !== 'undefined') {
     const sb = document.getElementById('sidebar');

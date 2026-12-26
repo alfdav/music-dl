@@ -25,6 +25,7 @@ from tidal_dl.helper.library_db.utils import (
 from tidal_dl.helper.library_reconcile import canon_path
 from tidal_dl.helper.library_scanner import (
     LIBRARY_AUDIO_EXTENSIONS,
+    art_available_from_audio,
     drop_skipped_scan_paths,
     drop_stale_library_rows,
     flush_record_batch,
@@ -35,7 +36,6 @@ from tidal_dl.helper.library_scanner import (
     read_metadata,
 )
 from tidal_dl.helper.path import path_config_base
-from tidal_dl.helper.release_gallery import COVER_NAMES
 
 logger = logging.getLogger("music-dl.library_index")
 
@@ -69,17 +69,15 @@ def _has_local_art(file_path: Path) -> bool:
     """Return whether an audio file has embedded or sibling cover art."""
     try:
         audio = MutagenFile(str(file_path))
-        if audio is not None:
-            if hasattr(audio, "pictures") and audio.pictures:
-                return True
-            tags = audio.tags or {}
-            if any(str(key).startswith("APIC") for key in tags):
-                return True
-            if tags.get("covr"):
-                return True
-    except Exception:  # noqa: BLE001, S110
-        pass
-    return any((file_path.parent / name).is_file() for name in COVER_NAMES)
+    except Exception:  # noqa: BLE001
+        audio = None
+    return art_available_from_audio(file_path, audio)
+
+
+def _meta_art(meta: dict | None, file_path: Path) -> bool:
+    if meta and "art_available" in meta:
+        return bool(meta["art_available"])
+    return _has_local_art(file_path)
 
 
 def library_db() -> LibraryDB:
@@ -308,7 +306,7 @@ def _index_reconciled_file(
         audio_digest_kind=meta.get("audio_digest_kind"),
         waveform=waveform_json,
         waveform_hires=hires_json,
-        art_available=_has_local_art(file_path),
+        art_available=_meta_art(meta, file_path),
         file_size=identity.size,
         file_mtime=identity.mtime,
         file_inode=sqlite_int64(identity.inode),
@@ -983,8 +981,8 @@ class LibraryIndex:
                     listed = on_disk_by_key.get(path_str, path_str)
                     try:
                         file_path = Path(listed)
-                        art_available = _has_local_art(file_path)
                         meta = _read_metadata(file_path, scan_dirs)
+                        art_available = _meta_art(meta, file_path)
                         identity_fields = _file_identity_fields(file_path, allowed_dirs=allowed)
                     except OSError as exc:
                         logger.warning("Skipping file: %s", type(exc).__name__)

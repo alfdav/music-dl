@@ -2740,3 +2740,26 @@ describe('play event logging', () => {
     expect(finished).toEqual([false]);
   });
 });
+
+function loadHomeInsightFanOpen() {
+  const helperSource = playerSource.match(/function _homeInsightFanOpen\(\) \{[\s\S]*?\n\}/);
+  if (!helperSource) throw new Error('home insight fan guard not found');
+  return new Function('document', `${helperSource[0]}\nreturn _homeInsightFanOpen;`);
+}
+
+describe('home insight fan keyboard guard', () => {
+  test('arrow keys do not reach the player while the fan is open', () => {
+    const open = loadHomeInsightFanOpen()({
+      querySelector: (selector) => (selector === '.home-fan-overlay' ? {} : null),
+    });
+    const closed = loadHomeInsightFanOpen()({
+      querySelector: () => null,
+    });
+    expect(open()).toBe(true);
+    expect(closed()).toBe(false);
+
+    const handler = playerSource.split("document.addEventListener('keydown'")[1] || '';
+    expect(handler).toMatch(/if \(_homeInsightFanOpen\(\)\) return;/);
+    expect(handler.indexOf('_homeInsightFanOpen()')).toBeLessThan(handler.indexOf("case 'ArrowRight'"));
+  });
+});

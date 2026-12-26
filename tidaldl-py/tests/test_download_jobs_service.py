@@ -2893,8 +2893,14 @@ def test_cancelled_in_flight_job_hitting_network_error_marks_cancelled_not_error
             },
         )()
 
+    class SlowRetryService(DownloadJobService):
+        # Keep the deferred cancel-all retry from racing the worker's error handler;
+        # the retry emits only queue_cancelled, so whoever writes the DB row first
+        # decides which terminal event the subscriber sees.
+        _cancel_retry_base_delay = 60.0
+
     async def run():
-        svc = DownloadJobService(
+        svc = SlowRetryService(
             db_path=db_path,
             autostart=False,
             dependency_provider=lambda: (LocalSettings, FailingTidal, object),
