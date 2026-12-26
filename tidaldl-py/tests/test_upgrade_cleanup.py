@@ -1,6 +1,8 @@
 import os
+import stat
 
 from tidal_dl.gui.services.upgrade_jobs import (
+    _move_to_trash_dir,
     cleanup_replaced_track_files,
     tier_rank_for_quality,
 )
@@ -187,3 +189,55 @@ def test_cleanup_preserves_same_album_name_in_different_directory(tmp_path, monk
     assert db.get(str(other_path)) is not None
 
     db.close()
+
+
+def test_move_to_trash_dir_moves_file(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+
+    source = tmp_path / "music" / "song.flac"
+    source.parent.mkdir()
+    source.write_bytes(b"audio")
+
+    assert _move_to_trash_dir(str(source)) is True
+    assert not source.exists()
+    trashed = home / ".Trash" / "song.flac"
+    assert trashed.read_bytes() == b"audio"
+
+
+def test_move_to_trash_dir_collision_uses_numbered_suffix_and_keeps_both(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    trash = home / ".Trash"
+    trash.mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+
+    (trash / "song.flac").write_bytes(b"first")
+    source = tmp_path / "song.flac"
+    source.write_bytes(b"second")
+
+    assert _move_to_trash_dir(str(source)) is True
+    assert not source.exists()
+    assert (trash / "song.flac").read_bytes() == b"first"
+    assert (trash / "song 1.flac").read_bytes() == b"second"
+
+
+def test_move_to_trash_dir_permission_error_returns_false_and_keeps_source(tmp_path, monkeypatch):
+    if os.geteuid() == 0:
+        import pytest
+
+        pytest.skip("root ignores directory permissions")
+    home = tmp_path / "home"
+    trash = home / ".Trash"
+    trash.mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+
+    source = tmp_path / "song.flac"
+    source.write_bytes(b"audio")
+    trash.chmod(stat.S_IRUSR | stat.S_IXUSR)
+    try:
+        assert _move_to_trash_dir(str(source)) is False
+        assert source.read_bytes() == b"audio"
+        assert list(trash.iterdir()) == []
+    finally:
+        trash.chmod(stat.S_IRWXU)

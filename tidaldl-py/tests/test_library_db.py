@@ -1038,7 +1038,7 @@ class TestMigration:
         assert "audio_digest" in cols
         assert "audio_digest_kind" in cols
         assert "stream_audio_digest" in cols
-        assert LibraryDB._SCHEMA_VERSION == 19
+        assert LibraryDB._SCHEMA_VERSION == 20
         assert (
             db._conn.execute("PRAGMA user_version").fetchone()[0]
             == LibraryDB._SCHEMA_VERSION
@@ -1249,6 +1249,93 @@ class TestMigration:
         try:
             assert db.get("/music/a.flac")["release_id"] is None
             assert db._conn.execute("SELECT count(*) FROM release_stamps").fetchone()[0] == 0
+        finally:
+            db.close()
+
+    def test_v20_visible_indexes_exist_on_fresh_db(self, tmp_path):
+        """Fresh schema carries both partial indexes the browse queries INDEXED BY."""
+        db = LibraryDB(tmp_path / "v20.db")
+        db.open()
+        try:
+            indexes = {
+                row["name"]
+                for row in db._conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type='index'"
+                )
+            }
+            assert "idx_scanned_visible_artist_path" in indexes
+            assert "idx_scanned_visible_artist_order" in indexes
+        finally:
+            db.close()
+
+    def test_v19_to_v20_recreates_visible_indexes_and_pages_work(self, tmp_path):
+        """A v19 DB without the partial indexes upgrades to v20 and pages cleanly."""
+        db_path = tmp_path / "v19.db"
+        db = LibraryDB(db_path)
+        db.open()
+        db.record(
+            "/music/a.flac",
+            status="tagged",
+            artist="Artist",
+            title="Song",
+            album="Album",
+        )
+        db._conn.execute("DROP INDEX idx_scanned_visible_artist_path")
+        db._conn.execute("DROP INDEX idx_scanned_visible_artist_order")
+        db._conn.execute("PRAGMA user_version = 19")
+        db.commit()
+        db.close()
+
+        db.open()
+        try:
+            assert db._conn.execute("PRAGMA user_version").fetchone()[0] == LibraryDB._SCHEMA_VERSION
+            indexes = {
+                row["name"]
+                for row in db._conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type='index'"
+                )
+            }
+            assert "idx_scanned_visible_artist_path" in indexes
+            assert "idx_scanned_visible_artist_order" in indexes
+            rows, total = db.tracks_page(sort="artist", limit=50, offset=0)
+            assert total == 1
+            assert [row["path"] for row in rows] == ["/music/a.flac"]
+            artists, artist_total = db.artists_page(limit=50, offset=0)
+            assert artist_total == 1
+            assert [row["artist"] for row in artists] == ["Artist"]
+        finally:
+            db.close()
+
+    def test_stale_visible_index_predicate_is_rebuilt_on_open(self, tmp_path):
+        """INDEXED BY queries would raise 'no query solution' if a stale predicate survived."""
+        db_path = tmp_path / "stale.db"
+        db = LibraryDB(db_path)
+        db.open()
+        db.record(
+            "/music/a.flac",
+            status="tagged",
+            artist="Artist",
+            title="Song",
+            album="Album",
+        )
+        db._conn.execute("DROP INDEX idx_scanned_visible_artist_path")
+        db._conn.execute(
+            "CREATE INDEX idx_scanned_visible_artist_path "
+            "ON scanned(artist, path) WHERE status = 'tagged'"
+        )
+        db.commit()
+        db.close()
+
+        db.open()
+        try:
+            sql = db._conn.execute(
+                "SELECT sql FROM sqlite_master WHERE type='index' AND name=?",
+                ("idx_scanned_visible_artist_path",),
+            ).fetchone()["sql"]
+            assert "missing_since IS NULL" in sql
+            rows, total = db.tracks_page(sort="artist", limit=50, offset=0)
+            assert total == 1
+            assert [row["path"] for row in rows] == ["/music/a.flac"]
         finally:
             db.close()
 

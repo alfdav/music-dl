@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from functools import lru_cache
 
 _TRAILING_MARKER = re.compile(r"\s*(?:\([^()]*\)|\[[^\[\]]*\])\s*$")
 _YEAR_RE = re.compile(r"\b(?:19|20)\d{2}\b")
@@ -69,7 +70,12 @@ _EDITION_PATTERN = re.compile(
 
 def fold(value: object | None) -> str:
     """Fold text to lowercase alphanumeric words with accents stripped."""
-    decomposed = unicodedata.normalize("NFKD", str(value or ""))
+    return _fold_cached(str(value or ""))
+
+
+@lru_cache(maxsize=8192)
+def _fold_cached(text: str) -> str:
+    decomposed = unicodedata.normalize("NFKD", text)
     plain = "".join(character for character in decomposed if not unicodedata.combining(character))
     words: list[str] = []
     current: list[str] = []
@@ -86,11 +92,15 @@ def fold(value: object | None) -> str:
 
 def base_title(value: object | None) -> str:
     """Fold a title after stripping trailing parenthetical or bracketed markers."""
-    title = str(value or "").strip()
+    return _base_title_cached(str(value or "").strip())
+
+
+@lru_cache(maxsize=8192)
+def _base_title_cached(title: str) -> str:
     while True:
         stripped = _TRAILING_MARKER.sub("", title).strip()
         if stripped == title:
-            return fold(title)
+            return _fold_cached(title)
         title = stripped
 
 

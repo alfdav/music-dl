@@ -85,6 +85,7 @@ output/
 !/scripts/edge_channel.py
 !/scripts/release_version.py
 !/scripts/check_repository_privacy.py
+!/scripts/pre_merge_review.py
 !/scripts/check_tauri_cli_plugin_versions.py
 !/scripts/playlist_sync_share_recover.sh
 !/scripts/qa_performance.baseline.json

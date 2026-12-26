@@ -320,11 +320,12 @@ class AlbumPairs:
 
 def _provider_values(group: LocalAlbumGroup, *, confirmed: bool = False) -> set[tuple[str, str]]:
     rows = group.rows
-    pairs = {
-        (normalize_text(row.get("provider_namespace")), str(row.get("provider_album_id")))
-        for row in rows
-        if normalize_text(row.get("provider_namespace")) and row.get("provider_album_id") not in (None, "")
-    }
+    pairs = set()
+    for row in rows:
+        namespace = normalize_text(row.get("provider_namespace"))
+        album_id = row.get("provider_album_id")
+        if namespace and album_id not in (None, ""):
+            pairs.add((namespace, str(album_id)))
     if not confirmed:
         return pairs
     return {

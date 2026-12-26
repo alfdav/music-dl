@@ -40,7 +40,9 @@ class BrowseMixin:
             params.append(f"%{query}%")
 
         total = self._conn.execute(
-            f"SELECT COUNT(DISTINCT artist) FROM scanned WHERE {where}", params
+            "SELECT COUNT(DISTINCT artist) FROM scanned "
+            f"INDEXED BY idx_scanned_visible_artist_path WHERE {where}",
+            params,
         ).fetchone()[0]
 
         rows = self._conn.execute(
@@ -52,7 +54,7 @@ class BrowseMixin:
                           AND s2.missing_since IS NULL
                           AND {visible_scanned_path_sql("s2.path")}
                         ORDER BY s2.path ASC LIMIT 1) as cover_art_available
-                FROM scanned s
+                FROM scanned s INDEXED BY idx_scanned_visible_artist_path
                 WHERE {where}
                 GROUP BY artist
                 ORDER BY {_artist_order()}
