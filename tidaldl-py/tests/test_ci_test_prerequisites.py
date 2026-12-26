@@ -21,6 +21,7 @@ PROVIDED_BY = {
     "ffmpeg": ("Install ffmpeg", "ffmpeg"),  # the package also ships ffprobe
     "ffprobe": ("Install ffmpeg", "ffmpeg"),
     "git": ("Checkout", "actions/checkout"),  # present on every runner
+    "sh": ("Checkout", "actions/checkout"),  # present on every runner
 }
 
 SPAWNERS = frozenset({"run", "Popen", "check_output", "check_call", "call", "which"})
