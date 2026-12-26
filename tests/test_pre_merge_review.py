@@ -84,6 +84,33 @@ class PreMergeReviewTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertFalse(marker.exists())
 
+    def test_docs_only_diff_skips_reviewers(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory)
+            init_repo(repo)
+            write(repo, "README.md", "base\n")
+            git(repo, "add", "README.md")
+            git(repo, "commit", "-qm", "base")
+            git(repo, "checkout", "-qb", "topic")
+            commit(repo, "docs/guide.md", "guide\n")
+            commit(repo, "NOTES.md", "notes\n")
+            marker = repo / "marker"
+            result = self.review(repo, "echo PASS", "echo PASS", "echo PASS", marker)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("docs-only diff", result.stdout)
+            self.assertFalse(marker.exists())
+            self.assertFalse((repo / ".git" / "pre-merge-review.json").exists())
+
+    def test_mixed_docs_and_code_diff_still_reviews(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory)
+            make_topic_repo(repo)
+            commit(repo, "docs/guide.md", "guide\n")
+            marker = repo / "marker"
+            result = self.review(repo, "echo PASS", "echo PASS", "echo PASS", marker)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertTrue(marker.exists())
+
     def test_round_cap_skips_reviewers_on_sixth_round(self):
         with tempfile.TemporaryDirectory() as directory:
             repo = Path(directory)
