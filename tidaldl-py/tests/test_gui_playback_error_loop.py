@@ -198,7 +198,7 @@ def test_unavailable_track_returns_track_unavailable(monkeypatch, tmp_path):
     assert resp.json() == {"reason": "track_unavailable"}
 
 
-def test_signed_out_listener_still_gets_preview(monkeypatch, tmp_path):
+def test_signed_out_listener_gets_needs_attention(monkeypatch, tmp_path):
     import requests as http_requests
 
     from tidal_dl.gui.api.settings import _needs_attention_error
@@ -209,20 +209,17 @@ def test_signed_out_listener_still_gets_preview(monkeypatch, tmp_path):
         raise _needs_attention_error()
 
     monkeypatch.setattr("tidal_dl.gui.api.settings.call_tidal", fail_call)
-    preview = _FakeUpstream(
-        url="https://listening-test.tidal.com/v1/tracks/42/preview",
-        status_code=200,
-        body=b"mp4a",
-        content_type="audio/mp4",
-    )
-    preview.url = "https://listening-test.tidal.com/v1/tracks/42/preview"
-    monkeypatch.setattr(http_requests, "get", lambda _url, **_kw: preview)
+
+    def no_preview(url, **_kw):
+        raise AssertionError("no preview fallback for signed-out listener: " + url)
+
+    monkeypatch.setattr(http_requests, "get", no_preview)
 
     with _stream_client(tmp_path) as client:
         resp = client.get("/api/playback/stream/42", headers={"Host": "localhost:8765"})
 
-    assert resp.status_code == 200
-    assert resp.content == b"mp4a"
+    assert resp.status_code == 401
+    assert resp.json() == {"reason": "needs_attention"}
 
 
 def test_expired_cdn_url_and_timeout_statuses_are_network_not_unavailable(monkeypatch, tmp_path):

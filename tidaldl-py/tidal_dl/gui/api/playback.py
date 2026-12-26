@@ -244,7 +244,7 @@ def _stream_error_reason(exc: BaseException) -> str:
 
 @router.get("/stream/{track_id}")
 def stream_tidal_track(track_id: int, request: Request):
-    """Proxy a Tidal stream to the browser. Full if OAuth, preview only if signed out."""
+    """Proxy a Tidal stream to the browser. Signed-out listeners get 401 needs_attention."""
     import requests as http_requests
 
     from tidal_dl.gui.api.settings import _persisted_refresh_token, _session_logged_in, call_tidal
@@ -288,31 +288,9 @@ def stream_tidal_track(track_id: int, request: Request):
         error_type = type(exc).__name__
         reason = _stream_error_reason(exc)
 
+    if not signed_in:
+        reason = "needs_attention"
     record_stream_failure("tidal", _STREAM_REASON_STATUS[reason], error_type)
-    if signed_in:
-        return _stream_failure_response(reason)
-
-    # Fallback: 30-second preview for signed-out listeners only.
-    # host is hardcoded + track_id is int, but validate anyway
-    try:
-        preview_url = f"https://listening-test.tidal.com/v1/tracks/{track_id}/preview"
-        if not validate_stream_url(preview_url):
-            raise HTTPException(status_code=502, detail="Untrusted preview source")
-        preview_kwargs: dict[str, Any] = {"stream": True, "timeout": 15}
-        if range_header:
-            preview_kwargs["headers"] = {"Range": range_header}
-        resp = http_requests.get(preview_url, **preview_kwargs)
-        if resp.status_code in (200, 206):
-            return _validated_stream_response(resp, default_media_type="audio/mp4")
-        record_stream_failure("tidal", 503, f"preview_http_{resp.status_code}")
-        _close_response(resp)
-    except HTTPException as exc:
-        error_type = "untrusted_stream_url" if exc.status_code == 502 else f"http_{exc.status_code}"
-        record_stream_failure("tidal", 503, error_type)
-        reason = "network"
-    except Exception as exc:  # noqa: BLE001
-        record_stream_failure("tidal", 503, type(exc).__name__)
-        reason = "network"
     return _stream_failure_response(reason)
 
 
