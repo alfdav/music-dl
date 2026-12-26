@@ -1287,7 +1287,7 @@ def test_on_repeat_card_finds_most_played_song_in_one_day(db):
 
 
 def test_new_to_you_card_lists_artists_first_heard_in_last_90_days(db):
-    """New to you: artists first heard in the last 90 days, after 30 days of history."""
+    """New to you: artists first heard in the last 90 days, after 30 days of history before that window."""
     from tidal_dl.helper.library_db.insights import new_to_you_card
 
     for artist in ("Fresh One", "Fresh Two", "Fresh Three"):
@@ -1313,6 +1313,13 @@ def test_new_to_you_card_lists_artists_first_heard_in_last_90_days(db):
     db._conn.execute("DELETE FROM play_events WHERE artist != 'Fresh Three'")
     for artist in ("Fresh One", "Fresh Two"):
         db.log_play_event("x.flac", artist=artist, played_at=_local_ts(5))
+    db.commit()
+    assert new_to_you_card(db, _INSIGHTS_NOW) is None
+
+    # 40 days of history is not 30 days of history before the 90-day window.
+    db._conn.execute("DELETE FROM play_events")
+    for artist, days in (("Fresh One", 35), ("Fresh Two", 20), ("Fresh Three", 5)):
+        db.log_play_event("x.flac", artist=artist, played_at=_local_ts(days))
     db.commit()
     assert new_to_you_card(db, _INSIGHTS_NOW) is None
 

@@ -333,7 +333,7 @@ def on_repeat_card(db, now: int | None = None) -> dict | None:
 
 
 def new_to_you_card(db, now: int | None = None) -> dict | None:
-    """New to you: artists first heard in the last 90 days, after 30 days of history."""
+    """New to you: artists first heard in the last 90 days, after 30 days of history before that window."""
     now = int(now if now is not None else time.time())
     since = db._insights_since_ts() or 0
     rows = db._conn.execute(
@@ -346,7 +346,7 @@ def new_to_you_card(db, now: int | None = None) -> dict | None:
     if not rows:
         return None
     earliest = min(row["first_played"] for row in rows)
-    if earliest > now - _HISTORY_MIN_DAYS * 86400:
+    if earliest > now - (_NEW_WINDOW_DAYS + _HISTORY_MIN_DAYS) * 86400:
         return None
     cutoff = now - _NEW_WINDOW_DAYS * 86400
     new_artists = [row["artist"] for row in rows if row["first_played"] >= cutoff]
