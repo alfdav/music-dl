@@ -1113,24 +1113,94 @@ let _playCountLogged = false;
 let _playCountElapsed = 0;       // seconds of real playback accumulated
 let _playCountLastTime = null;   // last audio.currentTime seen in timeupdate
 let _playCountTrack = null;      // track being counted
+let _playKey = null;             // unique key for the current playback
+const _PENDING_PLAYS_KEY = 'pendingPlayEvents';
+const _PENDING_PLAYS_MAX = 500;
+
+function _playPayload(track) {
+  const rawId = track.tidal_id != null ? track.tidal_id : (track.is_local ? null : track.id);
+  const tidalId = Number(rawId);
+  return {
+    play_key: _playKey,
+    path: (track.is_local && track.local_path) ? track.local_path : (track.path || null),
+    artist: track.artist || null,
+    genre: track.genre || null,
+    duration: track.duration || null,
+    title: track.name || track.title || null,
+    album: track.album || null,
+    tidal_id: rawId != null && Number.isInteger(tidalId) ? tidalId : null,
+    played_at: Math.floor(Date.now() / 1000),
+  };
+}
+
+function _readPendingPlays() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(_PENDING_PLAYS_KEY) || '[]');
+    return Array.isArray(raw) ? raw : [];
+  } catch (_) {
+    return [];
+  }
+}
+
+function _writePendingPlays(list) {
+  try {
+    localStorage.setItem(_PENDING_PLAYS_KEY, JSON.stringify(list.slice(-_PENDING_PLAYS_MAX)));
+  } catch (_) {}
+}
+
+function _queuePendingPlay(payload) {
+  const list = _readPendingPlays();
+  list.push(payload);
+  _writePendingPlays(list);
+}
+
+async function _postPlayEvent(payload, retried) {
+  const secret = await ensureUiSecret();
+  let resp;
+  try {
+    resp = await fetch('/api/home/play', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-CSRF-Token': secret,
+        'X-Music-DL-UI': secret,
+      },
+      body: JSON.stringify(payload),
+    });
+  } catch (_) {
+    return false;
+  }
+  if (resp.status === 403 && !retried) {
+    const data = await resp.clone().json().catch(() => ({}));
+    const detail = data && data.detail;
+    if (detail === 'Forbidden: invalid or missing CSRF token' ||
+        detail === 'Forbidden: invalid or missing UI secret') {
+      await refreshCsrfToken();
+      return _postPlayEvent(payload, true);
+    }
+  }
+  return resp.ok;
+}
+
+async function _flushPendingPlays() {
+  const list = _readPendingPlays();
+  if (!list.length) return;
+  const remaining = [];
+  for (const payload of list) {
+    if (remaining.length || !(await _postPlayEvent(payload, false))) remaining.push(payload);
+  }
+  _writePendingPlays(remaining);
+}
+
+async function _sendPlayEvent(payload) {
+  await _flushPendingPlays();
+  if (!(await _postPlayEvent(payload, false))) _queuePendingPlay(payload);
+}
 
 function _logPlayEvent(track) {
   if (_playCountLogged) return;
   _playCountLogged = true;
-  fetch('/api/home/play', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'X-CSRF-Token': CSRF_TOKEN,
-      'X-Music-DL-UI': CSRF_TOKEN,
-    },
-    body: JSON.stringify({
-      path: (track.is_local && track.local_path) ? track.local_path : (track.path || null),
-      artist: track.artist || null,
-      genre: track.genre || null,
-      duration: track.duration || null,
-    }),
-  }).catch(() => {});
+  return _sendPlayEvent(_playPayload(track));
 }
 
 function _resetPlayCount(track) {
@@ -1138,6 +1208,7 @@ function _resetPlayCount(track) {
   _playCountElapsed = 0;
   _playCountLastTime = null;
   _playCountTrack = track;
+  _playKey = crypto.randomUUID();
 }
 
 function _tickPlayCount() {
@@ -1475,12 +1546,12 @@ audio.addEventListener('timeupdate', () => {
 
 audio.addEventListener('ended', () => {
   // Log play for short tracks that ended before 30s threshold
-  const current = state.queue[state.queueIndex];
-  if (current) _logPlayEvent(current);
+  const endedTrack = _playCountTrack || state.queue[state.queueIndex];
+  if (endedTrack) _logPlayEvent(endedTrack);
 
   if (state.repeat === 'one') {
     // Re-trigger via playTrack for a clean source reload — currentTime=0 + play() is unreliable after 'ended'
-    playTrack(current || state.queue[state.queueIndex]);
+    playTrack(endedTrack);
     return;
   }
   const hasNext = state.queueIndex < state.queue.length - 1;
@@ -4144,6 +4215,7 @@ async function _initApp() {
 
 // Setup check on load — wizard or normal app
 (async () => {
+  _flushPendingPlays();
   const needsSetup = await _checkSetup();
   if (!needsSetup) {
     _initApp();

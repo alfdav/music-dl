@@ -478,6 +478,73 @@ function loadRecentSync(recentlyPlayed, api) {
   );
 }
 
+function makePlayStore() {
+  const data = {};
+  return {
+    getItem: key => (key in data ? data[key] : null),
+    setItem: (key, value) => { data[key] = String(value); },
+  };
+}
+
+function loadPlayLogging(opts = {}) {
+  const start = playerSource.indexOf('let _playCountLogged = false;');
+  const end = playerSource.indexOf('function _tickPlayCount()');
+  if (start < 0 || end < 0) throw new Error('play logging helpers not found');
+
+  const store = opts.localStorage || makePlayStore();
+  let uuidSeq = 0;
+  const cryptoStub = opts.crypto || { randomUUID: () => `uuid-${++uuidSeq}` };
+  let secret = 'secret-1';
+  const log = new Function(
+    'fetch',
+    'localStorage',
+    'crypto',
+    'ensureUiSecret',
+    'refreshCsrfToken',
+    'Date',
+    `${playerSource.slice(start, end)}
+     return { _resetPlayCount, _logPlayEvent, _playPayload, _readPendingPlays, _flushPendingPlays };`,
+  )(
+    opts.fetch || (async () => ({ ok: true, status: 204 })),
+    store,
+    cryptoStub,
+    async () => secret,
+    async () => { secret = 'secret-2'; return secret; },
+    { now: () => (opts.now || 1700000000) * 1000 },
+  );
+  return { ...log, store };
+}
+
+function loadEndedHandler(deps = {}) {
+  const start = playerSource.indexOf("audio.addEventListener('ended', () => {");
+  const end = playerSource.indexOf("\n\naudio.addEventListener('pause'", start);
+  if (start < 0 || end < 0) throw new Error('ended handler not found');
+  const block = playerSource.slice(start, end);
+  const arrow = block.slice(block.indexOf('() => {'), block.lastIndexOf(');'));
+  return new Function(
+    'state',
+    '_playCountTrack',
+    '_logPlayEvent',
+    'playTrack',
+    'btnNext',
+    'updatePlayButton',
+    'progressFill',
+    'timeElapsed',
+    'localStorage',
+    `return ${arrow};`,
+  )(
+    deps.state || { queue: [], queueIndex: 0, repeat: 'off', playing: true },
+    deps.playCountTrack || null,
+    deps.logPlayEvent || (() => {}),
+    deps.playTrack || (() => {}),
+    deps.btnNext || { click: () => {} },
+    deps.updatePlayButton || (() => {}),
+    deps.progressFill || { style: {} },
+    deps.timeElapsed || { textContent: '' },
+    deps.localStorage || makePlayStore(),
+  );
+}
+
 describe('player onboarding decisions', () => {
   test('blocks only when scan paths are missing', () => {
     const { _setupMustBlock } = loadDecisionHelpers();
@@ -2263,5 +2330,173 @@ describe('login state machine', () => {
 
     expect(calls).toEqual([]);
     expect(tidalEl.onclick).toBe(triggerLoginStub);
+  });
+});
+
+describe('play event logging', () => {
+  const streamedTrack = {
+    name: 'Song One',
+    artist: 'Artist One',
+    album: 'Album One',
+    genre: 'Rock',
+    duration: 180,
+    is_local: false,
+    id: 42,
+  };
+
+  test('sends play_key, title, album, Tidal id and played_at', async () => {
+    const sent = [];
+    const log = loadPlayLogging({
+      fetch: async (url, opts) => {
+        sent.push({ url, headers: opts.headers, body: JSON.parse(opts.body) });
+        return { ok: true, status: 204 };
+      },
+    });
+    log._resetPlayCount(streamedTrack);
+    await log._logPlayEvent(streamedTrack);
+
+    expect(sent).toHaveLength(1);
+    expect(sent[0].url).toBe('/api/home/play');
+    expect(sent[0].headers['X-CSRF-Token']).toBe('secret-1');
+    expect(sent[0].body).toEqual({
+      play_key: 'uuid-1',
+      path: null,
+      artist: 'Artist One',
+      genre: 'Rock',
+      duration: 180,
+      title: 'Song One',
+      album: 'Album One',
+      tidal_id: 42,
+      played_at: 1700000000,
+    });
+  });
+
+  test('local tracks send their path and no Tidal id', async () => {
+    const sent = [];
+    const log = loadPlayLogging({
+      fetch: async (url, opts) => {
+        sent.push(JSON.parse(opts.body));
+        return { ok: true, status: 204 };
+      },
+    });
+    const track = {
+      name: 'Local Song',
+      artist: 'Artist Two',
+      album: 'Local Album',
+      duration: 200,
+      is_local: true,
+      local_path: '/music/local.flac',
+    };
+    log._resetPlayCount(track);
+    await log._logPlayEvent(track);
+
+    expect(sent[0].path).toBe('/music/local.flac');
+    expect(sent[0].tidal_id).toBe(null);
+    expect(sent[0].title).toBe('Local Song');
+    expect(sent[0].album).toBe('Local Album');
+  });
+
+  test('a failed play is kept in localStorage and sent on the next play', async () => {
+    let down = true;
+    const sent = [];
+    const log = loadPlayLogging({
+      fetch: async (url, opts) => {
+        sent.push(JSON.parse(opts.body));
+        if (down) throw new Error('backend down');
+        return { ok: true, status: 204 };
+      },
+    });
+
+    log._resetPlayCount(streamedTrack);
+    await log._logPlayEvent(streamedTrack);
+    expect(JSON.parse(log.store.getItem('pendingPlayEvents'))).toHaveLength(1);
+
+    down = false;
+    log._resetPlayCount(streamedTrack);
+    await log._logPlayEvent(streamedTrack);
+
+    expect(JSON.parse(log.store.getItem('pendingPlayEvents'))).toEqual([]);
+    expect(sent.map(p => p.play_key)).toEqual(['uuid-1', 'uuid-1', 'uuid-2']);
+  });
+
+  test('a rejected play is kept in localStorage', async () => {
+    const log = loadPlayLogging({
+      fetch: async () => ({ ok: false, status: 500, clone: () => ({ json: async () => ({}) }) }),
+    });
+    log._resetPlayCount(streamedTrack);
+    await log._logPlayEvent(streamedTrack);
+    expect(JSON.parse(log.store.getItem('pendingPlayEvents'))).toHaveLength(1);
+  });
+
+  test('retries once with a fresh token on a 403', async () => {
+    const sent = [];
+    let calls = 0;
+    const log = loadPlayLogging({
+      fetch: async (url, opts) => {
+        calls++;
+        sent.push({ token: opts.headers['X-CSRF-Token'], body: JSON.parse(opts.body) });
+        if (calls === 1) {
+          return {
+            ok: false,
+            status: 403,
+            clone: () => ({
+              json: async () => ({ detail: 'Forbidden: invalid or missing CSRF token' }),
+            }),
+          };
+        }
+        return { ok: true, status: 204 };
+      },
+    });
+    log._resetPlayCount(streamedTrack);
+    await log._logPlayEvent(streamedTrack);
+
+    expect(sent.map(s => s.token)).toEqual(['secret-1', 'secret-2']);
+    expect(log._readPendingPlays()).toEqual([]);
+  });
+
+  test('caps the pending list at 500', async () => {
+    const store = makePlayStore();
+    const existing = Array.from({ length: 500 }, (_, i) => ({ play_key: `old-${i}` }));
+    store.setItem('pendingPlayEvents', JSON.stringify(existing));
+    const log = loadPlayLogging({
+      localStorage: store,
+      fetch: async () => { throw new Error('backend down'); },
+    });
+    log._resetPlayCount(streamedTrack);
+    await log._logPlayEvent(streamedTrack);
+
+    const pending = JSON.parse(store.getItem('pendingPlayEvents'));
+    expect(pending).toHaveLength(500);
+    expect(pending[0].play_key).toBe('old-1');
+    expect(pending[499].play_key).toBe('uuid-1');
+  });
+
+  test('ended logs the track being counted, not the queue track', () => {
+    const logged = [];
+    const queueTrack = { name: 'Queue Song' };
+    const countedTrack = { name: 'Lucky Song' };
+    const ended = loadEndedHandler({
+      state: { queue: [queueTrack], queueIndex: 0, repeat: 'off', playing: true },
+      playCountTrack: countedTrack,
+      logPlayEvent: track => logged.push(track),
+    });
+    ended();
+    expect(logged).toEqual([countedTrack]);
+  });
+
+  test('repeat one restarts the track being counted', () => {
+    const logged = [];
+    const played = [];
+    const queueTrack = { name: 'Queue Song' };
+    const countedTrack = { name: 'Lucky Song' };
+    const ended = loadEndedHandler({
+      state: { queue: [queueTrack], queueIndex: 0, repeat: 'one', playing: true },
+      playCountTrack: countedTrack,
+      logPlayEvent: track => logged.push(track),
+      playTrack: track => played.push(track),
+    });
+    ended();
+    expect(logged).toEqual([countedTrack]);
+    expect(played).toEqual([countedTrack]);
   });
 });
