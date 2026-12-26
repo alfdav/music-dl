@@ -861,6 +861,15 @@ const HOME_FAN_POSITIONS = [
   { rot: 8, scale: 0.9, x: 10.5, y: 1.0, z: 2 },
   { rot: 16, scale: 0.8, x: 20, y: 2.5, z: 1 },
 ];
+const HOME_FAN_OFFSETS = {
+  1: [0],
+  2: [0, 1],
+  3: [-1, 0, 1],
+  4: [0, -1, 1, 2],
+  5: [-2, -1, 0, 1, 2],
+};
+const HOME_FAN_CARD_SIZE = { w: 20, h: 26 };
+const HOME_FAN_CARD_SIZE_COMPACT = { w: 16, h: 23 };
 
 let _homeFan = null;
 let _homeFanRequest = 0;
@@ -868,6 +877,24 @@ let _homeFanRequest = 0;
 function _homeFanWidthScale(widthPx) {
   if (!(widthPx > 0)) return 1;
   return Math.max(0.28, Math.min(1, widthPx / 1100));
+}
+
+function _homeFanCardSize() {
+  try {
+    if (window.matchMedia && window.matchMedia('(max-width: 900px)').matches) {
+      return HOME_FAN_CARD_SIZE_COMPACT;
+    }
+  } catch (_) {}
+  return HOME_FAN_CARD_SIZE;
+}
+
+function _homeFanCardX(pos, state) {
+  const wanted = pos.x * state.widthScale;
+  const rad = Math.abs(pos.rot) * Math.PI / 180;
+  const halfWidth = (state.card.w * pos.scale / 2) * Math.cos(rad)
+    + (state.card.h * pos.scale / 2) * Math.sin(rad);
+  const limit = Math.max(0, state.halfStageRem - halfWidth);
+  return Math.max(-limit, Math.min(limit, wanted));
 }
 
 function _homePrefersReducedMotion() {
@@ -881,7 +908,7 @@ function _homePrefersReducedMotion() {
 function _homeFanLayout(count, centerIndex) {
   if (count <= 0) return [];
   const visible = Math.min(HOME_FAN_MAX_VISIBLE, count);
-  const offsets = [0, -1, 1, -2, 2].slice(0, visible);
+  const offsets = HOME_FAN_OFFSETS[visible] || HOME_FAN_OFFSETS[1];
   return offsets
     .map(offset => ({
       cardIndex: ((centerIndex + offset) % count + count) % count,
@@ -915,14 +942,16 @@ function _renderHomeFanCard(card, item, state, motion) {
   const pos = HOME_FAN_POSITIONS[item.slot] || HOME_FAN_POSITIONS[HOME_FAN_CENTER_SLOT];
   const isCenter = item.slot === HOME_FAN_CENTER_SLOT;
   const sideClass = item.slot < HOME_FAN_CENTER_SLOT ? ' is-left' : ' is-right';
-  const el = h(isCenter ? 'article' : 'button', {
+  const props = {
     className: 'home-fan-card' + (isCenter ? ' is-center' : ' is-side' + sideClass),
     style: {
-      transform: 'translateX(' + (pos.x * state.widthScale) + 'rem) translateY(' + pos.y + 'rem) rotate(' + pos.rot + 'deg) scale(' + pos.scale + ')',
+      transform: 'translateX(' + _homeFanCardX(pos, state) + 'rem) translateY(' + pos.y + 'rem) rotate(' + pos.rot + 'deg) scale(' + pos.scale + ')',
       zIndex: String(pos.z),
       animationDelay: (item.slot * 0.06) + 's',
     },
-  });
+  };
+  if (isCenter) props.tabIndex = '-1';
+  const el = h(isCenter ? 'article' : 'button', props);
   if (!isCenter) el.type = 'button';
   if (!state.reduced && motion && motion.enter === 'stack') {
     el.classList.add('home-fan-spring-in');
@@ -936,7 +965,7 @@ function _renderHomeFanCard(card, item, state, motion) {
     el.addEventListener('click', (event) => {
       if (event && event.stopPropagation) event.stopPropagation();
       state.centerIndex = item.cardIndex;
-      _paintHomeFan(state, { enter: item.slot < HOME_FAN_CENTER_SLOT ? 'left' : 'right' });
+      _paintHomeFan(state, { enter: item.slot < HOME_FAN_CENTER_SLOT ? 'left' : 'right' }, true);
     });
     return el;
   }
@@ -992,12 +1021,16 @@ function _paintHomeFanControls(state) {
   }
 }
 
-function _paintHomeFan(state, motion) {
+function _paintHomeFan(state, motion, focusCenter) {
   while (state.deck.firstChild) state.deck.removeChild(state.deck.firstChild);
   for (const item of _homeFanLayout(state.cards.length, state.centerIndex)) {
     state.deck.appendChild(_renderHomeFanCard(state.cards[item.cardIndex], item, state, motion));
   }
   _paintHomeFanControls(state);
+  if (focusCenter) {
+    const center = state.deck.querySelector('.is-center');
+    if (center && center.focus) center.focus();
+  }
 }
 
 function _onHomeFanKey(event) {
@@ -1025,18 +1058,19 @@ function _cycleHomeInsightFan(delta) {
   if (!_homeFan || _homeFan.cards.length < 2) return;
   const count = _homeFan.cards.length;
   _homeFan.centerIndex = ((_homeFan.centerIndex + delta) % count + count) % count;
-  _paintHomeFan(_homeFan, { enter: delta > 0 ? 'right' : 'left' });
+  _paintHomeFan(_homeFan, { enter: delta > 0 ? 'right' : 'left' }, true);
 }
 
 async function _openHomeInsightFan(preferredId) {
   _closeHomeInsightFan();
   const request = _homeFanRequest;
   let cards = [];
+  let failed = false;
   try {
     const data = await api('/home/insights');
     cards = Array.isArray(data && data.cards) ? data.cards.slice(0, HOME_FAN_MAX_VISIBLE) : [];
   } catch (_) {
-    cards = [];
+    failed = true;
   }
   if (request !== _homeFanRequest) return;
   const host = document.querySelector('.main') || document.body;
@@ -1062,7 +1096,10 @@ async function _openHomeInsightFan(preferredId) {
   const stage = h('div', { className: 'home-fan-stage' });
   const deck = h('div', { className: 'home-fan-deck' });
   const controls = h('div', { className: 'home-fan-controls' });
-  if (!cards.length) {
+  if (failed) {
+    stage.classList.add('home-fan-stage-empty');
+    stage.appendChild(textEl('p', 'Could not load insights. Try again in a moment.', 'home-fan-empty'));
+  } else if (!cards.length) {
     stage.classList.add('home-fan-stage-empty');
     stage.appendChild(textEl('p', 'Play some music and this fills in.', 'home-fan-empty'));
   } else {
@@ -1075,6 +1112,7 @@ async function _openHomeInsightFan(preferredId) {
     if (event.target === overlay || event.target === stage) _closeHomeInsightFan();
   });
   const preferred = cards.findIndex(card => card && card.id === preferredId);
+  const hostWidth = host.clientWidth || 1024;
   _homeFan = {
     overlay,
     deck,
@@ -1082,7 +1120,9 @@ async function _openHomeInsightFan(preferredId) {
     cards,
     centerIndex: preferred >= 0 ? preferred : 0,
     reduced,
-    widthScale: _homeFanWidthScale(host.clientWidth || 0),
+    widthScale: _homeFanWidthScale(hostWidth),
+    halfStageRem: Math.min(hostWidth, 1024) / 32,
+    card: _homeFanCardSize(),
   };
   if (cards.length) _paintHomeFan(_homeFan, { enter: 'stack' });
   host.appendChild(overlay);

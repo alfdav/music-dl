@@ -2614,7 +2614,7 @@ body {
 .home-fan-stage {
   position: relative;
   width: min(100%, 64rem);
-  height: 29rem;
+  height: 33rem;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -2651,7 +2651,7 @@ body {
   color: var(--text);
   font: inherit;
   text-align: left;
-  transform-origin: center bottom;
+  transform-origin: center center;
 }
 .home-fan-card.is-center {
   border-color: rgba(212, 160, 83, 0.28);
@@ -2820,7 +2820,7 @@ body {
 }
 
 @media (max-width: 900px) {
-  .home-fan-stage { height: 26rem; }
+  .home-fan-stage { height: 28rem; }
   .home-fan-deck,
   .home-fan-card {
     width: 16rem;

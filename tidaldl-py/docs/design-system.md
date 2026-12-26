@@ -298,7 +298,7 @@ padding: 0;
 - Motion: max 5 visible, center slot 2, published `HOME_FAN_POSITIONS`. Entrance from a stacked deck (`y: 12rem`, `scale: 0.5`) into the arc. Fewer than five cards still form a centered fan. Reduced motion shows the same fan without movement.
 - Keyboard: `ArrowLeft` / `ArrowRight` move the cards and are blocked from the player while the fan is open. `Escape` closes.
 - Dismiss: Escape, click outside the cards, the `×` `.home-fan-close` button at the top right, and `navigate(view, opts)` (sidebar `{ jump: true }` included). `.nav-back` stays the drill-in stack control. Artist tiles stay `navigate('artist:' + name)`.
-- Empty: no cards shows `Play some music and this fills in.` inside the overlay.
+- Empty: no cards shows `Play some music and this fills in.` inside the overlay. If the insights request fails, show `Could not load insights. Try again in a moment.` instead.
 
 ### Queue Panel
 - Fixed right, 380px wide, slide-in (`Escape` closes and restores focus to `#btn-queue`)

@@ -2575,7 +2575,7 @@ function clickableNode(tag) {
     style: {},
     dataset: {},
     attributes: {},
-    _homeData: null,
+    _focused: false,
     listeners,
     classList: null,
     appendChild(child) {
@@ -2643,7 +2643,7 @@ function clickableNode(tag) {
       return (this._text || '') + node.children.map(child => child.textContent).join('');
     },
     get firstChild() { return node.children[0] || null; },
-    focus() {},
+    focus() { node._focused = true; },
   };
   node.classList = classListFor(node);
   return node;
@@ -2693,9 +2693,13 @@ function loadHomeInsightFan(options = {}) {
       return event;
     },
   };
-  const matchMedia = (query) => ({
-    matches: Boolean(options.reducedMotion && String(query).includes('prefers-reduced-motion')),
-  });
+  const viewportWidth = options.viewportWidth || 1280;
+  const matchMedia = (query) => {
+    const q = String(query);
+    if (q.includes('prefers-reduced-motion')) return { matches: Boolean(options.reducedMotion) };
+    if (q.includes('max-width: 900px')) return { matches: viewportWidth <= 900 };
+    return { matches: false };
+  };
   const apiCalls = [];
   const apiImpl = options.api || (async () => ({ cards: options.cards || [] }));
   const api = async (path) => {
@@ -2971,6 +2975,67 @@ describe('Home insight fan decisions', () => {
     artistTile.click();
     expect(navigated).toEqual(['artist:' + encodeURIComponent('Ironvale')]);
     expect(viewsSource).toContain("navigate('artist:' + encodeURIComponent(artist.name))");
+  });
+
+  test('balanced offsets for two and four cards', () => {
+    const fan = loadHomeInsightFan({ host: clickableNode('main'), cards: fanCards() });
+    expect(fan._homeFanLayout(2, 0).map(item => item.slot)).toEqual([2, 3]);
+    expect(fan._homeFanLayout(4, 0).map(item => item.slot)).toEqual([1, 2, 3, 4]);
+    expect(fan._homeFanLayout(5, 0).map(item => item.slot)).toEqual([0, 1, 2, 3, 4]);
+  });
+
+  test('API failure shows an error instead of the empty-library invite', async () => {
+    const host = clickableNode('main');
+    const fan = loadHomeInsightFan({
+      host,
+      api: async () => { throw new Error('offline'); },
+    });
+    await fan._openHomeInsightFan('your_clock');
+    const overlay = host.querySelector('.home-fan-overlay');
+    expect(overlay.textContent).toContain('Could not load insights');
+    expect(overlay.textContent).not.toContain('Play some music and this fills in.');
+    expect(overlay.querySelectorAll('.home-fan-card')).toHaveLength(0);
+  });
+
+  test('focus moves to the new center card after a side click or nav click', async () => {
+    const host = clickableNode('main');
+    const fan = loadHomeInsightFan({ host, cards: fanCards() });
+    await fan._openHomeInsightFan('your_eras');
+
+    const side = host.querySelectorAll('.home-fan-card').find(card => card.textContent === 'Never played');
+    side.click();
+    expect(host.querySelector('.is-center')._focused).toBe(true);
+
+    host.querySelector('.home-fan-next').click();
+    expect(host.querySelector('.is-center')._focused).toBe(true);
+    expect(host.querySelector('.home-fan-count').textContent).toBe('4 of 5');
+  });
+
+  test('side cards fit inside the stage at 1280x720 and 900x720', async () => {
+    const cases = [
+      { viewportWidth: 1280, hostWidth: 1040, cardW: 20, cardH: 26, stageW: 64, stageH: 33 },
+      { viewportWidth: 900, hostWidth: 660, cardW: 16, cardH: 23, stageW: 41.25, stageH: 28 },
+    ];
+    for (const spec of cases) {
+      const host = clickableNode('main');
+      host.clientWidth = spec.hostWidth;
+      const fan = loadHomeInsightFan({ host, cards: fanCards(), viewportWidth: spec.viewportWidth });
+      await fan._openHomeInsightFan('your_clock');
+      const cards = host.querySelectorAll('.home-fan-card');
+      expect(cards).toHaveLength(5);
+      for (const card of cards) {
+        const transform = card.style.transform || '';
+        const x = Number(transform.match(/translateX\(([-0-9.]+)rem\)/)[1]);
+        const y = Number(transform.match(/translateY\(([-0-9.]+)rem\)/)[1]);
+        const rot = Math.abs(Number(transform.match(/rotate\(([-0-9.]+)deg\)/)[1]));
+        const scale = Number(transform.match(/scale\(([-0-9.]+)\)/)[1]);
+        const rad = rot * Math.PI / 180;
+        const halfW = (spec.cardW * scale / 2) * Math.cos(rad) + (spec.cardH * scale / 2) * Math.sin(rad);
+        const halfH = (spec.cardW * scale / 2) * Math.sin(rad) + (spec.cardH * scale / 2) * Math.cos(rad);
+        expect(Math.abs(x) + halfW).toBeLessThanOrEqual(spec.stageW / 2 + 1e-6);
+        expect(y + halfH).toBeLessThanOrEqual(spec.stageH / 2 + 1e-6);
+      }
+    }
   });
 
   test('old card builders, dots and their CSS are removed', () => {
