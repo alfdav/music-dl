@@ -88,10 +88,13 @@ def record_play(event: PlayEvent):
         if last_played is not None and (time.time() - last_played) < 60:
             return Response(status_code=204)
 
-    if event.play_key and event.heard_seconds is not None:
-        if db.set_play_heard_seconds(event.play_key, event.heard_seconds):
-            db.commit()
-            return Response(status_code=204)
+    if (
+        event.play_key
+        and event.heard_seconds is not None
+        and db.set_play_heard_seconds(event.play_key, event.heard_seconds)
+    ):
+        db.commit()
+        return Response(status_code=204)
 
     genre = event.genre
     # If genre missing but we have a file path, read it from the file
