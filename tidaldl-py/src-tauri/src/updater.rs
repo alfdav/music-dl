@@ -1,5 +1,5 @@
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use log::info;
 use serde::{Deserialize, Serialize};
@@ -350,7 +350,91 @@ async fn do_check(app: AppHandle, shared: &UpdaterSharedState, staged: &StagedUp
     }
 }
 
-/// Spawn background update check (called from setup). Only runs in release builds.
+// ---------------------------------------------------------------------------
+// Automatic check schedule (pure decisions, tested without a network)
+// ---------------------------------------------------------------------------
+
+/// Delay after startup before the first automatic check.
+pub const STARTUP_DELAY: Duration = Duration::from_secs(3);
+/// Normal interval between automatic checks.
+pub const CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
+/// Delays after the first and second consecutive failed checks.
+pub const FAILURE_RETRY_DELAYS: [Duration; 2] =
+    [Duration::from_secs(5 * 60), Duration::from_secs(30 * 60)];
+/// Longest the scheduler sleeps before re-reading the wall clock.
+/// Bounds the delay after the computer wakes from sleep.
+pub const WAKE_POLL_INTERVAL: Duration = Duration::from_secs(60);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CheckOutcome {
+    Success,
+    Failed,
+}
+
+impl CheckOutcome {
+    /// Classify a finished check from the updater phase it left behind.
+    pub fn from_phase(phase: &UpdatePhase) -> Self {
+        match phase {
+            UpdatePhase::Error => CheckOutcome::Failed,
+            _ => CheckOutcome::Success,
+        }
+    }
+}
+
+/// Delay until the next automatic check.
+///
+/// `consecutive_failures` counts failures including the check that just ran:
+/// 1st failure waits 5 minutes, 2nd waits 30 minutes, then 6 hours.
+/// A successful check resets to the 6 hour interval.
+pub fn next_check_delay(outcome: CheckOutcome, consecutive_failures: u32) -> Duration {
+    match outcome {
+        CheckOutcome::Success => CHECK_INTERVAL,
+        CheckOutcome::Failed => match consecutive_failures {
+            0 | 1 => FAILURE_RETRY_DELAYS[0],
+            2 => FAILURE_RETRY_DELAYS[1],
+            _ => CHECK_INTERVAL,
+        },
+    }
+}
+
+/// Wall-clock time of the next automatic check.
+pub fn next_check_at(
+    now: SystemTime,
+    outcome: CheckOutcome,
+    consecutive_failures: u32,
+) -> SystemTime {
+    now + next_check_delay(outcome, consecutive_failures)
+}
+
+/// Whether an automatic check is due at `now`. Uses wall-clock time so a
+/// laptop that slept past `next_due` sees the check as due right after wake.
+pub fn is_check_due(now: SystemTime, next_due: SystemTime) -> bool {
+    now >= next_due
+}
+
+/// How long the scheduler sleeps before it re-reads the wall clock.
+/// Never sleeps longer than `max`, so a due check runs within one poll
+/// interval after the computer wakes from sleep.
+pub fn poll_wait(now: SystemTime, next_due: SystemTime, max: Duration) -> Duration {
+    if is_check_due(now, next_due) {
+        Duration::ZERO
+    } else {
+        next_due
+            .duration_since(now)
+            .unwrap_or(Duration::ZERO)
+            .min(max)
+    }
+}
+
+/// Automatic checks must not run while an update is downloading, staged or installing.
+pub fn should_skip_auto_check(phase: &UpdatePhase) -> bool {
+    matches!(
+        phase,
+        UpdatePhase::Downloading | UpdatePhase::ReadyToInstall | UpdatePhase::Installing
+    )
+}
+
+/// Spawn the automatic update check loop (called from setup). Only runs in release builds.
 pub fn spawn_update_check(app: &AppHandle) {
     if cfg!(debug_assertions) {
         info!("updater: skipping update check in debug build");
@@ -358,12 +442,160 @@ pub fn spawn_update_check(app: &AppHandle) {
     }
 
     let handle = app.clone();
-    tauri::async_runtime::spawn(async move {
-        // Small delay so the UI can settle
-        std::thread::sleep(Duration::from_secs(3));
+    let spawned = std::thread::Builder::new()
+        .name("update-checker".into())
+        .spawn(move || {
+            let mut next_due = SystemTime::now() + STARTUP_DELAY;
+            let mut consecutive_failures: u32 = 0;
 
-        let shared = handle.state::<UpdaterSharedState>();
-        let staged = handle.state::<StagedUpdate>();
-        do_check(handle.clone(), &shared, &staged).await;
-    });
+            loop {
+                let wait = poll_wait(SystemTime::now(), next_due, WAKE_POLL_INTERVAL);
+                if !wait.is_zero() {
+                    std::thread::sleep(wait);
+                    continue;
+                }
+
+                let shared = handle.state::<UpdaterSharedState>();
+                let staged = handle.state::<StagedUpdate>();
+
+                let phase = shared.0.lock().unwrap().phase.clone();
+                if should_skip_auto_check(&phase) {
+                    info!("updater: automatic check skipped while phase is {phase:?}");
+                    next_due = next_check_at(SystemTime::now(), CheckOutcome::Success, 0);
+                    continue;
+                }
+
+                tauri::async_runtime::block_on(do_check(handle.clone(), &shared, &staged));
+
+                let phase = shared.0.lock().unwrap().phase.clone();
+                let outcome = CheckOutcome::from_phase(&phase);
+                consecutive_failures = match outcome {
+                    CheckOutcome::Failed => consecutive_failures + 1,
+                    CheckOutcome::Success => 0,
+                };
+                next_due = next_check_at(SystemTime::now(), outcome, consecutive_failures);
+                info!(
+                    "updater: next automatic check in {:?}",
+                    next_check_delay(outcome, consecutive_failures)
+                );
+            }
+        });
+
+    if let Err(e) = spawned {
+        log::error!("updater: failed to spawn automatic check loop: {e}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn successful_check_waits_six_hours() {
+        assert_eq!(
+            next_check_delay(CheckOutcome::Success, 0),
+            Duration::from_secs(6 * 60 * 60)
+        );
+        let t0 = SystemTime::UNIX_EPOCH;
+        assert_eq!(
+            next_check_at(t0, CheckOutcome::Success, 0),
+            t0 + Duration::from_secs(6 * 60 * 60)
+        );
+    }
+
+    #[test]
+    fn failed_checks_retry_five_minutes_then_thirty_minutes_then_six_hours() {
+        assert_eq!(
+            next_check_delay(CheckOutcome::Failed, 1),
+            Duration::from_secs(5 * 60)
+        );
+        assert_eq!(
+            next_check_delay(CheckOutcome::Failed, 2),
+            Duration::from_secs(30 * 60)
+        );
+        assert_eq!(
+            next_check_delay(CheckOutcome::Failed, 3),
+            Duration::from_secs(6 * 60 * 60)
+        );
+        assert_eq!(
+            next_check_delay(CheckOutcome::Failed, 4),
+            Duration::from_secs(6 * 60 * 60)
+        );
+    }
+
+    #[test]
+    fn failure_sequence_matches_issue_timeline() {
+        let t0 = SystemTime::UNIX_EPOCH;
+        // Start check at t0, then three failures in a row.
+        let first_retry = next_check_at(t0, CheckOutcome::Failed, 1);
+        let second_retry = next_check_at(first_retry, CheckOutcome::Failed, 2);
+        let third_retry = next_check_at(second_retry, CheckOutcome::Failed, 3);
+        assert_eq!(first_retry, t0 + Duration::from_secs(300));
+        assert_eq!(second_retry, first_retry + Duration::from_secs(1800));
+        assert_eq!(third_retry, second_retry + Duration::from_secs(6 * 3600));
+    }
+
+    #[test]
+    fn check_due_after_sleep_uses_wall_clock_not_sleep_duration() {
+        let t0 = SystemTime::UNIX_EPOCH;
+        let next_due = t0 + Duration::from_secs(6 * 60 * 60);
+        // Laptop slept 20 hours; a monotonic timer would not know time passed.
+        let wake = t0 + Duration::from_secs(20 * 60 * 60);
+        assert!(is_check_due(wake, next_due));
+        assert_eq!(
+            poll_wait(wake, next_due, WAKE_POLL_INTERVAL),
+            Duration::ZERO
+        );
+    }
+
+    #[test]
+    fn scheduler_poll_wait_is_capped_so_due_check_runs_soon_after_wake() {
+        let t0 = SystemTime::UNIX_EPOCH;
+        let next_due = t0 + Duration::from_secs(6 * 60 * 60);
+        let before_due = next_due - Duration::from_secs(30);
+        assert_eq!(
+            poll_wait(before_due, next_due, WAKE_POLL_INTERVAL),
+            Duration::from_secs(30)
+        );
+        let far_from_due = t0 + Duration::from_secs(60 * 60);
+        assert_eq!(
+            poll_wait(far_from_due, next_due, WAKE_POLL_INTERVAL),
+            WAKE_POLL_INTERVAL
+        );
+    }
+
+    #[test]
+    fn auto_check_is_skipped_while_update_is_downloading_ready_or_installing() {
+        assert!(should_skip_auto_check(&UpdatePhase::Downloading));
+        assert!(should_skip_auto_check(&UpdatePhase::ReadyToInstall));
+        assert!(should_skip_auto_check(&UpdatePhase::Installing));
+        assert!(!should_skip_auto_check(&UpdatePhase::Idle));
+        assert!(!should_skip_auto_check(&UpdatePhase::Checking));
+        assert!(!should_skip_auto_check(&UpdatePhase::UpToDate));
+        assert!(!should_skip_auto_check(&UpdatePhase::UpdateAvailable));
+        assert!(!should_skip_auto_check(&UpdatePhase::Error));
+        assert!(!should_skip_auto_check(
+            &UpdatePhase::UnsupportedInstallContext
+        ));
+    }
+
+    #[test]
+    fn error_phase_counts_as_failed_check() {
+        assert_eq!(
+            CheckOutcome::from_phase(&UpdatePhase::Error),
+            CheckOutcome::Failed
+        );
+        assert_eq!(
+            CheckOutcome::from_phase(&UpdatePhase::UpToDate),
+            CheckOutcome::Success
+        );
+        assert_eq!(
+            CheckOutcome::from_phase(&UpdatePhase::UpdateAvailable),
+            CheckOutcome::Success
+        );
+        assert_eq!(
+            CheckOutcome::from_phase(&UpdatePhase::ReadyToInstall),
+            CheckOutcome::Success
+        );
+    }
 }
