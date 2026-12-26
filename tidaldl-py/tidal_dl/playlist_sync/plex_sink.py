@@ -48,6 +48,18 @@ class PlexWriterSink:
         self._dry_run = dry_run
         self._gave_up = False
         self._step = ""
+        # Per-cycle caches stay off until begin_cycle() so direct callers see
+        # every change on the server. A cycle calls begin_cycle() once.
+        self._cache_cycle = False
+        self._playlists: list[dict[str, Any]] | None = None
+        self._found_by_title: dict[str, list[Track]] = {}
+        self._rating_cache: dict[tuple[str, str], str | None] = {}
+
+    def begin_cycle(self) -> None:
+        self._cache_cycle = True
+        self._playlists = None
+        self._found_by_title.clear()
+        self._rating_cache.clear()
 
     def __repr__(self) -> str:
         return f"PlexWriterSink(section={self._client.section_id})"
@@ -69,7 +81,12 @@ class PlexWriterSink:
         return tracks
 
     def find(self, track: Track) -> list[Track]:
-        return [track_from_metadata(row) for row in self._client.search_tracks(track.title)]
+        if self._cache_cycle and track.title in self._found_by_title:
+            return list(self._found_by_title[track.title])
+        found = [track_from_metadata(row) for row in self._client.search_tracks(track.title)]
+        if self._cache_cycle:
+            self._found_by_title[track.title] = found
+        return list(found)
 
     def append(
         self,
@@ -146,7 +163,13 @@ class PlexWriterSink:
     def _named(self, name: str) -> dict[str, Any] | None:
         target = normalize_playlist_name(name)
         smart_match: dict[str, Any] | None = None
-        for item in self._client.list_audio_playlists():
+        if self._cache_cycle and self._playlists is not None:
+            listed = self._playlists
+        else:
+            listed = self._client.list_audio_playlists()
+            if self._cache_cycle:
+                self._playlists = listed
+        for item in listed:
             if normalize_playlist_name(str(item.get("title") or "")) != target:
                 continue
             if not item["smart"]:
@@ -177,11 +200,15 @@ class PlexWriterSink:
             # A failed folder refresh is per-track: keep this track pending
             # instead of reporting plex_unavailable and halting the cycle.
             return None
+        # A scan can add files, so cached misses and searches are stale now.
+        self._rating_cache.clear()
+        self._found_by_title.clear()
         self._step = f"lookup after scan path={server_path}"
         if self._gave_up:
             return self._rating_for_path(title, server_path)
         deadline = self._clock() + self._scan_timeout_sec
         while True:
+            self._rating_cache.pop((server_path, title), None)
             found = self._rating_for_path(title, server_path)
             if found is not None:
                 return found
@@ -198,6 +225,15 @@ class PlexWriterSink:
         cached = self._ledger.get_plex_rating_key(server_path)
         if cached:
             return cached
+        key = (server_path, title)
+        if self._cache_cycle and key in self._rating_cache:
+            return self._rating_cache[key]
+        found = self._lookup_rating(title, server_path)
+        if self._cache_cycle:
+            self._rating_cache[key] = found
+        return found
+
+    def _lookup_rating(self, title: str, server_path: str) -> str | None:
         # The file path is exact. Plex titles often differ from the source title
         # (curly quotes, accents, "(Live)" or "(Remastered)" dropped), so a title
         # search alone misses files Plex already has.
@@ -233,6 +269,7 @@ class PlexWriterSink:
                 return [], removed
             self._step = f"create playlist first_key={fresh[0]}"
             playlist_key = self._client.create_playlist(name, fresh[0])
+            self._playlists = None
             written = [fresh[0]]
             self._note_added(name_norm, written)
             rest = [key for key in fresh[1:] if key != fresh[0]]
