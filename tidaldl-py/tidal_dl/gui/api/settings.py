@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime
 import os
 import threading
 import time
@@ -31,6 +32,13 @@ def _edition_scorer_status() -> str:
         return "n/a"
 
 
+def _insights_since() -> str:
+    """Read the listening start date from library_meta (empty when unset)."""
+    from tidal_dl.gui.services.db import library_db
+
+    return library_db().get_meta("insights_since") or ""
+
+
 def get_settings() -> dict:
     s = Settings()
     d = s.data
@@ -55,6 +63,7 @@ def get_settings() -> dict:
         "download_delay": d.download_delay,
         "edition_advice_enabled": bool(getattr(d, "edition_advice_enabled", False)),
         "edition_scorer_status": _edition_scorer_status(),
+        "insights_since": _insights_since(),
     }
 
 
@@ -799,6 +808,7 @@ class SettingsUpdate(BaseModel):
     download_delay: bool | None = None
     upgrade_target_quality: str | None = None
     edition_advice_enabled: bool | None = None
+    insights_since: str | None = None
 
 
 @router.post("/browse-directory")
@@ -863,9 +873,24 @@ def update_settings(update: SettingsUpdate) -> dict:
                 detail="Settings are read-only until access is restored or you choose a new folder",
             )
 
+    insights_since = updates.pop("insights_since", None)
+    if insights_since is not None:
+        insights_since = insights_since.strip()
+        if insights_since:
+            try:
+                datetime.date.fromisoformat(insights_since)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail="Invalid insights_since date") from exc
+
     s = Settings()
     for field, value in updates.items():
         if hasattr(s.data, field):
             setattr(s.data, field, value)
     s.save()
+    if insights_since is not None:
+        from tidal_dl.gui.services.db import library_db
+
+        db = library_db()
+        db.set_meta("insights_since", insights_since)
+        db.commit()
     return get_settings()

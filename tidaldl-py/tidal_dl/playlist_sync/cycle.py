@@ -18,7 +18,7 @@ from tidal_dl.playlist_sync.config import PlaylistSyncConfig, load_config, name_
 from tidal_dl.playlist_sync.downloads import DownloadClient, existing_library_file, service_downloader
 from tidal_dl.playlist_sync.governor import Governor, is_halt_status, status_code_of
 from tidal_dl.playlist_sync.ledger import Ledger, default_ledger_path
-from tidal_dl.playlist_sync.matcher import isrc_key, normalize_playlist_name
+from tidal_dl.playlist_sync.matcher import isrc_key, loose_title, normalize_playlist_name
 from tidal_dl.playlist_sync.models import (
     AppendResult,
     Candidate,
@@ -54,6 +54,50 @@ class _Group:
     apple: PlaylistRef | None = None
     tidal_source: Source | None = None
     apple_source: Source | None = None
+
+
+class _PlaylistRows:
+    """One group's Plex rows with lookups built once, not per source track."""
+
+    def __init__(self, work: _Work, rows: Sequence[Track]) -> None:
+        self._work = work
+        self.rows = list(rows)
+        self.keys = frozenset(item.source_track_id for item in self.rows if item.source_track_id)
+        self._by_title: dict[str, list[int]] = {}
+        for index, row in enumerate(self.rows):
+            title = loose_title(row.title)
+            if title:
+                self._by_title.setdefault(title, []).append(index)
+        self._by_isrc: dict[str, list[int]] | None = None
+        self._prepared: dict[int, Track] = {}
+
+    def _isrc_index(self) -> dict[str, list[int]]:
+        if self._by_isrc is None:
+            index: dict[str, list[int]] = {}
+            for position, row in enumerate(self.rows):
+                code = _row_isrc(self._work, row)
+                if code:
+                    index.setdefault(code, []).append(position)
+            self._by_isrc = index
+        return self._by_isrc
+
+    def matches(self, source_isrc: str, source_loose_title: str) -> list[tuple[Track, Track]]:
+        """Rows that can match, in playlist order, paired with their prepared copy."""
+        indexes = set(self._by_title.get(source_loose_title, ())) if source_loose_title else set()
+        if source_isrc:
+            indexes.update(self._isrc_index().get(source_isrc, ()))
+        pairs: list[tuple[Track, Track]] = []
+        for index in sorted(indexes):
+            row = self.rows[index]
+            if source_isrc:
+                prepared = self._prepared.get(index)
+                if prepared is None:
+                    prepared = replace(row, isrc=_row_isrc(self._work, row))
+                    self._prepared[index] = prepared
+            else:
+                prepared = replace(row, isrc="")
+            pairs.append((row, prepared))
+        return pairs
 
 
 class _Progress:
@@ -105,6 +149,7 @@ class _Work:
         self.report = CycleReport()
         self.isrc_by_path: dict[str, str] = {}
         self.recording_downloads: set[str] = set()
+        self.plex_find_cache: dict[tuple[Any, ...], list[Track]] = {}
         self._downloads_ready: DownloadClient | None = None
 
     def client(self) -> DownloadClient:
@@ -250,6 +295,9 @@ def run_cycle(
                 file_exists=file_exists or os.path.exists,
             )
         )
+        begin_cycle = getattr(chosen_sink, "begin_cycle", None)
+        if callable(begin_cycle):
+            begin_cycle()
         readers = list(sources) if sources is not None else _default_sources(tidal)
         groups = _collect_groups(readers, cfg.allowlist, governor, work.report)
         if not governor.halted_reason:
@@ -449,12 +497,13 @@ def _sync_group(work: _Work, group: _Group) -> None:
     )
     union: list[Track] = list(plex_tracks)
     progress = _Progress()
+    playlist_rows = _PlaylistRows(work, plex_tracks)
     for track in (*tidal_tracks, *apple_tracks):
         if work.deps.governor.halted_reason:
             break
         snapshot = _track_snapshot(report, work.report, progress, union)
         try:
-            _consider(work, group, report, union, progress, plex_tracks, track)
+            _consider(work, group, report, union, progress, playlist_rows, track)
         except Exception as exc:  # noqa: BLE001 — one track must not stop the cycle
             if _halted_by(exc, work.deps.governor):
                 break
@@ -526,17 +575,17 @@ class _TrackContext:
     report: PlaylistReport
     union: list[Track]
     progress: _Progress
-    plex_tracks: list[Track]
+    playlist_rows: _PlaylistRows
     track: Track
     name_norm: str
 
     @cached_property
     def plex_match(self) -> _PlexMatch:
         state, candidate, result = _best(
-            self.track, [candidate_from_track(item) for item in self.plex_tracks]
+            self.track, [candidate_from_track(item) for item in self.playlist_rows.rows]
         )
         same_isrc_review = False
-        if state == "none" and _same_isrc_on_plex(self.track, self.plex_tracks):
+        if state == "none" and _same_isrc_on_plex(self.track, self.playlist_rows.rows):
             state = "review"
             same_isrc_review = True
         elif state == "review" and result is not None and "isrc_title_mismatch" in result.reasons:
@@ -545,11 +594,11 @@ class _TrackContext:
 
     @cached_property
     def playlist_match(self) -> tuple[str, Track | None, tuple[str, ...]]:
-        return _playlist_has_song(self.work, self.track, self.plex_tracks)
+        return _playlist_has_song(self.track, self.playlist_rows)
 
     @cached_property
     def local_match(self) -> tuple[str, Candidate | None, VerifyResult | None, bool]:
-        return _local(self.work, self.track, self.plex_tracks)
+        return _local(self.work, self.track, self.playlist_rows.keys)
 
     @cached_property
     def notes(self) -> tuple[str, ...]:
@@ -575,6 +624,8 @@ class _TrackContext:
             return verdict
         _commit(self.work, self.report, verdict)
         result = self.work.deps.sink.append(self.group.name, tracks, paths=paths)
+        # An append can scan a folder and change what Plex search returns.
+        self.work.plex_find_cache.clear()
         return _settle_append(verdict, result)
 
 
@@ -590,7 +641,7 @@ def _stage_present_on_playlist(ctx: _TrackContext) -> bool:
 
 
 def _stage_removed_in_plex(ctx: _TrackContext) -> bool:
-    if not _sync_added_then_removed(ctx.work, ctx.track, ctx.name_norm, ctx.plex_tracks):
+    if not _sync_added_then_removed(ctx.work, ctx.track, ctx.name_norm, ctx.playlist_rows.keys):
         return False
     _note_removed(ctx.work, ctx.report, ctx.progress, ctx.track)
     return True
@@ -637,9 +688,8 @@ def _stage_doubt_on_playlist(ctx: _TrackContext) -> bool:
     if state != "doubt":
         return False
     # A confirmed local copy that is itself on the playlist settles it.
-    keys = {item.source_track_id for item in ctx.plex_tracks if item.source_track_id}
     local_state, copy, _checked, _stale = ctx.local_match
-    if local_state == "confirmed" and _copy_on_playlist(ctx.work, copy, keys):
+    if local_state == "confirmed" and _copy_on_playlist(ctx.work, copy, ctx.playlist_rows.keys):
         ctx.record(Verdict(
             track=ctx.track, action=Action.SKIP_PRESENT, outcome=Outcome.SEEN, confidence="confirmed",
             candidate=copy, notes=("present_by_path",), candidate_source="plex_playlist",
@@ -655,7 +705,7 @@ def _stage_doubt_on_playlist(ctx: _TrackContext) -> bool:
 
 
 def _stage_present_by_ledger_key(ctx: _TrackContext) -> bool:
-    if not _ledger_key_on_playlist(ctx.work, ctx.track, ctx.name_norm, ctx.plex_tracks):
+    if not _ledger_key_on_playlist(ctx.work, ctx.track, ctx.name_norm, ctx.playlist_rows.keys):
         return False
     ctx.record(Verdict(
         track=ctx.track, action=Action.SKIP_PRESENT, outcome=Outcome.SEEN, confidence="confirmed",
@@ -687,8 +737,7 @@ def _stage_present_by_local_path(ctx: _TrackContext) -> bool:
     local_state, candidate, result, _stale = ctx.local_match
     if local_state != "confirmed":
         return False
-    keys = {item.source_track_id for item in ctx.plex_tracks if item.source_track_id}
-    if not _copy_on_playlist(ctx.work, candidate, keys):
+    if not _copy_on_playlist(ctx.work, candidate, ctx.playlist_rows.keys):
         return False
     ctx.record(Verdict(
         track=ctx.track, action=Action.SKIP_PRESENT, outcome=Outcome.SEEN, confidence="confirmed",
@@ -865,7 +914,7 @@ def _consider(
     report: PlaylistReport,
     union: list[Track],
     progress: _Progress,
-    plex_tracks: list[Track],
+    playlist_rows: _PlaylistRows,
     track: Track,
 ) -> None:
     """Decide one track by walking the precedence stages in order."""
@@ -875,7 +924,7 @@ def _consider(
         report=report,
         union=union,
         progress=progress,
-        plex_tracks=plex_tracks,
+        playlist_rows=playlist_rows,
         track=track,
         name_norm=normalize_playlist_name(group.name),
     )
@@ -1013,6 +1062,7 @@ def _run_download(
         )
         _commit(work, report, verdict)
         verdict = _settle_append(verdict, work.deps.sink.append(group.name, [track], paths=[path]))
+        work.plex_find_cache.clear()
         _record(work, report, progress, verdict)
         return
 
@@ -1111,7 +1161,7 @@ def _apple_choice(
 def _local(
     work: _Work,
     track: Track,
-    plex_tracks: Sequence[Track] = (),
+    keys: frozenset[str] = frozenset(),
 ) -> tuple[str, Candidate | None, VerifyResult | None, bool]:
     """Return match state plus whether every library row pointed at a missing file.
 
@@ -1131,15 +1181,13 @@ def _local(
             candidate = replace(candidate, path=live_path)
         live.append(candidate)
     state, chosen, result = _best(track, live)
-    if state == "confirmed" and len(live) > 1:
-        keys = {item.source_track_id for item in plex_tracks if item.source_track_id}
-        if keys and not _copy_on_playlist(work, chosen, keys):
-            for candidate in live:
-                if candidate is chosen or not _copy_on_playlist(work, candidate, keys):
-                    continue
-                checked = verify(track, candidate)
-                if checked.confidence == "confirmed":
-                    return "confirmed", candidate, checked, False
+    if state == "confirmed" and len(live) > 1 and keys and not _copy_on_playlist(work, chosen, keys):
+        for candidate in live:
+            if candidate is chosen or not _copy_on_playlist(work, candidate, keys):
+                continue
+            checked = verify(track, candidate)
+            if checked.confidence == "confirmed":
+                return "confirmed", candidate, checked, False
     if state != "none":
         return state, chosen, result, False
     return "none", None, None, stale
@@ -1220,7 +1268,7 @@ def _ledger_key_on_playlist(
     work: _Work,
     track: Track,
     name_norm: str,
-    plex_tracks: Sequence[Track],
+    keys: frozenset[str],
 ) -> bool:
     """True when this source row's saved rating key is still on the playlist."""
     row = work.deps.ledger.get_track(track.source, track.source_track_id, name_norm)
@@ -1229,14 +1277,12 @@ def _ledger_key_on_playlist(
     key = row.get("plex_rating_key")
     if key is None or str(key) == "":
         return False
-    present = {item.source_track_id for item in plex_tracks if item.source_track_id}
-    return str(key) in present
+    return str(key) in keys
 
 
 def _playlist_has_song(
-    work: _Work,
     track: Track,
-    plex_tracks: Sequence[Track],
+    playlist_rows: _PlaylistRows,
 ) -> tuple[str, Track | None, tuple[str, ...]]:
     """Is this song already on the playlist as another file?
 
@@ -1253,9 +1299,8 @@ def _playlist_has_song(
     isrc_unknown: Track | None = None
     same_title_other_isrc: Track | None = None
     doubt: Track | None = None
-    for row in plex_tracks:
-        row_isrc = _row_isrc(work, row) if source_isrc else ""
-        evidence = compare(track, replace(row, isrc=row_isrc))
+    for row, prepared in playlist_rows.matches(source_isrc, loose_title(track.title)):
+        evidence = compare(track, prepared)
         if evidence.isrc_equal:
             if evidence.duration_delta is None:
                 isrc_unknown = isrc_unknown or row
@@ -1303,9 +1348,19 @@ def _plex_library(
     finder = getattr(work.deps.sink, "find", None)
     if finder is None:
         return None
-    found, error = _guard(work.deps.governor, lambda: list(finder(track) or []), plex=True)
-    if error is not None:
-        raise error
+    key = (track.source, track.source_track_id, track.title, track.artist, track.duration, track.isrc)
+    if key in work.plex_find_cache:
+        found = list(work.plex_find_cache[key])
+    else:
+        found, error = _guard(work.deps.governor, lambda: list(finder(track) or []), plex=True)
+        if error is not None:
+            raise error
+        if not found:
+            if not work.deps.governor.halted_reason:
+                work.plex_find_cache[key] = []
+            return None
+        found = list(found)
+        work.plex_find_cache[key] = list(found)
     if not found:
         return None
     state, candidate, result = _judge(track, [candidate_from_track(item) for item in found])
@@ -1514,7 +1569,7 @@ def _sync_added_then_removed(
     work: _Work,
     track: Track,
     name_norm: str,
-    plex_tracks: list[Track],
+    keys: frozenset[str],
 ) -> bool:
     """True when sync added this rating key and the playlist no longer has it."""
     row = work.deps.ledger.get_track(track.source, track.source_track_id, name_norm)
@@ -1526,8 +1581,7 @@ def _sync_added_then_removed(
     rating_key = str(key)
     if rating_key not in work.deps.ledger.plex_added_keys(name_norm):
         return False
-    present = {item.source_track_id for item in plex_tracks}
-    return rating_key not in present
+    return rating_key not in keys
 
 
 def _note_removed(
@@ -1613,6 +1667,7 @@ def _replay_append(
         provenance=Provenance.REPLAYED, local_path=local_path, ledger=ledger,
     )
     verdict = _settle_append(verdict, work.deps.sink.append(group.name, [track], paths=[local_path]))
+    work.plex_find_cache.clear()
     _record(work, report, progress, verdict)
 
 

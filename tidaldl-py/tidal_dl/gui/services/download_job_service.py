@@ -1238,6 +1238,12 @@ class DownloadJobService:
 
                 self._note_claim()
                 job = DownloadJob.from_row(row)
+                # A pause() can land between the top-of-loop check and the claim; do not
+                # start a job that was claimed after the queue was paused.
+                while not self._running.is_set() and not self._stop.is_set():
+                    self._running.wait(timeout=1.0)
+                if self._stop.is_set():
+                    break
                 try:
                     self._execute_job(job)
                 except Exception as exc:  # noqa: BLE001

@@ -14,13 +14,16 @@ Supported formats and tag locations (mirrors the write logic in metadata.py):
 
 from __future__ import annotations
 
+import asyncio
 import os
 import pathlib
 import re
 import threading
 import time
 import unicodedata
+import weakref
 from collections.abc import Callable
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, cast
 
@@ -30,6 +33,10 @@ import mutagen.mp4
 import mutagen.oggvorbis
 from mutagen import File as MutagenFile
 from mutagen._file import File as mutagen_file
+from mutagen.easyid3 import EasyID3FileType
+from mutagen.easymp4 import EasyMP4
+from mutagen.mp3 import EasyMP3
+from mutagen.trueaudio import EasyTrueAudio
 
 if TYPE_CHECKING:
     from tidal_dl.helper.library_db import LibraryDB
@@ -199,6 +206,135 @@ def music_root_offline(root: str | pathlib.Path, db=None) -> bool:
         return db.count_paths_under_prefix(_music_root_key(path)) > 0
     except Exception:  # noqa: BLE001
         return False
+
+
+# A hung share blocks file calls forever. Probe folder state on dedicated
+# pools so a stuck call never occupies a request thread, and keep one probe
+# per folder in flight so hung checks cannot pile up threads.
+_STORAGE_PROBE_TIMEOUT_SEC = 2.0
+_STORAGE_STATE_TTL_SEC = 5.0
+_STORAGE_REQUEST_TIMEOUT_SEC = 3.0
+_STORAGE_PROBE_WORKERS = 4
+_STORAGE_IO_WORKERS = 4
+
+_storage_probe_pool = ThreadPoolExecutor(
+    max_workers=_STORAGE_PROBE_WORKERS, thread_name_prefix="music-probe"
+)
+_storage_io_pool = ThreadPoolExecutor(
+    max_workers=_STORAGE_IO_WORKERS, thread_name_prefix="music-io"
+)
+_storage_lock = threading.Lock()
+_storage_online: dict[str, tuple[float, bool]] = {}
+_storage_probes: dict[str, tuple[Future[bool], float]] = {}
+
+
+class StorageTimeoutError(Exception):
+    """Music-folder file work did not finish inside the request time limit."""
+
+
+def _probe_root_online(root: str, db_provider: Callable[[], Any] | None) -> bool:
+    try:
+        db = db_provider() if db_provider is not None else None
+    except Exception:  # noqa: BLE001
+        db = None
+    try:
+        return not music_root_offline(root, db)
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _finish_probe(key: str, future: Future[bool]) -> None:
+    try:
+        online = bool(future.result())
+    except Exception:  # noqa: BLE001
+        online = False
+    with _storage_lock:
+        _storage_online[key] = (time.monotonic() + _STORAGE_STATE_TTL_SEC, online)
+        entry = _storage_probes.get(key)
+        if entry is not None and entry[0] is future:
+            _storage_probes.pop(key, None)
+
+
+def music_root_online(root: str | pathlib.Path, db_provider: Callable[[], Any] | None = None) -> bool:
+    """Return cached online state for *root*; probe in the background when stale.
+
+    One probe per folder is in flight at a time; a probe that hangs is not
+    started again until it returns. A probe that outlives the timeout is
+    reported offline and remembered for a few seconds.
+    """
+    key = _music_root_key(root)
+    now = time.monotonic()
+    registered = False
+    with _storage_lock:
+        cached = _storage_online.get(key)
+        if cached is not None and cached[0] > now:
+            return cached[1]
+        entry = _storage_probes.get(key)
+        if entry is not None and not entry[0].done():
+            future, started = entry
+        else:
+            future = _storage_probe_pool.submit(_probe_root_online, key, db_provider)
+            started = now
+            _storage_probes[key] = (future, started)
+            registered = True
+    if registered:
+        # Register outside _storage_lock: a finished probe runs the callback inline.
+        future.add_done_callback(lambda done, k=key: _finish_probe(k, done))
+    if now - started >= _STORAGE_PROBE_TIMEOUT_SEC:
+        with _storage_lock:
+            _storage_online[key] = (time.monotonic() + _STORAGE_STATE_TTL_SEC, False)
+        return False
+    try:
+        online = bool(future.result(timeout=_STORAGE_PROBE_TIMEOUT_SEC - (now - started)))
+    except TimeoutError:
+        with _storage_lock:
+            _storage_online[key] = (time.monotonic() + _STORAGE_STATE_TTL_SEC, False)
+        return False
+    except Exception:  # noqa: BLE001
+        return False
+    with _storage_lock:
+        _storage_online[key] = (time.monotonic() + _STORAGE_STATE_TTL_SEC, online)
+    return online
+
+
+_storage_slots_by_loop: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
+
+
+def _storage_slots(loop: asyncio.AbstractEventLoop) -> asyncio.Semaphore:
+    slots = _storage_slots_by_loop.get(loop)
+    if slots is None:
+        slots = asyncio.Semaphore(_STORAGE_IO_WORKERS)
+        _storage_slots_by_loop[loop] = slots
+    return slots
+
+
+def _run_holding_slot(loop, slots: asyncio.Semaphore, fn: Callable[..., Any], args: tuple[Any, ...]) -> Any:
+    try:
+        return fn(*args)
+    finally:
+        try:
+            loop.call_soon_threadsafe(slots.release)
+        except RuntimeError:
+            pass
+
+
+async def run_storage_io(fn: Callable[..., Any], *args: Any) -> Any:
+    """Run music-folder file work on its own small pool with a request time limit."""
+    loop = asyncio.get_running_loop()
+    slots = _storage_slots(loop)
+    try:
+        async with asyncio.timeout(_STORAGE_REQUEST_TIMEOUT_SEC):
+            await slots.acquire()
+            try:
+                future = loop.run_in_executor(
+                    _storage_io_pool, _run_holding_slot, loop, slots, fn, args
+                )
+            except BaseException:
+                slots.release()
+                raise
+            return await future
+    except TimeoutError as exc:
+        raise StorageTimeoutError from exc
 
 
 _MASS_DROP_MIN_KNOWN = 100
@@ -806,6 +942,24 @@ def extract_release_metadata(easy_tags: object, raw_tags: object) -> dict:
     }
 
 
+def art_available_from_audio(file_path: pathlib.Path, audio: Any) -> bool:
+    """Return whether *audio* (a Mutagen parse of *file_path*) or a sibling file has cover art."""
+    from tidal_dl.helper.release_gallery import COVER_NAMES
+
+    try:
+        if audio is not None:
+            if hasattr(audio, "pictures") and audio.pictures:
+                return True
+            tags = audio.tags or {}
+            if any(str(key).startswith("APIC") for key in tags):
+                return True
+            if tags.get("covr"):
+                return True
+    except Exception:  # noqa: BLE001, S110
+        pass
+    return any((file_path.parent / name).is_file() for name in COVER_NAMES)
+
+
 def read_metadata(file_path: pathlib.Path, scan_dirs: list[pathlib.Path] | None = None) -> dict | None:
     """Read normalized track, release, and audio-property metadata from *file_path*.
 
@@ -829,7 +983,12 @@ def read_metadata(file_path: pathlib.Path, scan_dirs: list[pathlib.Path] | None 
             return str(val) if val else fallback
 
         # ISRC and release identities may require raw MP4 or ID3 tags.
-        raw = MutagenFile(file_path)
+        # easy=True only wraps ID3/MP4/TrueAudio files; other formats return
+        # the raw parser, so reuse it instead of parsing the file twice.
+        if isinstance(audio, (EasyID3FileType, EasyMP3, EasyMP4, EasyTrueAudio)):
+            raw = MutagenFile(file_path)
+        else:
+            raw = audio
         raw_tags = raw.tags if raw and raw.tags is not None else {}
         isrc = _tag("isrc")
         if not isrc and raw_tags:
@@ -896,6 +1055,7 @@ def read_metadata(file_path: pathlib.Path, scan_dirs: list[pathlib.Path] | None 
             "metadata_complete": True,
             "metadata_source": metadata_source,
             "is_local": True,
+            "art_available": art_available_from_audio(file_path, raw),
         }
     except Exception as exc:
         os_err = _extract_os_error(exc)

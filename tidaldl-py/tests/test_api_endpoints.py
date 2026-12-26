@@ -582,6 +582,12 @@ class TestHome:
         assert "tracks" in data
         assert isinstance(data["tracks"], list)
 
+    def test_insights_endpoint_returns_cards(self, client):
+        resp = client.get("/api/home/insights", headers=client._host_header)
+        assert resp.status_code == 200
+        data = resp.json()
+        assert isinstance(data["cards"], list)
+
 
 class TestDownloadsSnapshot:
     def test_uses_app_job_service(self, client):
@@ -973,6 +979,32 @@ class TestSettings:
         }
         for key in expected_keys:
             assert key in data, f"Missing settings key: {key}"
+
+    def test_insights_since_round_trips_through_library_meta(self, client, monkeypatch):
+        from tidal_dl.gui.api import settings as settings_api
+        from tidal_dl.gui.services.db import library_db
+
+        monkeypatch.setattr(settings_api, "settings_status", lambda: {"read_only": False})
+        resp = client.get("/api/settings", headers=client._host_header)
+        assert resp.json()["insights_since"] == ""
+
+        resp = client.patch(
+            "/api/settings", headers=client._headers, json={"insights_since": "2026-06-01"}
+        )
+        assert resp.status_code == 200
+        assert resp.json()["insights_since"] == "2026-06-01"
+        assert library_db().get_meta("insights_since") == "2026-06-01"
+
+        resp = client.patch(
+            "/api/settings", headers=client._headers, json={"insights_since": ""}
+        )
+        assert resp.status_code == 200
+        assert resp.json()["insights_since"] == ""
+
+        resp = client.patch(
+            "/api/settings", headers=client._headers, json={"insights_since": "not-a-date"}
+        )
+        assert resp.status_code == 400
 
 
 class TestCSRFBehavior:
