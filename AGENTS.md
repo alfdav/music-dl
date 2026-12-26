@@ -16,7 +16,8 @@ reviews the branch diff against `master` with three reviewers in parallel: Claud
 applying the ponytail over-engineering lens, Grok, and Neon (`agy`, model
 `gemini-4-neon-high`). Any finding blocks the push. The loop is capped at 5 rounds
 per branch; after that the hook skips the reviewers and allows the push. A clean
-pass resets the count.
+pass resets the count. Diffs that touch only docs (`*.md`, `docs/**`, `LICENSE`)
+skip the reviewers and allow the push.
 
 - Run it manually: `python3 scripts/pre_merge_review.py` (`--base <ref>`, `--reviewers claude,grok,neon`).
 - Reviewers get the diff inline and run read-only with no shell or write tools.

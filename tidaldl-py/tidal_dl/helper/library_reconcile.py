@@ -636,6 +636,7 @@ class PathReconciler:
         scandir_fn=None,
         now_fn: Callable[[], int] | None = None,
         index_file: Callable[[Path, FileIdentity, dict | None], None] | None = None,
+        prefetch_index: Callable[[list[Path]], None] | None = None,
     ) -> None:
         self.db = db
         self.roots = [Path(root) for root in roots]
@@ -647,6 +648,7 @@ class PathReconciler:
         self.scandir_fn = os.scandir if scandir_fn is None else scandir_fn
         self.now_fn = now_fn or (lambda: int(time.time()))
         self.index_file = index_file
+        self.prefetch_index = prefetch_index
         self.metadata_reads: list[str] = []
         self._io_failed_paths: set[str] = set()
         self._io_failed_dirs: set[str] = set()
@@ -1200,33 +1202,41 @@ class PathReconciler:
             appeared_meta,
         )
         indexed_paths: list[str] = []
-        for identity in index_identities:
-            if canon_path(identity.path) in self._io_failed_paths:
-                # Already recorded the parent dir — retry next sync, no stub.
-                continue
-            try:
-                self._index_appeared(
-                    Path(identity.path), identity, appeared_meta.get(identity.path),
-                )
-            except OSError as exc:
-                print(f"[library] Transient index error: {type(exc).__name__}")
-                self._io_failed_paths.add(canon_path(identity.path))
-                self._io_failed_dirs.add(canon_path(str(Path(identity.path).parent)))
-                continue
-            except (OverflowError, ValueError) as exc:
-                print(f"[library] Skipping file: {type(exc).__name__}")
-                continue
-            self._clear_io_failed_path(identity.path)
-            indexed_paths.append(identity.path)
-            if len(indexed_paths) % RECONCILE_COMMIT_BATCH == 0:
-                self.db.commit()
-                self._emit(
-                    on_progress,
-                    phase="indexing",
-                    scanned=len(indexed_paths),
-                    total=len(index_identities),
-                    indexed=len(indexed_paths),
-                )
+        for offset in range(0, len(index_identities), RECONCILE_COMMIT_BATCH):
+            chunk = index_identities[offset:offset + RECONCILE_COMMIT_BATCH]
+            if self.prefetch_index is not None:
+                self.prefetch_index([
+                    Path(item.path) for item in chunk
+                    if appeared_meta.get(item.path) is not None
+                    and canon_path(item.path) not in self._io_failed_paths
+                ])
+            for identity in chunk:
+                if canon_path(identity.path) in self._io_failed_paths:
+                    # Already recorded the parent dir — retry next sync, no stub.
+                    continue
+                try:
+                    self._index_appeared(
+                        Path(identity.path), identity, appeared_meta.get(identity.path),
+                    )
+                except OSError as exc:
+                    print(f"[library] Transient index error: {type(exc).__name__}")
+                    self._io_failed_paths.add(canon_path(identity.path))
+                    self._io_failed_dirs.add(canon_path(str(Path(identity.path).parent)))
+                    continue
+                except (OverflowError, ValueError) as exc:
+                    print(f"[library] Skipping file: {type(exc).__name__}")
+                    continue
+                self._clear_io_failed_path(identity.path)
+                indexed_paths.append(identity.path)
+                if len(indexed_paths) % RECONCILE_COMMIT_BATCH == 0:
+                    self.db.commit()
+                    self._emit(
+                        on_progress,
+                        phase="indexing",
+                        scanned=len(indexed_paths),
+                        total=len(index_identities),
+                        indexed=len(indexed_paths),
+                    )
         if index_identities:
             self.db.commit()
             self._emit(

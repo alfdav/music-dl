@@ -65,6 +65,8 @@ def _resolve_local_playback_path(path: str):
     from tidal_dl.gui.security import resolve_local_audio_path
 
     allowed = get_download_paths()
+    if _library_path_storage_offline(path, allowed):
+        raise _StorageOfflineError
     candidates = [path]
     cached = playback_resolved_path(path)
     if cached and cached not in candidates:
@@ -120,11 +122,13 @@ def _resolve_local_playback_path(path: str):
 
 
 @router.get("/local")
-def serve_local_file(path: str = Query(..., description="Absolute path to audio file")):
+async def serve_local_file(path: str = Query(..., description="Absolute path to audio file")):
     """Serve a local audio file. Path must be within a configured download directory."""
+    from tidal_dl.helper.library_scanner import StorageTimeoutError, run_storage_io
+
     try:
-        validated_path = _resolve_local_playback_path(path)
-    except _StorageOfflineError:
+        validated_path = await run_storage_io(_resolve_local_playback_path, path)
+    except (StorageTimeoutError, _StorageOfflineError):
         return JSONResponse(status_code=503, content={"reason": "storage_offline"})
     except HTTPException as exc:
         error_type = {
@@ -147,15 +151,24 @@ def _iter_stream_and_close(resp: Any, chunk_size: int = 65536):
             close()
 
 
+def _close_response(resp: Any) -> None:
+    close = getattr(resp, "close", None)
+    if callable(close):
+        close()
+
+
 def _validated_stream_response(resp: Any, *, default_media_type: str):
     from tidal_dl.gui.security import validate_stream_url
 
     final_url = getattr(resp, "url", None)
     if isinstance(final_url, str) and final_url and not validate_stream_url(final_url):
-        close = getattr(resp, "close", None)
-        if callable(close):
-            close()
+        _close_response(resp)
         raise HTTPException(status_code=502, detail="Untrusted stream source")
+
+    status_code = getattr(resp, "status_code", 200)
+    if not isinstance(status_code, int) or status_code < 200 or status_code >= 400:
+        _close_response(resp)
+        raise HTTPException(status_code=502, detail="Upstream stream error")
 
     resp_headers = getattr(resp, "headers", None) or {}
     content_type = resp_headers.get("Content-Type", default_media_type)
@@ -164,9 +177,6 @@ def _validated_stream_response(resp: Any, *, default_media_type: str):
         val = resp_headers.get(key)
         if val:
             out_headers[key] = str(val)
-    status_code = getattr(resp, "status_code", 200)
-    if not isinstance(status_code, int) or status_code < 200 or status_code >= 400:
-        status_code = 200
     return StreamingResponse(
         _iter_stream_and_close(resp),
         status_code=status_code,
@@ -175,15 +185,73 @@ def _validated_stream_response(resp: Any, *, default_media_type: str):
     )
 
 
+_STREAM_REASON_STATUS = {"needs_attention": 401, "network": 503, "track_unavailable": 404}
+
+
+def _stream_failure_response(reason: str) -> JSONResponse:
+    return JSONResponse(status_code=_STREAM_REASON_STATUS[reason], content={"reason": reason})
+
+
+def _upstream_error_reason(status_code: int) -> str:
+    if status_code == 401:
+        return "needs_attention"
+    if status_code in (404, 410):
+        return "track_unavailable"
+    # 403 (expired CDN URL), 408 and 5xx/429 are transient, not missing songs.
+    if status_code in (403, 408, 429) or status_code >= 500:
+        return "network"
+    return "track_unavailable"
+
+
+def _stream_error_reason(exc: BaseException) -> str:
+    from tidalapi.exceptions import (
+        AssetNotAvailable,
+        AuthenticationError,
+        ManifestDecodeError,
+        MPDNotAvailableError,
+        ObjectNotFound,
+        StreamNotAvailable,
+        TooManyRequests,
+        UnknownManifestFormat,
+        URLNotAvailable,
+    )
+
+    if isinstance(exc, AuthenticationError):
+        return "needs_attention"
+    if isinstance(exc, TooManyRequests):
+        return "network"
+    if isinstance(
+        exc,
+        (
+            StreamNotAvailable,
+            URLNotAvailable,
+            AssetNotAvailable,
+            ObjectNotFound,
+            ManifestDecodeError,
+            UnknownManifestFormat,
+            MPDNotAvailableError,
+        ),
+    ):
+        return "track_unavailable"
+    status = getattr(exc, "status_code", None)
+    response = getattr(exc, "response", None)
+    if status is None and response is not None:
+        status = getattr(response, "status_code", None)
+    if isinstance(status, int):
+        return _upstream_error_reason(status)
+    return "network"
+
+
 @router.get("/stream/{track_id}")
 def stream_tidal_track(track_id: int, request: Request):
-    """Proxy a Tidal stream to the browser. Full if OAuth, preview fallback."""
+    """Proxy a Tidal stream to the browser. Signed-out listeners get 401 needs_attention."""
     import requests as http_requests
 
-    from tidal_dl.gui.api.settings import _persisted_refresh_token, call_tidal
+    from tidal_dl.gui.api.settings import _persisted_refresh_token, _session_logged_in, call_tidal
     from tidal_dl.gui.security import validate_stream_url
 
     tidal = Tidal()
+    signed_in = bool(_persisted_refresh_token(tidal) or _session_logged_in(getattr(tidal, "session", None)))
     range_header = request.headers.get("range") if request is not None else None
     req_kwargs: dict[str, Any] = {"stream": True, "timeout": 30, "allow_redirects": True}
     if range_header:
@@ -194,7 +262,8 @@ def stream_tidal_track(track_id: int, request: Request):
         stream = track.get_stream()
         return stream.get_stream_manifest().get_urls()
 
-    last_error = "no_stream_url"
+    reason = "track_unavailable"
+    error_type = "no_stream_url"
     try:
         urls = call_tidal(tidal, _full_stream)
         if urls:
@@ -204,39 +273,25 @@ def stream_tidal_track(track_id: int, request: Request):
             resp = http_requests.get(stream_url, **req_kwargs)
             status_code = getattr(resp, "status_code", 200)
             if isinstance(status_code, int) and status_code >= 400:
-                record_stream_failure("tidal", status_code, "upstream_http_error")
-            return _validated_stream_response(resp, default_media_type="audio/flac")
+                _close_response(resp)
+                error_type = "upstream_http_error"
+                reason = _upstream_error_reason(status_code)
+            else:
+                return _validated_stream_response(resp, default_media_type="audio/flac")
     except HTTPException as exc:
-        if exc.status_code != 401 or _persisted_refresh_token(tidal):
-            error_type = "untrusted_stream_url" if exc.status_code == 502 else f"http_{exc.status_code}"
-            record_stream_failure("tidal", exc.status_code, error_type)
+        if exc.status_code == 502:
+            record_stream_failure("tidal", 502, "untrusted_stream_url")
             raise
-        last_error = "http_401"
+        error_type = f"http_{exc.status_code}"
+        reason = "needs_attention" if exc.status_code == 401 else "network"
     except Exception as exc:  # noqa: BLE001
-        last_error = type(exc).__name__
+        error_type = type(exc).__name__
+        reason = _stream_error_reason(exc)
 
-    # Fallback: 30-second preview (host is hardcoded + track_id is int, but validate anyway)
-    try:
-        preview_url = f"https://listening-test.tidal.com/v1/tracks/{track_id}/preview"
-        if not validate_stream_url(preview_url):
-            raise HTTPException(status_code=502, detail="Untrusted preview source")
-        preview_kwargs: dict[str, Any] = {"stream": True, "timeout": 15}
-        if range_header:
-            preview_kwargs["headers"] = {"Range": range_header}
-        resp = http_requests.get(preview_url, **preview_kwargs)
-        if resp.status_code in (200, 206):
-            return _validated_stream_response(resp, default_media_type="audio/mp4")
-        last_error = f"preview_http_{resp.status_code}"
-        close = getattr(resp, "close", None)
-        if callable(close):
-            close()
-    except HTTPException as exc:
-        last_error = "untrusted_stream_url" if exc.status_code == 502 else f"http_{exc.status_code}"
-    except Exception as exc:  # noqa: BLE001
-        last_error = type(exc).__name__
-
-    record_stream_failure("tidal", 503, last_error)
-    raise HTTPException(status_code=503, detail="Unable to stream track")
+    if not signed_in:
+        reason = "needs_attention"
+    record_stream_failure("tidal", _STREAM_REASON_STATUS[reason], error_type)
+    return _stream_failure_response(reason)
 
 
 @router.get("/bot-stream/{token}")
@@ -334,20 +389,19 @@ def serve_bot_stream(token: str):
     raise HTTPException(status_code=400, detail="Unknown stream kind")
 
 
-@router.get("/waveform")
-def get_waveform(path: str = Query(..., description="Absolute path to audio file")):
-    """Return pre-computed waveform peaks (display + hires) for a local track.
-
-    Display peaks (~100) define the static bar shape.
-    Hires peaks (~10/sec) drive per-frame animation during playback.
-    Both are extracted at scan time and cached in the library DB.
-    """
-    from tidal_dl.gui.api.library import _path_in_library, _trusted_library_path
+def _waveform_for_path(path: str):
+    from tidal_dl.gui.api.library import (
+        _library_path_storage_offline,
+        _path_in_library,
+        _trusted_library_path,
+    )
     from tidal_dl.gui.security import resolve_local_audio_path
     from tidal_dl.gui.services.db import library_db
     from tidal_dl.helper.waveform import extract_both, peaks_from_json, peaks_to_json
 
     allowed = get_download_paths()
+    if _library_path_storage_offline(path, allowed):
+        raise _StorageOfflineError
     validated_path = _resolve_on_disk_audio(path, allowed)
     if validated_path is None:
         resolution = resolve_local_audio_path(
@@ -381,3 +435,19 @@ def get_waveform(path: str = Query(..., description="Absolute path to audio file
     if not both:
         raise HTTPException(status_code=404, detail="Could not extract waveform")
     return {"peaks": both[0], "hires": both[1]}
+
+
+@router.get("/waveform")
+async def get_waveform(path: str = Query(..., description="Absolute path to audio file")):
+    """Return pre-computed waveform peaks (display + hires) for a local track.
+
+    Display peaks (~100) define the static bar shape.
+    Hires peaks (~10/sec) drive per-frame animation during playback.
+    Both are extracted at scan time and cached in the library DB.
+    """
+    from tidal_dl.helper.library_scanner import StorageTimeoutError, run_storage_io
+
+    try:
+        return await run_storage_io(_waveform_for_path, path)
+    except (StorageTimeoutError, _StorageOfflineError):
+        return JSONResponse(status_code=503, content={"reason": "storage_offline"})
