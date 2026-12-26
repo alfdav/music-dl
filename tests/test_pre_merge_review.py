@@ -234,8 +234,8 @@ class PreMergeReviewTests(unittest.TestCase):
             write(repo, ".claude/settings.json", "{}")
             marker = repo / "marker"
             check = (
-                f'test ! -e .git && test ! -e .mcp.json && test ! -e .claude '
-                f'&& test ! -e AGENTS.md && grep -q guidance "$PRE_MERGE_PROMPT_FILE" && echo PASS'
+                'test ! -e .git && test ! -e .mcp.json && test ! -e .claude '
+                '&& test ! -e AGENTS.md && grep -q guidance "$PRE_MERGE_PROMPT_FILE" && echo PASS'
             )
             result = self.review(repo, check, check, check, marker)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
