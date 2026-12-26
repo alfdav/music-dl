@@ -1708,6 +1708,86 @@ async function _retryLocalPlaybackAfterHeal(track, resumeAt) {
   }
 }
 
+const _REMOTE_RETRY_DELAY_MS = 2000;
+const _REMOTE_RETRY_MESSAGE = 'Tidal stream unavailable \u2014 check your connection';
+const _NEEDS_ATTENTION_MESSAGE = 'Session needs attention. Sign in to keep listening.';
+let _remoteRetryTrackKey = null;
+let _needsAttentionToastEl = null;
+
+function _clearNeedsAttentionToast() {
+  if (_needsAttentionToastEl) {
+    _needsAttentionToastEl.remove();
+    _needsAttentionToastEl = null;
+  }
+}
+
+function _showNeedsAttentionToast() {
+  _clearNeedsAttentionToast();
+  const msg = textEl('div', _NEEDS_ATTENTION_MESSAGE, 'toast error toast-needs-attention');
+  const connectBtn = textEl('button', 'Connect', 'banner-action');
+  connectBtn.addEventListener('click', () => {
+    _clearNeedsAttentionToast();
+    triggerLogin();
+  });
+  msg.appendChild(connectBtn);
+  _needsAttentionToastEl = toastSticky(msg);
+}
+
+async function _probeRemotePlaybackReason(track) {
+  try {
+    const resp = await fetch('/api/playback/stream/' + track.id, {
+      cache: 'no-store',
+      headers: { Range: 'bytes=0-1' },
+    });
+    if (resp.status === 200 || resp.status === 206) return 'network';
+    let data = null;
+    try { data = await resp.json(); } catch (_) {}
+    const reason = data && data.reason;
+    return reason === 'needs_attention' || reason === 'track_unavailable' ? reason : 'network';
+  } catch (_) {
+    return 'network';
+  }
+}
+
+async function _handleRemotePlaybackError(track, resumeAt) {
+  const reason = await _probeRemotePlaybackReason(track);
+  if (state.queue[state.queueIndex] !== track) return;
+  if (reason === 'needs_attention') {
+    _consecutiveErrors = 0;
+    _setRemotePlaybackUnavailable(true);
+    _refreshTidalStatus();
+    _showNeedsAttentionToast();
+    return;
+  }
+  if (reason === 'track_unavailable') {
+    _consecutiveErrors++;
+    const label = track.name || 'Track';
+    if (_consecutiveErrors >= 3) {
+      toast('Multiple songs unavailable', 'error');
+      return;
+    }
+    const canAutoSkip = state.queueIndex < state.queue.length - 1;
+    toast(label + ' unavailable', 'error');
+    if (canAutoSkip) {
+      setTimeout(() => { state.queueIndex++; playTrack(state.queue[state.queueIndex]); }, 800);
+    }
+    return;
+  }
+  _consecutiveErrors = 0;
+  _setRemotePlaybackUnavailable(true);
+  _refreshTidalStatus();
+  const key = String(track.id || '');
+  if (_remoteRetryTrackKey === key) {
+    toast(_REMOTE_RETRY_MESSAGE, 'error');
+    return;
+  }
+  _remoteRetryTrackKey = key;
+  setTimeout(() => {
+    if (state.queue[state.queueIndex] !== track) return;
+    playTrack(track, resumeAt);
+  }, _REMOTE_RETRY_DELAY_MS);
+}
+
 audio.addEventListener('error', () => {
   state.playing = false;
   updatePlayButton();
@@ -1724,12 +1804,11 @@ audio.addEventListener('error', () => {
     || String(audio.src || '').includes('/playback/local')
   ));
   if (!current || !attemptedLocal) {
-    if (current) {
-      _setRemotePlaybackUnavailable(true);
-      _refreshTidalStatus();
+    if (!current) {
+      toast('Tidal stream unavailable \u2014 try again later', 'error');
+      return;
     }
-    _consecutiveErrors = 0;
-    toast('Tidal stream unavailable \u2014 try again later', 'error');
+    void _handleRemotePlaybackError(current, resumeAt);
     return;
   }
   void (async () => {
@@ -1756,6 +1835,8 @@ audio.addEventListener('play', () => {
   }
   _consecutiveErrors = 0;
   _localHealAttempted = null;
+  _remoteRetryTrackKey = null;
+  _clearNeedsAttentionToast();
   state.playing = true;
   updatePlayButton();
   setWaveformPlaying(true);
