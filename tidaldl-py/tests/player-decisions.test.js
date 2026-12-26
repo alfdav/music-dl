@@ -507,6 +507,8 @@ function loadPlayLogging(opts = {}) {
     'Date',
     'audio',
     'state',
+    'CSRF_TOKEN',
+    '_cookieUiSecret',
     `${playerSource.slice(start, end)}
      return {
        _resetPlayCount, _logPlayEvent, _playPayload, _readPendingPlays, _flushPendingPlays,
@@ -522,6 +524,8 @@ function loadPlayLogging(opts = {}) {
     { now: () => (opts.now || 1700000000) * 1000 },
     audioStub,
     stateStub,
+    opts.csrfToken || '',
+    opts.cookieUiSecret || (() => ''),
   );
   return { ...log, store, audio: audioStub, state: stateStub };
 }
@@ -2525,12 +2529,55 @@ describe('play event logging', () => {
     });
     log._resetPlayCount(streamedTrack);
     await log._logPlayEvent(streamedTrack);
-    await log._finishPlay(true);
+    log._finishPlay(true);
 
     expect(sent[1].url).toBe('/api/home/play');
     expect(sent[1].body.play_key).toBe('uuid-1');
     expect(sent[1].body.heard_seconds).toBe(102);
     expect(sent[1].keepalive).toBe(true);
+  });
+
+  test('page close starts the keepalive fetch synchronously with the cached token', async () => {
+    const sent = [];
+    const audio = { played: { length: 1, start: () => 0, end: () => 88 } };
+    const log = loadPlayLogging({
+      audio,
+      csrfToken: 'cached-secret',
+      fetch: (url, opts) => {
+        sent.push({ url, body: JSON.parse(opts.body), headers: opts.headers, keepalive: opts.keepalive });
+        return Promise.resolve({ ok: true, status: 204 });
+      },
+    });
+    log._resetPlayCount(streamedTrack);
+    await log._logPlayEvent(streamedTrack);
+
+    log._finishPlay(true);
+
+    expect(sent[1].url).toBe('/api/home/play');
+    expect(sent[1].headers['X-CSRF-Token']).toBe('cached-secret');
+    expect(sent[1].body.heard_seconds).toBe(88);
+    expect(sent[1].keepalive).toBe(true);
+  });
+
+  test('page close falls back to the UI secret cookie when no token is cached', async () => {
+    const sent = [];
+    const audio = { played: { length: 1, start: () => 0, end: () => 77 } };
+    const log = loadPlayLogging({
+      audio,
+      csrfToken: '',
+      cookieUiSecret: () => 'cookie-secret',
+      fetch: (url, opts) => {
+        sent.push({ url, body: JSON.parse(opts.body), headers: opts.headers, keepalive: opts.keepalive });
+        return Promise.resolve({ ok: true, status: 204 });
+      },
+    });
+    log._resetPlayCount(streamedTrack);
+    await log._logPlayEvent(streamedTrack);
+
+    log._finishPlay(true);
+
+    expect(sent[1].headers['X-CSRF-Token']).toBe('cookie-secret');
+    expect(sent[1].body.heard_seconds).toBe(77);
   });
 
   test('page close before 30 seconds sends nothing', async () => {

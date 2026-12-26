@@ -804,6 +804,7 @@ class LibraryDBCore:
         for statement in (
             "UPDATE scanned SET path = replace(path, ?, ?) WHERE path LIKE ? || '/%'",
             "UPDATE play_events SET path = replace(path, ?, ?) WHERE path LIKE ? || '/%'",
+            "UPDATE skip_events SET path = replace(path, ?, ?) WHERE path LIKE ? || '/%'",
             "UPDATE favorites SET path = replace(path, ?, ?) WHERE path IS NOT NULL AND path LIKE ? || '/%'",
         ):
             self._conn.execute(statement, (old_prefix, new_prefix, old_prefix))

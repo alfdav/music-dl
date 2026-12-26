@@ -1231,6 +1231,27 @@ async function _flushPendingPlays() {
   _writePendingPlays(remaining);
 }
 
+function _postKeepaliveEvent(url, payload) {
+  // Page close: start the fetch synchronously, before any await can outlive unload.
+  let secret = '';
+  try {
+    if (typeof CSRF_TOKEN !== 'undefined' && CSRF_TOKEN) secret = CSRF_TOKEN;
+    else if (typeof _cookieUiSecret === 'function') secret = _cookieUiSecret();
+  } catch (_) {}
+  try {
+    fetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-CSRF-Token': secret,
+        'X-Music-DL-UI': secret,
+      },
+      body: JSON.stringify(payload),
+      keepalive: true,
+    });
+  } catch (_) {}
+}
+
 async function _sendPlayEvent(payload, keepalive) {
   await _flushPendingPlays();
   if (!(await _postEvent('/api/home/play', payload, false, keepalive))) {
@@ -1249,7 +1270,7 @@ function _finishPlay(keepalive) {
   if (_playCountLogged) {
     _playHeardReported = true;
     const payload = _playPayload(_playCountTrack, _heardSeconds());
-    if (keepalive) return _postEvent('/api/home/play', payload, false, true);
+    if (keepalive) return _postKeepaliveEvent('/api/home/play', payload);
     return _sendPlayEvent(payload);
   }
   if (keepalive || _playFailed) return;

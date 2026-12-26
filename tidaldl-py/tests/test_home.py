@@ -148,6 +148,23 @@ def test_log_skip_event_stays_out_of_play_events(db):
     assert skip["skipped_at"] == 1700000000
 
 
+def test_path_rewrites_update_skip_events(db):
+    """Volume prefix and identity path rewrites follow skip_events.path."""
+    db.record("/old/a.flac", status="tagged", artist="Harbor Lane", title="Numb")
+    db.log_skip_event(path="/old/a.flac", title="Numb", heard_seconds=5, source="library")
+    db.commit()
+
+    db.rewrite_volume_prefix("/old", "/new")
+    row = db._conn.execute("SELECT path FROM skip_events").fetchone()
+    assert row["path"] == "/new/a.flac"
+
+    db.record("/new/a.flac", status="tagged", artist="Harbor Lane", title="Numb")
+    assert db.migrate_path("/new/a.flac", "/moved/a.flac") is True
+    db.commit()
+    row = db._conn.execute("SELECT path FROM skip_events").fetchone()
+    assert row["path"] == "/moved/a.flac"
+
+
 def test_log_play_event_play_key_stored_once(db):
     """Same play_key inserts once; NULL play_keys never conflict."""
     assert db.log_play_event(path="test.flac", play_key="key-1") is True
