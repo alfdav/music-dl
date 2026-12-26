@@ -21,7 +21,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel
 
 from tidal_dl.config import Settings
-from tidal_dl.gui.services.db import library_db
+from tidal_dl.gui.services.db import configured_music_roots, library_db
 from tidal_dl.helper.library_db import is_sqlite_lock_error
 from tidal_dl.helper.library_db.utils import (
     canonical_library_path,
@@ -156,6 +156,36 @@ def _library_row_under_roots(path: str) -> bool:
         return False
     allowed = [str(directory) for directory in _scan_directories()]
     return _lexically_under_roots(stored, allowed) is not None
+
+
+def _library_path_storage_offline(path: str, roots: list[str] | None = None) -> bool:
+    """True when *path* is a library row whose configured folder is offline."""
+    from tidal_dl.helper.library_scanner import music_root_offline, path_under_music_roots
+
+    stored = _exact_scanned_path(path)
+    if stored is None:
+        return False
+    if roots is None:
+        roots = [str(root) for root in configured_music_roots(Settings)]
+    for root in roots:
+        root_path = Path(root)
+        if path_under_music_roots(stored, [root_path]):
+            return music_root_offline(root_path, library_db())
+    return False
+
+
+@router.get("/library/storage")
+def library_storage() -> dict:
+    """Return each configured music folder and whether it is reachable."""
+    from tidal_dl.helper.library_scanner import music_root_offline
+
+    db = library_db()
+    return {
+        "folders": [
+            {"path": str(root), "online": not music_root_offline(root, db)}
+            for root in configured_music_roots(Settings)
+        ]
+    }
 
 
 def playback_resolved_path(path: str) -> str | None:
