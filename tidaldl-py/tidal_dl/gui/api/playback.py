@@ -9,6 +9,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import FileResponse, StreamingResponse
 
 from tidal_dl.config import Settings, Tidal
+from tidal_dl.helper.local_log import record_stream_failure
 
 router = APIRouter()
 
@@ -113,7 +114,17 @@ def _resolve_local_playback_path(path: str):
 @router.get("/local")
 def serve_local_file(path: str = Query(..., description="Absolute path to audio file")):
     """Serve a local audio file. Path must be within a configured download directory."""
-    validated_path = _resolve_local_playback_path(path)
+    try:
+        validated_path = _resolve_local_playback_path(path)
+    except HTTPException as exc:
+        error_type = {
+            400: "invalid_path",
+            403: "access_denied",
+            409: "reconcile_running",
+            202: "reconcile_queued",
+        }.get(exc.status_code, f"http_{exc.status_code}")
+        record_stream_failure("local", exc.status_code, error_type)
+        raise
     return FileResponse(validated_path, media_type=_local_media_type(validated_path))
 
 
@@ -173,6 +184,7 @@ def stream_tidal_track(track_id: int, request: Request):
         stream = track.get_stream()
         return stream.get_stream_manifest().get_urls()
 
+    last_error = "no_stream_url"
     try:
         urls = call_tidal(tidal, _full_stream)
         if urls:
@@ -180,12 +192,18 @@ def stream_tidal_track(track_id: int, request: Request):
             if not validate_stream_url(stream_url):
                 raise HTTPException(status_code=502, detail="Untrusted stream source")
             resp = http_requests.get(stream_url, **req_kwargs)
+            status_code = getattr(resp, "status_code", 200)
+            if isinstance(status_code, int) and status_code >= 400:
+                record_stream_failure("tidal", status_code, "upstream_http_error")
             return _validated_stream_response(resp, default_media_type="audio/flac")
     except HTTPException as exc:
         if exc.status_code != 401 or _persisted_refresh_token(tidal):
+            error_type = "untrusted_stream_url" if exc.status_code == 502 else f"http_{exc.status_code}"
+            record_stream_failure("tidal", exc.status_code, error_type)
             raise
-    except Exception:  # noqa: BLE001, S110
-        pass
+        last_error = "http_401"
+    except Exception as exc:  # noqa: BLE001
+        last_error = type(exc).__name__
 
     # Fallback: 30-second preview (host is hardcoded + track_id is int, but validate anyway)
     try:
@@ -198,12 +216,16 @@ def stream_tidal_track(track_id: int, request: Request):
         resp = http_requests.get(preview_url, **preview_kwargs)
         if resp.status_code in (200, 206):
             return _validated_stream_response(resp, default_media_type="audio/mp4")
+        last_error = f"preview_http_{resp.status_code}"
         close = getattr(resp, "close", None)
         if callable(close):
             close()
-    except Exception:  # noqa: BLE001, S110
-        pass
+    except HTTPException as exc:
+        last_error = "untrusted_stream_url" if exc.status_code == 502 else f"http_{exc.status_code}"
+    except Exception as exc:  # noqa: BLE001
+        last_error = type(exc).__name__
 
+    record_stream_failure("tidal", 503, last_error)
     raise HTTPException(status_code=503, detail="Unable to stream track")
 
 
@@ -216,6 +238,7 @@ def serve_bot_stream(token: str):
 
     payload = verify_bot_stream_token(token)
     if payload is None:
+        record_stream_failure("bot", 403, "invalid_stream_token")
         raise HTTPException(status_code=403, detail="Invalid or expired stream token")
 
     kind = payload.get("kind")
@@ -233,6 +256,7 @@ def serve_bot_stream(token: str):
             library_resolved_path=trusted,
         )
         if resolution.kind != "ok" or resolution.path is None:
+            record_stream_failure("bot", 403, "local_access_denied")
             raise HTTPException(status_code=403, detail="Access denied")
         validated = resolution.path
         media_types = {
@@ -251,6 +275,7 @@ def serve_bot_stream(token: str):
         try:
             track_id = int(payload.get("track_id", ""))
         except (ValueError, TypeError):
+            record_stream_failure("bot", 400, "invalid_track_id")
             raise HTTPException(status_code=400, detail="Invalid track_id in token")
 
         from tidal_dl.gui.api.settings import call_tidal
@@ -265,14 +290,17 @@ def serve_bot_stream(token: str):
         try:
             urls = call_tidal(tidal, _bot_urls)
             if not urls:
+                record_stream_failure("bot", 503, "no_stream_url")
                 raise HTTPException(status_code=503, detail="No stream available")
             stream_url = urls[0]
             if not validate_stream_url(stream_url):
+                record_stream_failure("bot", 502, "untrusted_stream_url")
                 raise HTTPException(status_code=502, detail="Untrusted stream source")
             resp = http_requests.get(stream_url, stream=True, timeout=30, allow_redirects=True)
             # Reject CDN errors before piping body — otherwise the bot
             # gets a broken source and can't distinguish it from audio.
             if resp.status_code >= 400:
+                record_stream_failure("bot", 502, f"upstream_http_{resp.status_code}")
                 resp.close()
                 raise HTTPException(
                     status_code=502,
@@ -289,8 +317,10 @@ def serve_bot_stream(token: str):
         except HTTPException:
             raise
         except Exception as exc:
+            record_stream_failure("bot", 503, type(exc).__name__)
             raise HTTPException(status_code=503, detail=f"Stream failed: {exc}") from exc
 
+    record_stream_failure("bot", 400, "unknown_stream_kind")
     raise HTTPException(status_code=400, detail="Unknown stream kind")
 
 

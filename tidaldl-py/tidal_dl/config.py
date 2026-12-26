@@ -38,6 +38,7 @@ from tidal_dl.constants import (
 )
 from tidal_dl.helper.atomic_io import atomic_write_text, exclusive_file_lock, token_lock_path
 from tidal_dl.helper.cache import TTLCache
+from tidal_dl.helper.local_log import log_token_refresh
 from tidal_dl.helper.path import path_config_base, path_file_settings, path_file_token
 from tidal_dl.helper.redact import redact_secrets
 from tidal_dl.hifi_api import HiFiApiClient
@@ -864,24 +865,42 @@ class Tidal(BaseConfig[ModelToken]):
                 self._reread_token_from_disk()
                 self._last_refresh_error = None
                 self._last_refresh_outcome = None
-                refresh_token = self.data.refresh_token
-                if not refresh_token:
-                    self._last_refresh_outcome = "skipped"
-                    return False
-
                 try:
                     _raw_exp = getattr(self.data, "expiry_time", 0) or 0
                     expiry_time = _raw_exp.timestamp() if hasattr(_raw_exp, "timestamp") else float(_raw_exp)
                 except (TypeError, ValueError):
                     expiry_time = 0
+                minutes_until_expiry = (
+                    round((expiry_time - time.time()) / 60.0) if expiry_time > 0 else None
+                )
+                refresh_token = self.data.refresh_token
+                if not refresh_token:
+                    self._last_refresh_outcome = "skipped"
+                    log_token_refresh(
+                        result="skipped",
+                        error_type="no_refresh_token",
+                        minutes_until_expiry=minutes_until_expiry,
+                    )
+                    return False
+
                 if expiry_time > 0 and expiry_time - time.time() > refresh_window_sec:
                     self._last_refresh_outcome = "skipped"
+                    log_token_refresh(
+                        result="skipped",
+                        error_type="not_due",
+                        minutes_until_expiry=minutes_until_expiry,
+                    )
                     return False
 
                 try:
                     refreshed = self.session.token_refresh(refresh_token)
                     if refreshed is False:
                         self._last_refresh_outcome = "rejected"
+                        log_token_refresh(
+                            result="rejected",
+                            error_type="rejected",
+                            minutes_until_expiry=minutes_until_expiry,
+                        )
                         return False
                     # tidalapi does not copy refresh_token out of the
                     # response. Omitted (or ignored) means keep the one
@@ -891,6 +910,11 @@ class Tidal(BaseConfig[ModelToken]):
                         self._warn_kept_refresh_token()
                     self.token_persist()
                     self._last_refresh_outcome = "ok"
+                    log_token_refresh(
+                        result="ok",
+                        error_type=None,
+                        minutes_until_expiry=minutes_until_expiry,
+                    )
                     return True
                 except (
                     OSError,
@@ -906,6 +930,11 @@ class Tidal(BaseConfig[ModelToken]):
                 ) as exc:
                     self._last_refresh_error = exc
                     self._last_refresh_outcome = "failed"
+                    log_token_refresh(
+                        result="failed",
+                        error_type=type(exc).__name__,
+                        minutes_until_expiry=minutes_until_expiry,
+                    )
                     _console.print(
                         "[yellow]Warning:[/yellow] Token refresh failed; proceeding with current token."
                     )

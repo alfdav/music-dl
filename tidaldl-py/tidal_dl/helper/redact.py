@@ -12,6 +12,9 @@ _JSON_SECRET = re.compile(
 _ASSIGNED_SECRET = re.compile(
     r"(?i)\b(access_token|refresh_token|user_code|verification_uri(?:_complete)?)\s*[:=]\s*\S+"
 )
+_URL = re.compile(r"(?i)\b(?:https?|ftp)://[^\s\"'<>]+")
+_WINDOWS_PATH = re.compile(r"(?<![\w.~])[A-Za-z]:\\[^\n\"'<>|]+")
+_POSIX_PATH = re.compile(r"(?<![\w.~:/])/[^\n\"'<>|]+")
 
 
 def redact_secrets(text: str | None) -> str:
@@ -24,6 +27,15 @@ def redact_secrets(text: str | None) -> str:
     return redacted
 
 
+def redact_log_text(text: str | None) -> str:
+    """Return ``text`` with secrets, stream links, and file paths removed."""
+    redacted = redact_secrets(text)
+    redacted = _URL.sub("[REDACTED_URL]", redacted)
+    redacted = _WINDOWS_PATH.sub("[REDACTED_PATH]", redacted)
+    redacted = _POSIX_PATH.sub("[REDACTED_PATH]", redacted)
+    return redacted
+
+
 class RedactingFilter:
     """Logging filter that redacts secrets on every record."""
 
@@ -31,6 +43,19 @@ class RedactingFilter:
         try:
             formatted = record.getMessage()
             record.msg = redact_secrets(formatted)
+            record.args = None
+        except Exception:  # noqa: BLE001
+            return True
+        return True
+
+
+class LogRedactingFilter:
+    """Logging filter for the local log file: secrets, links and paths."""
+
+    def filter(self, record) -> bool:
+        try:
+            formatted = record.getMessage()
+            record.msg = redact_log_text(formatted)
             record.args = None
         except Exception:  # noqa: BLE001
             return True
