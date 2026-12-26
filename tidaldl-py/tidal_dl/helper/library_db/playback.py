@@ -4,7 +4,38 @@ from tidal_dl.helper.library_db._common import *
 from tidal_dl.helper.library_scanner import visible_scanned_path_sql
 
 
+def _play_seconds(heard_seconds, duration, gap_seconds) -> float:
+    """Seconds credited to one play: heard_seconds, else min(track length, gap to next play)."""
+    if heard_seconds is not None:
+        return max(0, heard_seconds)
+    length = duration if duration and duration > 0 else None
+    if gap_seconds is None:
+        return length or 0
+    gap = max(0, gap_seconds)
+    return min(length, gap) if length is not None else gap
+
+
+def _track_name(title, path) -> str:
+    """Stored title first, then the file stem, then Unknown."""
+    if title:
+        return title
+    if path:
+        return pathlib.Path(path).stem
+    return "Unknown"
+
+
 class PlaybackMixin:
+    def _insights_since_ts(self) -> int | None:
+        """Local-midnight timestamp for the insights_since date, or None when unset."""
+        raw = (self.get_meta("insights_since") or "").strip()
+        if not raw:
+            return None
+        try:
+            day = datetime.date.fromisoformat(raw)
+        except ValueError:
+            return None
+        return int(datetime.datetime.combine(day, datetime.time.min).timestamp())
+
     def increment_play(self, path: str) -> None:
         """Bump play_count and set last_played for a scanned track."""
         assert self._conn
@@ -149,18 +180,19 @@ class PlaybackMixin:
         """Return play stats for play_events with played_at >= since."""
         assert self._conn
         c = self._conn
+        cutoff = self._insights_since_ts()
+        start = max(since, cutoff) if cutoff is not None else since
 
         total_plays = c.execute(
-            "SELECT COUNT(*) FROM play_events WHERE played_at >= ?", (since,)
+            "SELECT COUNT(*) FROM play_events WHERE played_at >= ?", (start,)
         ).fetchone()[0]
 
         top_artists_rows = c.execute(
-            """SELECT pe.artist, COUNT(*) as total
-               FROM play_events pe
-               JOIN scanned s ON s.path = pe.path AND s.missing_since IS NULL
-               WHERE pe.artist IS NOT NULL AND pe.played_at >= ?
-               GROUP BY pe.artist ORDER BY total DESC LIMIT 5""",
-            (since,),
+            """SELECT artist, COUNT(*) as total
+               FROM play_events
+               WHERE artist IS NOT NULL AND played_at >= ?
+               GROUP BY artist ORDER BY total DESC LIMIT 5""",
+            (start,),
         ).fetchall()
 
         top_artist = None
@@ -170,7 +202,7 @@ class PlaybackMixin:
                 """SELECT path FROM play_events
                    WHERE artist = ? AND path IS NOT NULL AND played_at >= ?
                    GROUP BY path ORDER BY COUNT(*) DESC LIMIT 1""",
-                (r["artist"], since),
+                (r["artist"], start),
             ).fetchone()
             if not best_path:
                 best_path = c.execute(
@@ -204,16 +236,23 @@ class PlaybackMixin:
 
         most_replayed = None
         mr = c.execute(
-            """SELECT pe.path, s.title, pe.artist, s.album, COUNT(*) as play_count
+            """SELECT pe.path, COALESCE(s.title, pe.title) AS title, pe.artist,
+                      COALESCE(s.album, pe.album) AS album, COUNT(*) as play_count
                FROM play_events pe
-               JOIN scanned s ON s.path = pe.path AND s.missing_since IS NULL
-               WHERE pe.path IS NOT NULL AND pe.played_at >= ?
-               GROUP BY pe.path ORDER BY play_count DESC LIMIT 1""",
-            (since,),
+               LEFT JOIN scanned s ON s.path = pe.path AND s.missing_since IS NULL
+               WHERE pe.played_at >= ?
+                 AND (pe.path IS NOT NULL OR pe.tidal_id IS NOT NULL OR pe.title IS NOT NULL)
+               GROUP BY CASE
+                   WHEN pe.path IS NOT NULL THEN pe.path
+                   WHEN pe.tidal_id IS NOT NULL THEN 'tidal:' || pe.tidal_id
+                   ELSE 'title:' || COALESCE(pe.artist, '') || '|' || COALESCE(pe.title, '')
+                 END
+               ORDER BY play_count DESC LIMIT 1""",
+            (start,),
         ).fetchone()
         if mr:
             most_replayed = {
-                "name": mr["title"] or pathlib.Path(mr["path"]).stem if mr["path"] else "Unknown",
+                "name": _track_name(mr["title"], mr["path"]),
                 "artist": mr["artist"],
                 "album": mr["album"],
                 "play_count": mr["play_count"],
@@ -227,7 +266,7 @@ class PlaybackMixin:
                 """SELECT genre, COUNT(*) as cnt FROM play_events
                    WHERE genre IS NOT NULL AND played_at >= ?
                    GROUP BY genre ORDER BY cnt DESC LIMIT 8""",
-                (since,),
+                (start,),
             ).fetchall()
         ]
 
@@ -247,19 +286,21 @@ class PlaybackMixin:
         """
         assert self._conn
         c = self._conn
+        # Plays before insights_since are left out of every listening stat.
+        play_since = self._insights_since_ts() or 0
 
         # Total plays (from play_events — authoritative source, survives cache prune)
         total_plays = c.execute(
-            "SELECT COUNT(*) FROM play_events"
+            "SELECT COUNT(*) FROM play_events WHERE played_at >= ?", (play_since,)
         ).fetchone()[0]
 
         # Top artist (from play_events — authoritative play counts)
         top_artists_rows = c.execute(
-            """SELECT pe.artist, COUNT(*) as total
-               FROM play_events pe
-               JOIN scanned s ON s.path = pe.path AND s.missing_since IS NULL
-               WHERE pe.artist IS NOT NULL
-               GROUP BY pe.artist ORDER BY total DESC LIMIT 5"""
+            """SELECT artist, COUNT(*) as total
+               FROM play_events
+               WHERE artist IS NOT NULL AND played_at >= ?
+               GROUP BY artist ORDER BY total DESC LIMIT 5""",
+            (play_since,),
         ).fetchall()
 
         top_artist = None
@@ -268,9 +309,9 @@ class PlaybackMixin:
             # Best cover: most-played track path from play_events, then look up in scanned
             best_path = c.execute(
                 """SELECT path FROM play_events
-                   WHERE artist = ? AND path IS NOT NULL
+                   WHERE artist = ? AND path IS NOT NULL AND played_at >= ?
                    GROUP BY path ORDER BY COUNT(*) DESC LIMIT 1""",
-                (r["artist"],),
+                (r["artist"], play_since),
             ).fetchone()
             best = None
             if best_path:
@@ -310,15 +351,23 @@ class PlaybackMixin:
         # Most replayed track (from play_events — authoritative)
         most_replayed = None
         mr = c.execute(
-            """SELECT pe.path, s.title, pe.artist, s.album, COUNT(*) as play_count
+            """SELECT pe.path, COALESCE(s.title, pe.title) AS title, pe.artist,
+                      COALESCE(s.album, pe.album) AS album, COUNT(*) as play_count
                FROM play_events pe
-               JOIN scanned s ON s.path = pe.path AND s.missing_since IS NULL
-               WHERE pe.path IS NOT NULL
-               GROUP BY pe.path ORDER BY play_count DESC LIMIT 1"""
+               LEFT JOIN scanned s ON s.path = pe.path AND s.missing_since IS NULL
+               WHERE pe.played_at >= ?
+                 AND (pe.path IS NOT NULL OR pe.tidal_id IS NOT NULL OR pe.title IS NOT NULL)
+               GROUP BY CASE
+                   WHEN pe.path IS NOT NULL THEN pe.path
+                   WHEN pe.tidal_id IS NOT NULL THEN 'tidal:' || pe.tidal_id
+                   ELSE 'title:' || COALESCE(pe.artist, '') || '|' || COALESCE(pe.title, '')
+                 END
+               ORDER BY play_count DESC LIMIT 1""",
+            (play_since,),
         ).fetchone()
         if mr:
             most_replayed = {
-                "name": mr["title"] or pathlib.Path(mr["path"]).stem if mr["path"] else "Unknown",
+                "name": _track_name(mr["title"], mr["path"]),
                 "artist": mr["artist"],
                 "album": mr["album"],
                 "play_count": mr["play_count"],
@@ -331,17 +380,13 @@ class PlaybackMixin:
             {"genre": r["genre"], "count": r["cnt"]}
             for r in c.execute(
                 """SELECT genre, COUNT(*) as cnt FROM play_events
-                   WHERE genre IS NOT NULL GROUP BY genre ORDER BY cnt DESC LIMIT 8"""
+                   WHERE genre IS NOT NULL AND played_at >= ?
+                   GROUP BY genre ORDER BY cnt DESC LIMIT 8""",
+                (play_since,),
             ).fetchall()
         ]
 
         top_genre = genre_breakdown[0]["genre"] if genre_breakdown else None
-
-        # Listening time (from play_events — actual plays)
-        total_seconds = c.execute(
-            "SELECT COALESCE(SUM(duration), 0) FROM play_events"
-        ).fetchone()[0]
-        listening_time_hours = round(total_seconds / 3600, 1)
 
         # Weekly activity — hours per day for current calendar week (Mon=0..Sun=6)
         today = datetime.date.today()
@@ -349,18 +394,30 @@ class PlaybackMixin:
         week_start = int(datetime.datetime.combine(monday, datetime.time.min).timestamp())
         week_end = week_start + 7 * 86400
 
-        weekly_raw = c.execute(
-            """SELECT played_at, duration FROM play_events
-               WHERE played_at >= ? AND played_at < ?""",
-            (week_start, week_end),
-        ).fetchall()
-
+        # Listening time and weekly activity share one rule: heard_seconds when
+        # present, else the smaller of the track length and the gap before the next play.
         weekly_activity = [0.0] * 7
-        for row in weekly_raw:
-            day_idx = (row["played_at"] - week_start) // 86400
-            if 0 <= day_idx < 7:
-                weekly_activity[day_idx] += (row["duration"] or 0) / 3600
+        total_seconds = 0.0
+        for row in c.execute(
+            """SELECT played_at, duration, heard_seconds,
+                      LEAD(played_at) OVER (ORDER BY played_at) AS next_played_at
+               FROM play_events WHERE played_at >= ?
+               ORDER BY played_at""",
+            (play_since,),
+        ).fetchall():
+            gap = (
+                row["next_played_at"] - row["played_at"]
+                if row["next_played_at"] is not None
+                else None
+            )
+            seconds = _play_seconds(row["heard_seconds"], row["duration"], gap)
+            total_seconds += seconds
+            if week_start <= row["played_at"] < week_end:
+                day_idx = (row["played_at"] - week_start) // 86400
+                if 0 <= day_idx < 7:
+                    weekly_activity[day_idx] += seconds / 3600
 
+        listening_time_hours = round(total_seconds / 3600, 1)
         weekly_activity = [round(h, 1) for h in weekly_activity]
 
         # Track count + genre breakdown by track count
@@ -396,7 +453,8 @@ class PlaybackMixin:
         # Listening streak — consecutive days ending today with at least one play
         streak_rows = c.execute(
             """SELECT DISTINCT date(played_at, 'unixepoch', 'localtime') as d
-               FROM play_events ORDER BY d DESC"""
+               FROM play_events WHERE played_at >= ? ORDER BY d DESC""",
+            (play_since,),
         ).fetchall()
         streak = 0
         if streak_rows:
@@ -417,7 +475,9 @@ class PlaybackMixin:
         format_breakdown: list[dict] = []
         if extras:
             # Peak hours — 24-element list, play count per hour of day
-            for row in c.execute("SELECT played_at FROM play_events").fetchall():
+            for row in c.execute(
+                "SELECT played_at FROM play_events WHERE played_at >= ?", (play_since,)
+            ).fetchall():
                 hour = datetime.datetime.fromtimestamp(row["played_at"]).hour
                 peak_hours[hour] += 1
 
@@ -426,13 +486,13 @@ class PlaybackMixin:
             # This week vs last week play counts
             this_week_plays = c.execute(
                 "SELECT COUNT(*) FROM play_events WHERE played_at >= ?",
-                (week_start,),
+                (max(week_start, play_since),),
             ).fetchone()[0]
 
             last_week_start = week_start - 7 * 86400
             last_week_plays = c.execute(
                 "SELECT COUNT(*) FROM play_events WHERE played_at >= ? AND played_at < ?",
-                (last_week_start, week_start),
+                (max(last_week_start, play_since), week_start),
             ).fetchone()[0]
 
             # Tracks never played
@@ -454,12 +514,14 @@ class PlaybackMixin:
         # Album with most combined plays (from play_events — authoritative source)
         top_album = None
         ta = c.execute(
-            """SELECT s.album, pe.artist, COUNT(*) as total, MIN(pe.path) as cover_path
+            """SELECT COALESCE(s.album, pe.album) AS album, pe.artist, COUNT(*) as total,
+                      MIN(pe.path) as cover_path
                FROM play_events pe
-               JOIN scanned s ON s.path = pe.path AND s.missing_since IS NULL
-               WHERE pe.path IS NOT NULL AND s.album IS NOT NULL
-               GROUP BY s.album, pe.artist
-               ORDER BY total DESC LIMIT 1"""
+               LEFT JOIN scanned s ON s.path = pe.path AND s.missing_since IS NULL
+               WHERE COALESCE(s.album, pe.album) IS NOT NULL AND pe.played_at >= ?
+               GROUP BY COALESCE(s.album, pe.album), pe.artist
+               ORDER BY total DESC LIMIT 1""",
+            (play_since,),
         ).fetchone()
         if ta and ta["album"]:
             top_album = {
@@ -496,7 +558,9 @@ class PlaybackMixin:
             streak_days = [
                 r[0]
                 for r in c.execute(
-                    "SELECT DISTINCT date(played_at, 'unixepoch', 'localtime') as d FROM play_events ORDER BY d"
+                    "SELECT DISTINCT date(played_at, 'unixepoch', 'localtime') as d "
+                    "FROM play_events WHERE played_at >= ? ORDER BY d",
+                    (play_since,),
                 ).fetchall()
             ]
             if streak_days:
