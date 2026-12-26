@@ -1181,11 +1181,13 @@ function playTrack(track, startAt) {
     return;
   }
 
+  _cancelStorageWait();
   const resumeAt = Number(startAt) > 0 ? Number(startAt) : 0;
   _lastPlaybackTime = resumeAt;
 
   // Play count: fires after 30s of actual playback (or on ended for short tracks)
-  _resetPlayCount(track);
+  // A resumed song keeps its count so it does not log a second play.
+  if (!(resumeAt > 0 && track === _playCountTrack)) _resetPlayCount(track);
 
   // Stop current playback — mute to prevent bleed during source switch
   audio.pause();
@@ -1214,6 +1216,7 @@ function playTrack(track, startAt) {
     });
   }, { once: true });
   state.playing = true;
+  if (localPath) _startStallWatch();
   updatePlayButton();
   updateNowPlaying(track);
   handleLyricsTrackChange(track);
@@ -1354,6 +1357,12 @@ function highlightPlayingTrack() {
 
 // Transport controls
 function _togglePlayback() {
+  if (_storageWait) {
+    const wait = _storageWait;
+    _cancelStorageWait();
+    if (wait.track) playTrack(wait.track, wait.resumeAt);
+    return;
+  }
   if (!audio.src || audio.src === location.href) {
     const current = state.queue[state.queueIndex];
     if (current) playTrack(current);
@@ -1447,6 +1456,10 @@ function _updateRepeatIcon(btn) {
 // Progress
 audio.addEventListener('timeupdate', () => {
   _lastPlaybackTime = audio.currentTime || 0;
+  if (_lastPlaybackTime !== _lastProgressTime) {
+    _lastProgressTime = _lastPlaybackTime;
+    _lastProgressAt = Date.now();
+  }
   if (!audio.duration) return;
   _tickPlayCount();
   // Skip UI updates while user is dragging the progress bar — _seekFromEvent
@@ -1486,9 +1499,12 @@ audio.addEventListener('ended', () => {
 });
 
 audio.addEventListener('pause', () => {
+  if (_storageWaitInternalPause) _storageWaitInternalPause = false;
+  else _cancelStorageWait();
   state.playing = false;
   updatePlayButton();
   setWaveformPlaying(false);
+  _stopStallWatch();
   document.querySelectorAll('.eq-bars').forEach(b => b.classList.add('paused'));
   // Freeze play count accumulation — resumes on next timeupdate after play
   _playCountLastTime = null;
@@ -1507,6 +1523,124 @@ function _trackHealKey(track) {
 function _sameQueueTrack(track) {
   const current = state.queue[state.queueIndex];
   return !!(current && track && _trackHealKey(current) && _trackHealKey(current) === _trackHealKey(track));
+}
+
+const STORAGE_OFFLINE_MESSAGE = 'Music folder is offline. Waiting for it to come back.';
+const _STORAGE_WAIT_DELAYS = [2000, 4000, 8000, 15000];
+const _STORAGE_WAIT_MAX_MS = 10 * 60 * 1000;
+const _STALL_CHECK_MS = 10000;
+let _storageWait = null;
+let _storageWaitToken = 0;
+let _storageWaitInternalPause = false;
+let _stallTimer = null;
+let _lastProgressAt = 0;
+let _lastProgressTime = -1;
+
+async function _storageOnline(track) {
+  try {
+    const data = await api('/library/storage');
+    const folders = (data && data.folders) || [];
+    const localPath = track ? _currentTrackLocalPath(track) : '';
+    if (localPath) {
+      const folder = folders.find((f) => {
+        const root = String(f.path || '').replace(/\/+$/, '');
+        return root && (localPath === root || localPath.startsWith(root + '/'));
+      });
+      if (folder) return !!folder.online;
+    }
+    return folders.length > 0 && folders.every((folder) => folder.online);
+  } catch (_) {
+    return false;
+  }
+}
+
+function _cancelStorageWait() {
+  if (!_storageWait) return;
+  clearTimeout(_storageWait.timer);
+  if (_storageWait.toastEl) _storageWait.toastEl.remove();
+  _storageWait = null;
+}
+
+function _storageWaitActive(token, track) {
+  return !!(_storageWait && _storageWait.token === token && _sameQueueTrack(track));
+}
+
+function _beginStorageWait(track, resumeAt) {
+  if (_storageWait || !track) return;
+  const wait = {
+    token: ++_storageWaitToken,
+    track,
+    resumeAt: Number(resumeAt) > 0 ? Number(resumeAt) : 0,
+    startedAt: Date.now(),
+    attempt: 0,
+    timer: null,
+    toastEl: toastSticky(textEl('div', STORAGE_OFFLINE_MESSAGE, 'toast error')),
+  };
+  _storageWait = wait;
+  state.playing = false;
+  updatePlayButton();
+  if (typeof audio.pause === 'function' && !audio.paused) {
+    _storageWaitInternalPause = true;
+    audio.pause();
+  }
+  _pollStorageWait(wait);
+}
+
+function _pollStorageWait(wait) {
+  const delay = _STORAGE_WAIT_DELAYS[Math.min(wait.attempt, _STORAGE_WAIT_DELAYS.length - 1)];
+  wait.attempt++;
+  wait.timer = setTimeout(() => {
+    if (!_storageWaitActive(wait.token, wait.track)) return;
+    if (Date.now() - wait.startedAt >= _STORAGE_WAIT_MAX_MS) {
+      _cancelStorageWait();
+      return;
+    }
+    void _storageOnline(wait.track).then((online) => {
+      if (!_storageWaitActive(wait.token, wait.track)) return;
+      if (online) {
+        _cancelStorageWait();
+        playTrack(wait.track, wait.resumeAt);
+        return;
+      }
+      _pollStorageWait(wait);
+    });
+  }, delay);
+}
+
+function _armStallWatch() {
+  clearTimeout(_stallTimer);
+  _stallTimer = setTimeout(_checkStalledPlayback, _STALL_CHECK_MS);
+}
+
+function _startStallWatch() {
+  _lastProgressTime = audio.currentTime || 0;
+  _lastProgressAt = Date.now();
+  _armStallWatch();
+}
+
+function _stopStallWatch() {
+  clearTimeout(_stallTimer);
+  _stallTimer = null;
+}
+
+function _checkStalledPlayback() {
+  _stallTimer = null;
+  if (!state.playing || _storageWait) return;
+  const current = state.queue[state.queueIndex];
+  if (!current || !_currentTrackLocalPath(current)) return;
+  if (Date.now() - _lastProgressAt < _STALL_CHECK_MS) {
+    _armStallWatch();
+    return;
+  }
+  _lastProgressAt = Date.now();
+  void _storageOnline(current).then((online) => {
+    if (online) {
+      if (state.playing && !_storageWait) _armStallWatch();
+      return;
+    }
+    if (!state.playing || _storageWait) return;
+    _beginStorageWait(current, _lastPlaybackTime);
+  });
 }
 
 async function _waitForReconcileIdle(token, track) {
@@ -1530,7 +1664,7 @@ async function _probeLocalPlaybackStatus(track) {
   return resp.status;
 }
 
-async function _retryLocalPlaybackAfterHeal(track) {
+async function _retryLocalPlaybackAfterHeal(track, resumeAt) {
   const key = _trackHealKey(track);
   if (!key) return false;
   if (_localHealInFlight) return key === _localHealTrackKey;
@@ -1556,9 +1690,13 @@ async function _retryLocalPlaybackAfterHeal(track) {
       }
     }
     if (token !== _localHealToken || !_sameQueueTrack(track)) return true;
+    if (status === 503) {
+      _beginStorageWait(track, resumeAt);
+      return true;
+    }
     if (status === 200 || status === 206) {
       _localHealAttempted = key;
-      playTrack(track);
+      playTrack(track, resumeAt);
       return true;
     }
     return false;
@@ -1574,6 +1712,7 @@ audio.addEventListener('error', () => {
   state.playing = false;
   updatePlayButton();
   setWaveformPlaying(false);
+  const resumeAt = _lastPlaybackTime;
   const current = state.queue[state.queueIndex];
   if (_localHealInFlight && current && _trackHealKey(current) !== _localHealTrackKey) {
     _localHealToken++;
@@ -1594,7 +1733,7 @@ audio.addEventListener('error', () => {
     return;
   }
   void (async () => {
-    if (await _retryLocalPlaybackAfterHeal(current)) return;
+    if (await _retryLocalPlaybackAfterHeal(current, resumeAt)) return;
     _consecutiveErrors++;
     const label = current.name || 'Track';
     if (_consecutiveErrors >= 3) {
@@ -1620,6 +1759,7 @@ audio.addEventListener('play', () => {
   state.playing = true;
   updatePlayButton();
   setWaveformPlaying(true);
+  _startStallWatch();
   document.querySelectorAll('.eq-bars').forEach(b => b.classList.remove('paused'));
   // Resume play count accumulation — timeupdate will pick it up automatically
   _playCountLastTime = audio.currentTime;
@@ -3238,7 +3378,7 @@ function _updateMediaSession(track) {
 
 if ('mediaSession' in navigator) {
   navigator.mediaSession.setActionHandler('play', () => { if (!state.playing) btnPlay.click(); });
-  navigator.mediaSession.setActionHandler('pause', () => { if (state.playing) btnPlay.click(); });
+  navigator.mediaSession.setActionHandler('pause', () => { _cancelStorageWait(); if (state.playing) btnPlay.click(); });
   navigator.mediaSession.setActionHandler('previoustrack', () => btnPrev.click());
   navigator.mediaSession.setActionHandler('nexttrack', () => btnNext.click());
   navigator.mediaSession.setActionHandler('seekto', (d) => { if (d.seekTime != null) audio.currentTime = d.seekTime; });
@@ -3427,6 +3567,7 @@ btnSleep.addEventListener('click', () => {
   if (_sleepTimerId) clearTimeout(_sleepTimerId);
   _sleepEnd = Date.now() + mins * 60000;
   _sleepTimerId = setTimeout(() => {
+    _cancelStorageWait();
     audio.pause();
     state.playing = false;
     updatePlayButton();
