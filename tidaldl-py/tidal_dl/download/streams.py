@@ -12,6 +12,7 @@ from tidal_dl.download.quality import (
     should_require_hires_delivery,
     tidal_offers_hires,
 )
+from tidal_dl.helper.local_log import record_stream_failure
 
 
 class QualityMismatchError(ValueError):
@@ -441,6 +442,7 @@ class StreamMixin:
                 allow_fallback = getattr(self.settings.data, "download_source_fallback", True)
                 if not allow_fallback:
                     self.fn_logger.error(f"{message} Fallback is disabled. This track was not saved.")
+                    record_stream_failure("download", None, "PreviewStreamError")
                     return None, "", False, None
                 self.fn_logger.warning(f"{message} Trying the next source.")
             except TooManyRequests:
@@ -449,13 +451,15 @@ class StreamMixin:
                     f"Too many requests (Hi-Fi API). Skipping '{name_builder_item(media)}'.  "
                     f"Consider activating download delay."
                 )
+                record_stream_failure("download", None, "TooManyRequests")
                 return None, "", False, None
-            except Exception:
+            except Exception as exc:
                 allow_fallback = getattr(self.settings.data, "download_source_fallback", True)
                 if not allow_fallback:
                     self.fn_logger.exception(
                         f"Hi-Fi API failed for '{name_builder_item(media)}'. Fallback is disabled."
                     )
+                    record_stream_failure("download", None, type(exc).__name__)
                     return None, "", False, None
                 self.fn_logger.warning(f"Hi-Fi API failed for '{name_builder_item(media)}'. Falling back to OAuth.")
                 # Fall through to OAuth path below
@@ -488,6 +492,7 @@ class StreamMixin:
                         track_info = self._get_track_stream_info(media)
 
                         if track_info.stream_manifest is None:
+                            record_stream_failure("download", None, "no_stream_manifest")
                             return None, "", False, None
 
                     elif isinstance(media, Video):
@@ -511,12 +516,14 @@ class StreamMixin:
                         f"Too many requests against TIDAL backend. Skipping '{name_builder_item(media)}'. "
                         f"Consider activating delay between downloads."
                     )
+                    record_stream_failure("download", None, "TooManyRequests")
                     return None, "", False, None
 
                 except QualityMismatchError:
                     raise
-                except Exception:
+                except Exception as exc:
                     self.fn_logger.exception(f"Something went wrong. Skipping '{name_builder_item(media)}'.")
+                    record_stream_failure("download", None, type(exc).__name__)
                     return None, "", False, None
             finally:
                 self._restore_call_quality(old_audio, old_video, bound_audio, bound_video)
