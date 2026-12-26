@@ -1,0 +1,39 @@
+name: Agent Task
+description: A fully specified task for a Claude Code worker to pick up.
+labels: ready-for-agent
+body:
+  - type: textarea
+    id: goal
+    attributes:
+      label: Goal
+      description: One or two sentences on what should be true when this is done.
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Context
+      description: Where the relevant code lives, related issues or PRs, decisions already made.
+    validations:
+      required: true
+  - type: textarea
+    id: done
+    attributes:
+      label: Done criteria
+      description: Checkboxes the reviewer will check the PR against.
+      value: |
+        - [ ] 
+        - [ ] 
+        - [ ] Tests or checks that prove it works are added or updated
+    validations:
+      required: true
+  - type: textarea
+    id: out-of-scope
+    attributes:
+      label: Out of scope
+      description: What the worker should not touch or change.
+  - type: textarea
+    id: notes
+    attributes:
+      label: Notes for the worker
+      description: Gotchas, commands to run, files to read first (AGENTS.md, MISTAKES.md).
