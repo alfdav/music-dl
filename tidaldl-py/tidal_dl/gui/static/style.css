@@ -2579,7 +2579,7 @@ body {
   font-size: 0.7rem;
 }
 
-/* ---- HOME INSIGHT FAN (local /home payload, no extra fetch) ---- */
+/* ---- HOME INSIGHT FAN (GET /home/insights on open) ---- */
 .home-fan-overlay {
   position: absolute;
   inset: 0;
@@ -2588,142 +2588,191 @@ body {
   flex-direction: column;
   align-items: center;
   justify-content: center;
+  gap: 18px;
   background: rgba(15, 14, 13, 0.72);
   backdrop-filter: blur(18px) saturate(1.2);
   -webkit-backdrop-filter: blur(18px) saturate(1.2);
 }
-.home-fan-back {
+.home-fan-close {
   position: absolute;
   top: 16px;
-  left: 16px;
+  right: 16px;
   width: 36px;
   height: 36px;
-  border: 0;
+  border: 1px solid rgba(212, 160, 83, 0.35);
   border-radius: 50%;
   background: transparent;
   color: var(--accent);
+  font-size: 1.25rem;
+  line-height: 1;
   cursor: pointer;
   display: flex;
   align-items: center;
   justify-content: center;
   z-index: 3;
 }
-.home-fan-back svg {
-  width: 20px;
-  height: 20px;
-  stroke-width: 2;
-}
 .home-fan-stage {
   position: relative;
   width: min(100%, 64rem);
-  height: 24rem;
+  height: 29rem;
   display: flex;
   align-items: center;
   justify-content: center;
   overflow: hidden;
 }
+.home-fan-stage-empty {
+  height: auto;
+  padding: 48px 24px;
+}
+.home-fan-empty {
+  color: var(--text-secondary);
+  font-size: 1rem;
+}
 .home-fan-deck {
   position: relative;
-  width: 14rem;
-  height: 20rem;
+  width: 20rem;
+  height: 26rem;
 }
 .home-fan-card {
   position: absolute;
   inset: 0;
-  width: 14rem;
-  height: 20rem;
-  padding: 18px 16px;
+  width: 20rem;
+  height: 26rem;
+  padding: 28px 24px;
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  align-items: flex-start;
+  gap: 8px;
   border-radius: var(--radius);
-  background: var(--glass);
-  border: 1px solid var(--glass-border);
+  background: #1b1816;
+  border: 1px solid rgba(255, 245, 235, 0.08);
   box-shadow: 0 16px 40px rgba(0, 0, 0, 0.45);
   color: var(--text);
+  font: inherit;
+  text-align: left;
   transform-origin: center bottom;
 }
 .home-fan-card.is-center {
   border-color: rgba(212, 160, 83, 0.28);
   box-shadow: 0 20px 48px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(212, 160, 83, 0.08);
+  cursor: default;
 }
-.home-fan-value {
-  font-family: var(--serif);
-  font-size: 2rem;
-  line-height: 1.1;
-  color: var(--accent);
+.home-fan-card.is-side {
+  cursor: pointer;
+  padding: 26px 24px;
 }
-.home-fan-label {
-  font-size: 0.75rem;
-  letter-spacing: 0.5px;
-  text-transform: uppercase;
-  color: var(--text-muted);
-}
-.home-fan-detail,
-.home-fan-name {
-  font-size: 0.85rem;
-  color: var(--text-secondary);
-}
-.home-fan-facts {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  justify-content: flex-start;
-  gap: 6px;
-  min-height: 0;
-  margin-top: 4px;
-}
-.home-fan-fact {
-  font-size: 0.8rem;
-  line-height: 1.35;
-  color: var(--text-secondary);
+.home-fan-card.is-side.is-left {
+  align-items: flex-start;
   text-align: left;
+}
+.home-fan-card.is-side.is-right {
+  align-items: flex-end;
+  text-align: right;
+}
+.home-fan-side-title {
+  font-family: var(--serif);
+  font-size: 1.15rem;
+  line-height: 1.2;
+  max-width: 9rem;
+  color: var(--text);
   overflow-wrap: anywhere;
 }
-.home-fan-card .mini-bar-chart,
-.home-fan-card .mini-weekly-chart {
-  margin-top: auto;
-}
-.home-fan-chevron {
-  position: absolute;
-  top: 50%;
-  width: 36px;
-  height: 36px;
-  border: 0;
-  border-radius: 50%;
-  background: rgba(255, 245, 235, 0.04);
+.home-fan-title {
+  font-size: 0.7rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
   color: var(--accent);
+}
+.home-fan-headline {
+  font-family: var(--serif);
+  font-size: 1.6rem;
+  line-height: 1.15;
+  font-weight: 400;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.home-fan-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  color: var(--text-secondary);
+  font-size: 0.85rem;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.home-fan-chart {
+  width: 100%;
+  margin-top: 14px;
+}
+.home-fan-bars {
+  display: flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 5.5rem;
+}
+.home-fan-bar-col {
+  flex: 1;
+  height: 100%;
+  display: flex;
+  align-items: flex-end;
+}
+.home-fan-bar {
+  width: 100%;
+  min-height: 2px;
+  border-radius: 2px 2px 0 0;
+  background: rgba(212, 160, 83, 0.32);
+}
+.home-fan-bar.is-peak {
+  background: var(--accent);
+}
+.home-fan-labels {
+  display: flex;
+  margin-top: 6px;
+}
+.home-fan-bar-label {
+  flex: 1;
+  text-align: center;
+  font-size: 0.6rem;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+.home-fan-action {
+  margin-top: auto;
+  min-height: 40px;
+  padding: 0 18px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #1a1510;
+  font: inherit;
+  font-size: 0.85rem;
+  font-weight: 600;
   cursor: pointer;
+}
+.home-fan-controls {
   display: flex;
   align-items: center;
   justify-content: center;
-  z-index: 12;
-  transform: translateY(-50%);
+  gap: 18px;
 }
-.home-fan-chevron svg {
-  width: 18px;
-  height: 18px;
-  stroke-width: 2;
-}
-.home-fan-prev { left: 12px; }
-.home-fan-next { right: 12px; }
-.home-fan-dots {
-  display: flex;
-  gap: 6px;
-  margin-top: 18px;
-}
-.home-fan-dot {
-  width: 7px;
-  height: 7px;
-  padding: 0;
-  border: 0;
-  border-radius: 50%;
-  background: rgba(240, 235, 228, 0.28);
+.home-fan-nav {
+  min-height: 48px;
+  padding: 0 22px;
+  border: 1px solid var(--accent);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--accent);
+  font: inherit;
+  font-size: 0.9rem;
   cursor: pointer;
 }
-.home-fan-dot.is-active {
-  background: var(--accent);
+.home-fan-nav:hover {
+  background: var(--accent-dim);
+}
+.home-fan-count {
+  color: var(--text-muted);
+  font-size: 0.85rem;
 }
 
 /* GSAP elastic.out(1.05, .78) sampled as CSS linear() — 1.2s, 0.06s stagger */
@@ -2766,18 +2815,19 @@ body {
   }
 }
 .home-fan-overlay.home-fan-reduced .home-fan-card {
-  transform: none;
   animation: none;
+  transition: none;
 }
 
 @media (max-width: 900px) {
-  .home-fan-stage { height: 22rem; }
+  .home-fan-stage { height: 26rem; }
   .home-fan-deck,
   .home-fan-card {
-    width: 12rem;
-    height: 17rem;
+    width: 16rem;
+    height: 23rem;
   }
-  .home-fan-value { font-size: 1.6rem; }
+  .home-fan-headline { font-size: 1.35rem; }
+  .home-fan-bars { height: 4.5rem; }
 }
 .bento-artist {
   background: linear-gradient(145deg, #2a1f14, #3d2e1a);

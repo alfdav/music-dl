@@ -508,17 +508,12 @@ function _renderHomeGrid(container, data, totalPlays) {
     ? tw.most_replayed : null;
   if (genreSource.length > 0) {
     const genreTile = _genreTile(genreLabel, genreSource, fromLibrary, onRepeatTrack);
-    _bindHomeDataFan(genreTile, data);
-    // For split tiles, also set on the genre half
-    if (onRepeatTrack) {
-      const genreHalf = genreTile.querySelector('.bento-half:not(.bento-on-repeat)');
-      if (genreHalf) genreHalf._homeData = data;
-    }
+    _bindHomeDataFan(genreTile, 'your_eras');
     grid.appendChild(genreTile);
   }
   if (data.weekly_activity && data.weekly_activity.some(v => v > 0)) {
     const ltTile = _listeningTimeTile(data.listening_time_hours, data.weekly_activity, data);
-    _bindHomeDataFan(ltTile, data);
+    _bindHomeDataFan(ltTile, 'your_clock');
     grid.appendChild(ltTile);
   }
 
@@ -535,12 +530,12 @@ function _renderHomeGrid(container, data, totalPlays) {
   // === Library tiles (tier 2 — hidden on compact) ===
   if (established || data.track_count > 0) {
     const tTile = _tracksTile(data.track_count, data.track_genres || [], data);
-    _bindHomeDataFan(tTile, data);
+    _bindHomeDataFan(tTile, 'never_played');
     grid.appendChild(_t(tTile, 2));
   }
   if (established || data.album_count > 0) {
     const aTile = _albumsTile(data.album_count, data.album_artists, data);
-    _bindHomeDataFan(aTile, data);
+    _bindHomeDataFan(aTile, 'never_played');
     grid.appendChild(_t(aTile, 2));
   }
 
@@ -857,271 +852,22 @@ function _renderRecentStrip(container) {
 }
 
 // ---- HOME INSIGHT FAN ----
-const HOME_FAN_MAX_VISIBLE = 7;
+const HOME_FAN_MAX_VISIBLE = 5;
+const HOME_FAN_CENTER_SLOT = 2;
 const HOME_FAN_POSITIONS = [
-  { rot: -21, scale: 0.7756, x: -30, y: 7.3, z: 1 },
-  { rot: -14, scale: 0.8498, x: -22, y: 4.0, z: 2 },
-  { rot: -7, scale: 0.9346, x: -11, y: 1.3, z: 3 },
+  { rot: -16, scale: 0.8, x: -20, y: 2.5, z: 1 },
+  { rot: -8, scale: 0.9, x: -10.5, y: 1.0, z: 2 },
   { rot: 0, scale: 1.0, x: 0, y: 0, z: 10 },
-  { rot: 7, scale: 0.9346, x: 11, y: 1.3, z: 3 },
-  { rot: 14, scale: 0.8498, x: 22, y: 4.0, z: 2 },
-  { rot: 21, scale: 0.7756, x: 30, y: 7.3, z: 1 },
+  { rot: 8, scale: 0.9, x: 10.5, y: 1.0, z: 2 },
+  { rot: 16, scale: 0.8, x: 20, y: 2.5, z: 1 },
 ];
 
 let _homeFan = null;
-
-const HOME_FAN_WEEKDAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
-
-function _homePushFact(facts, text) {
-  if (!text || facts.length >= 3) return;
-  facts.push(text);
-}
-
-function _homePlaysPhrase(count) {
-  const n = Number(count);
-  if (!Number.isFinite(n) || n <= 0) return '';
-  return n === 1 ? '1 play' : n.toLocaleString('en-US') + ' plays';
-}
-
-function _homeHoursAmount(hours) {
-  const n = Math.round(Number(hours) * 10) / 10;
-  return Number.isFinite(n) && n > 0 ? n : 0;
-}
-
-function _homeHoursLabel(hours) {
-  const n = _homeHoursAmount(hours);
-  return Number.isInteger(n) ? String(n) : n.toFixed(1);
-}
-
-function _homeReplayFact(track) {
-  if (!track || !track.name) return '';
-  const plays = _homePlaysPhrase(track.play_count);
-  return plays ? track.name + ' on repeat — ' + plays : track.name + ' on repeat';
-}
-
-function _homePeakWeekday(weekly) {
-  if (!Array.isArray(weekly) || weekly.length < 7) return '';
-  let max = 0;
-  let idx = -1;
-  for (let i = 0; i < 7; i++) {
-    const hours = Number(weekly[i]) || 0;
-    if (hours > max) {
-      max = hours;
-      idx = i;
-    }
-  }
-  return idx >= 0 ? HOME_FAN_WEEKDAYS[idx] : '';
-}
-
-function _homeArtistFacts(artist) {
-  const facts = [];
-  if (!artist) return facts;
-  if (artist.genre) _homePushFact(facts, artist.genre);
-  const albums = artist.album_count > 0
-    ? artist.album_count + (artist.album_count === 1 ? ' album' : ' albums')
-    : '';
-  const tracks = artist.track_count > 0
-    ? artist.track_count + (artist.track_count === 1 ? ' track' : ' tracks')
-    : '';
-  if (albums && tracks) _homePushFact(facts, albums + ' · ' + tracks);
-  else if (albums) _homePushFact(facts, albums);
-  else if (tracks) _homePushFact(facts, tracks);
-  return facts;
-}
-
-function _homeInsightFacts(id, data) {
-  const facts = [];
-  if (!data) return facts;
-
-  if (id === 'total_plays') {
-    if (data.streak > 0) {
-      _homePushFact(facts, data.streak === 1 ? '1-day streak' : data.streak + '-day streak');
-    }
-    _homePushFact(facts, _homeReplayFact(data.most_replayed));
-    if (data.track_count > 0 && data.album_count > 0) {
-      _homePushFact(facts, Number(data.track_count).toLocaleString('en-US') + ' tracks · ' + Number(data.album_count).toLocaleString('en-US') + ' albums');
-    } else if (data.album_count > 0 && data.total_plays > 0) {
-      const per = data.total_plays / data.album_count;
-      const shown = per >= 10 ? String(Math.round(per)) : per.toFixed(1);
-      _homePushFact(facts, shown + ' plays per album');
-    }
-    if (data.top_album && data.top_album.album && data.top_album.play_count > 0) {
-      _homePushFact(facts, data.top_album.album + ' — ' + _homePlaysPhrase(data.top_album.play_count));
-    }
-    if (data.collection_growth > 0) {
-      _homePushFact(facts, Number(data.collection_growth).toLocaleString('en-US') + ' added in the last 30 days');
-    }
-  } else if (id === 'listening_time_hours') {
-    const peak = _homePeakWeekday(data.weekly_activity);
-    if (peak) _homePushFact(facts, peak + ' was the peak this week');
-    const allHours = _homeHoursAmount(data.listening_time_hours);
-    let weekHours = Array.isArray(data.weekly_activity)
-      ? _homeHoursAmount(data.weekly_activity.reduce((sum, hours) => sum + (Number(hours) || 0), 0))
-      : 0;
-    if (weekHours > allHours) weekHours = allHours;
-    if (weekHours > 0 && allHours > 0) {
-      _homePushFact(facts, _homeHoursLabel(weekHours) + 'h this week of ' + _homeHoursLabel(allHours) + 'h all-time');
-    }
-  } else if (id === 'this_week') {
-    const week = data.this_week || {};
-    _homePushFact(facts, _homeReplayFact(week.most_replayed));
-    const lead = (week.genre_breakdown || [])[0];
-    if (lead && lead.genre && lead.count > 0) {
-      _homePushFact(facts, lead.genre);
-    }
-  } else if (id === 'top_artist') {
-    return _homeArtistFacts(data.top_artist);
-  } else if (id.indexOf('top_artists:') === 0) {
-    const name = id.slice('top_artists:'.length);
-    const artist = (data.top_artists || []).find(item => item && item.name === name);
-    return _homeArtistFacts(artist);
-  } else if (id === 'weekly_activity') {
-    const peak = _homePeakWeekday(data.weekly_activity);
-    if (peak) _homePushFact(facts, 'Peak ' + peak);
-  }
-  return facts;
-}
-
-function _homeInsightCards(data) {
-  const cards = [];
-  if (!data) return cards;
-
-  if (data.total_plays) {
-    cards.push({
-      id: 'total_plays',
-      value: data.total_plays,
-      display: Number(data.total_plays).toLocaleString(),
-      label: 'Total plays',
-      facts: _homeInsightFacts('total_plays', data),
-    });
-  }
-  if (data.listening_time_hours) {
-    cards.push({
-      id: 'listening_time_hours',
-      value: data.listening_time_hours,
-      display: String(Math.round(data.listening_time_hours)),
-      label: 'Listening time',
-      unit: 'h',
-      weekly: Array.isArray(data.weekly_activity) ? data.weekly_activity : null,
-      facts: _homeInsightFacts('listening_time_hours', data),
-    });
-  }
-
-  const top = data.top_artist;
-  if (top && top.name) {
-    cards.push({
-      id: 'top_artist',
-      value: top.play_count || 0,
-      display: top.name,
-      label: 'Top artist',
-      detail: top.play_count ? top.play_count + ' plays' : null,
-      facts: _homeInsightFacts('top_artist', data),
-    });
-  }
-  for (const artist of data.top_artists || []) {
-    if (!artist || !artist.name || !artist.play_count) continue;
-    if (top && artist.name === top.name) continue;
-    cards.push({
-      id: 'top_artists:' + artist.name,
-      value: artist.play_count,
-      display: artist.name,
-      label: 'Also playing',
-      detail: artist.play_count + ' plays',
-      facts: _homeInsightFacts('top_artists:' + artist.name, data),
-    });
-  }
-
-  const replayed = data.most_replayed;
-  if (replayed && (replayed.name || replayed.play_count)) {
-    cards.push({
-      id: 'most_replayed',
-      value: replayed.play_count || 0,
-      display: replayed.name || 'Unknown',
-      label: 'Most replayed',
-      detail: replayed.play_count ? replayed.play_count + ' plays' : null,
-    });
-  }
-  if (data.track_count) {
-    cards.push({
-      id: 'track_count',
-      value: data.track_count,
-      display: Number(data.track_count).toLocaleString(),
-      label: 'Tracks',
-      bars: (data.track_genres || []).slice(0, 4).map(g => ({ label: g.genre, value: g.count })),
-    });
-  }
-  if (data.album_count) {
-    cards.push({
-      id: 'album_count',
-      value: data.album_count,
-      display: Number(data.album_count).toLocaleString(),
-      label: 'Albums',
-    });
-  }
-  if (data.genre_breakdown && data.genre_breakdown.length) {
-    const lead = data.genre_breakdown[0];
-    cards.push({
-      id: 'genre_breakdown',
-      value: lead.count,
-      display: lead.genre,
-      label: 'Top genre',
-      bars: data.genre_breakdown.slice(0, 4).map(g => ({ label: g.genre, value: g.count })),
-    });
-  }
-  if (data.weekly_activity && data.weekly_activity.some(v => v > 0)) {
-    const total = data.weekly_activity.reduce((sum, hours) => sum + hours, 0);
-    cards.push({
-      id: 'weekly_activity',
-      value: total,
-      display: total.toFixed(1),
-      label: 'Weekly activity',
-      unit: 'h',
-      weekly: data.weekly_activity,
-      facts: _homeInsightFacts('weekly_activity', data),
-    });
-  }
-  const week = data.this_week;
-  if (week && week.total_plays) {
-    cards.push({
-      id: 'this_week',
-      value: week.total_plays,
-      display: String(week.total_plays),
-      label: 'This week',
-      detail: week.top_artist && week.top_artist.name ? week.top_artist.name : null,
-      facts: _homeInsightFacts('this_week', data),
-    });
-  }
-  if (data.recent_albums && data.recent_albums.length) {
-    const names = data.recent_albums.map(album => album.album || album.name).filter(Boolean);
-    if (names.length) {
-      cards.push({
-        id: 'recent_albums',
-        value: names.length,
-        display: String(names.length),
-        label: 'Recent albums',
-        names,
-      });
-    }
-  }
-  return cards;
-}
-
-function _homeFanLayout(count, centerIndex) {
-  if (count <= 0) return [];
-  const visible = Math.min(HOME_FAN_MAX_VISIBLE, count);
-  const half = Math.floor((visible - 1) / 2);
-  const startSlot = visible === HOME_FAN_MAX_VISIBLE ? 0 : 3 - half;
-  const items = [];
-  for (let i = 0; i < visible; i++) {
-    const cardIndex = ((centerIndex - half + i) % count + count) % count;
-    items.push({ cardIndex, slot: startSlot + i });
-  }
-  return items;
-}
+let _homeFanRequest = 0;
 
 function _homeFanWidthScale(widthPx) {
   if (!(widthPx > 0)) return 1;
-  return Math.max(0.28, Math.min(1, widthPx / 960));
+  return Math.max(0.28, Math.min(1, widthPx / 1100));
 }
 
 function _homePrefersReducedMotion() {
@@ -1132,118 +878,143 @@ function _homePrefersReducedMotion() {
   }
 }
 
-function _homeFanNumeric(card) {
-  return card.id === 'total_plays' || card.id === 'listening_time_hours'
-    || card.id === 'track_count' || card.id === 'album_count'
-    || card.id === 'weekly_activity' || card.id === 'this_week';
+function _homeFanLayout(count, centerIndex) {
+  if (count <= 0) return [];
+  const visible = Math.min(HOME_FAN_MAX_VISIBLE, count);
+  const offsets = [0, -1, 1, -2, 2].slice(0, visible);
+  return offsets
+    .map(offset => ({
+      cardIndex: ((centerIndex + offset) % count + count) % count,
+      slot: HOME_FAN_CENTER_SLOT + offset,
+    }))
+    .sort((a, b) => a.slot - b.slot);
 }
 
-function _animateHomeFanNumber(el, card, reduced) {
-  if (!el) return;
-  const formatted = card.display + (card.unit ? card.unit : '');
-  const canTime = window.performance && typeof performance.now === 'function';
-  if (reduced || !_homeFanNumeric(card) || !Number.isFinite(Number(card.value))
-      || !window.requestAnimationFrame || !canTime) {
-    el.textContent = formatted;
-    return;
-  }
-  const target = Number(card.value);
-  const started = performance.now();
-  const duration = 700;
-  const tick = (now) => {
-    const t = Math.min(1, Math.max(0, (now - started) / duration));
-    const eased = 1 - Math.pow(1 - t, 3);
-    const current = target * eased;
-    if (card.id === 'weekly_activity' || (target < 10 && !Number.isInteger(target))) {
-      el.textContent = current.toFixed(1) + (card.unit || '');
-    } else {
-      el.textContent = Math.round(current).toLocaleString() + (card.unit || '');
-    }
-    if (t < 1) window.requestAnimationFrame(tick);
-    else el.textContent = formatted;
-  };
-  window.requestAnimationFrame(tick);
+function _homeFanChart(items) {
+  const chart = h('div', { className: 'home-fan-chart' });
+  const bars = h('div', { className: 'home-fan-bars' });
+  const labels = h('div', { className: 'home-fan-labels' });
+  const max = Math.max(...items.map(item => Number(item.value) || 0), 1);
+  const many = items.length > 6;
+  items.forEach((item, index) => {
+    const value = Number(item.value) || 0;
+    const col = h('div', { className: 'home-fan-bar-col' });
+    const bar = h('div', { className: 'home-fan-bar' + (value === max ? ' is-peak' : '') });
+    bar.style.height = Math.max(4, Math.round((value / max) * 100)) + '%';
+    col.appendChild(bar);
+    bars.appendChild(col);
+    const showLabel = !many || index === 0 || index === items.length - 1 || index % 6 === 0;
+    labels.appendChild(textEl('span', showLabel ? String(item.label || '') : '', 'home-fan-bar-label'));
+  });
+  chart.appendChild(bars);
+  chart.appendChild(labels);
+  return chart;
 }
 
-function _renderHomeFanCard(card, slot, state, motion) {
-  const pos = HOME_FAN_POSITIONS[slot] || HOME_FAN_POSITIONS[3];
-  const el = h('article', {
-    className: 'home-fan-card' + (slot === 3 ? ' is-center' : ''),
+function _renderHomeFanCard(card, item, state, motion) {
+  const pos = HOME_FAN_POSITIONS[item.slot] || HOME_FAN_POSITIONS[HOME_FAN_CENTER_SLOT];
+  const isCenter = item.slot === HOME_FAN_CENTER_SLOT;
+  const sideClass = item.slot < HOME_FAN_CENTER_SLOT ? ' is-left' : ' is-right';
+  const el = h(isCenter ? 'article' : 'button', {
+    className: 'home-fan-card' + (isCenter ? ' is-center' : ' is-side' + sideClass),
     style: {
       transform: 'translateX(' + (pos.x * state.widthScale) + 'rem) translateY(' + pos.y + 'rem) rotate(' + pos.rot + 'deg) scale(' + pos.scale + ')',
       zIndex: String(pos.z),
-      animationDelay: (slot * 0.06) + 's',
+      animationDelay: (item.slot * 0.06) + 's',
     },
   });
+  if (!isCenter) el.type = 'button';
   if (!state.reduced && motion && motion.enter === 'stack') {
     el.classList.add('home-fan-spring-in');
-  } else if (!state.reduced && motion && (motion.enter === 'right' || motion.enter === 'left') && slot !== 3) {
-    const edge = motion.enter === 'right' ? 6 : 0;
-    if (slot === edge) el.classList.add(motion.enter === 'right' ? 'home-fan-from-right' : 'home-fan-from-left');
-  }
-  const value = h('div', { className: 'home-fan-value' });
-  _animateHomeFanNumber(value, card, state.reduced);
-  el.appendChild(value);
-  el.appendChild(textEl('div', card.label, 'home-fan-label'));
-  if (card.detail) el.appendChild(textEl('div', card.detail, 'home-fan-detail'));
-  if (card.names && card.names.length) {
-    for (const name of card.names) {
-      el.appendChild(textEl('div', name, 'home-fan-name'));
+  } else if (!state.reduced && motion && (motion.enter === 'right' || motion.enter === 'left')) {
+    if (item.slot === 0 || item.slot === HOME_FAN_POSITIONS.length - 1) {
+      el.classList.add(motion.enter === 'right' ? 'home-fan-from-right' : 'home-fan-from-left');
     }
   }
-  if (card.facts && card.facts.length) {
-    const facts = h('div', { className: 'home-fan-facts' });
-    for (const fact of card.facts) {
-      facts.appendChild(textEl('div', fact, 'home-fan-fact'));
-    }
-    el.appendChild(facts);
+  if (!isCenter) {
+    el.appendChild(textEl('div', card.title || '', 'home-fan-side-title'));
+    el.addEventListener('click', (event) => {
+      if (event && event.stopPropagation) event.stopPropagation();
+      state.centerIndex = item.cardIndex;
+      _paintHomeFan(state, { enter: item.slot < HOME_FAN_CENTER_SLOT ? 'left' : 'right' });
+    });
+    return el;
   }
-  if (card.bars && card.bars.length) el.appendChild(_barChart(card.bars));
-  else if (card.weekly && card.weekly.some(v => v > 0)) el.appendChild(_weeklyChart(card.weekly));
+  el.appendChild(textEl('div', card.title || '', 'home-fan-title'));
+  if (card.headline) el.appendChild(textEl('h2', card.headline, 'home-fan-headline'));
+  if (card.body) {
+    const body = h('div', { className: 'home-fan-body' });
+    String(card.body).split('\n').forEach((line) => {
+      if (line) body.appendChild(textEl('div', line, 'home-fan-body-line'));
+    });
+    el.appendChild(body);
+  }
+  if (Array.isArray(card.chart) && card.chart.length) el.appendChild(_homeFanChart(card.chart));
+  if (card.action && card.action.label) {
+    const action = h('button', { className: 'home-fan-action', type: 'button' });
+    action.textContent = '\u25b6 ' + card.action.label;
+    action.addEventListener('click', (event) => {
+      if (event && event.stopPropagation) event.stopPropagation();
+      const tracks = Array.isArray(card.action.tracks) ? card.action.tracks : [];
+      if (!tracks.length) return;
+      _closeHomeInsightFan();
+      startPlaybackFromList(tracks[0], tracks, 'insight');
+    });
+    el.appendChild(action);
+  }
   return el;
 }
 
-function _paintHomeFanDots(state) {
-  while (state.dots.firstChild) state.dots.removeChild(state.dots.firstChild);
-  if (state.cards.length <= HOME_FAN_MAX_VISIBLE) {
-    state.dots.hidden = true;
-    return;
+function _paintHomeFanControls(state) {
+  while (state.controls.firstChild) state.controls.removeChild(state.controls.firstChild);
+  const count = state.cards.length;
+  if (!count) return;
+  if (count > 1) {
+    const prevIndex = (state.centerIndex - 1 + count) % count;
+    const prev = h('button', { className: 'home-fan-nav home-fan-prev', type: 'button', 'aria-label': 'Previous card' });
+    prev.textContent = '\u2039 ' + (state.cards[prevIndex].title || '');
+    prev.addEventListener('click', (event) => {
+      if (event && event.stopPropagation) event.stopPropagation();
+      _cycleHomeInsightFan(-1);
+    });
+    state.controls.appendChild(prev);
   }
-  state.dots.hidden = false;
-  state.cards.forEach((card, index) => {
-    const dot = h('button', {
-      className: 'home-fan-dot' + (index === state.centerIndex ? ' is-active' : ''),
-      type: 'button',
-      'aria-label': card.label,
+  state.controls.appendChild(textEl('div', (state.centerIndex + 1) + ' of ' + count, 'home-fan-count'));
+  if (count > 1) {
+    const nextIndex = (state.centerIndex + 1) % count;
+    const next = h('button', { className: 'home-fan-nav home-fan-next', type: 'button', 'aria-label': 'Next card' });
+    next.textContent = (state.cards[nextIndex].title || '') + ' \u203a';
+    next.addEventListener('click', (event) => {
+      if (event && event.stopPropagation) event.stopPropagation();
+      _cycleHomeInsightFan(1);
     });
-    dot.addEventListener('click', (event) => {
-      event.stopPropagation();
-      state.centerIndex = index;
-      _paintHomeFanDeck(state, { enter: 'stack' });
-    });
-    state.dots.appendChild(dot);
-  });
+    state.controls.appendChild(next);
+  }
 }
 
-function _paintHomeFanDeck(state, motion) {
+function _paintHomeFan(state, motion) {
   while (state.deck.firstChild) state.deck.removeChild(state.deck.firstChild);
-  const layout = state.reduced
-    ? [{ cardIndex: state.centerIndex, slot: 3 }]
-    : _homeFanLayout(state.cards.length, state.centerIndex);
-  for (const item of layout) {
-    state.deck.appendChild(_renderHomeFanCard(state.cards[item.cardIndex], item.slot, state, motion));
+  for (const item of _homeFanLayout(state.cards.length, state.centerIndex)) {
+    state.deck.appendChild(_renderHomeFanCard(state.cards[item.cardIndex], item, state, motion));
   }
-  _paintHomeFanDots(state);
+  _paintHomeFanControls(state);
 }
 
 function _onHomeFanKey(event) {
+  if (!_homeFan) return;
   if (event.key === 'Escape') {
     event.preventDefault();
     _closeHomeInsightFan();
+    return;
+  }
+  if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+    event.preventDefault();
+    _cycleHomeInsightFan(event.key === 'ArrowRight' ? 1 : -1);
   }
 }
 
 function _closeHomeInsightFan() {
+  _homeFanRequest++;
   if (!_homeFan) return;
   document.removeEventListener('keydown', _onHomeFanKey);
   if (_homeFan.overlay && _homeFan.overlay.parentNode) _homeFan.overlay.remove();
@@ -1254,14 +1025,22 @@ function _cycleHomeInsightFan(delta) {
   if (!_homeFan || _homeFan.cards.length < 2) return;
   const count = _homeFan.cards.length;
   _homeFan.centerIndex = ((_homeFan.centerIndex + delta) % count + count) % count;
-  _paintHomeFanDeck(_homeFan, { enter: delta > 0 ? 'right' : 'left' });
+  _paintHomeFan(_homeFan, { enter: delta > 0 ? 'right' : 'left' });
 }
 
-function _openHomeInsightFan(data) {
-  const cards = _homeInsightCards(data);
-  if (!cards.length) return;
+async function _openHomeInsightFan(preferredId) {
   _closeHomeInsightFan();
+  const request = _homeFanRequest;
+  let cards = [];
+  try {
+    const data = await api('/home/insights');
+    cards = Array.isArray(data && data.cards) ? data.cards.slice(0, HOME_FAN_MAX_VISIBLE) : [];
+  } catch (_) {
+    cards = [];
+  }
+  if (request !== _homeFanRequest) return;
   const host = document.querySelector('.main') || document.body;
+  if (!host) return;
   const reduced = _homePrefersReducedMotion();
   const overlay = h('div', {
     className: 'home-fan-overlay' + (reduced ? ' home-fan-reduced' : ' home-fan-spring'),
@@ -1270,73 +1049,52 @@ function _openHomeInsightFan(data) {
     'aria-label': 'Listening insights',
     tabIndex: '-1',
   });
-  const back = h('button', {
-    className: 'home-fan-back',
+  const close = h('button', {
+    className: 'home-fan-close',
     type: 'button',
     'aria-label': 'Close insights',
   });
-  back.appendChild(svgIcon(ICONS.chevronLeft));
-  back.addEventListener('click', (event) => {
-    event.stopPropagation();
+  close.textContent = '\u00d7';
+  close.addEventListener('click', (event) => {
+    if (event && event.stopPropagation) event.stopPropagation();
     _closeHomeInsightFan();
   });
   const stage = h('div', { className: 'home-fan-stage' });
-  const prev = h('button', {
-    className: 'home-fan-chevron home-fan-prev',
-    type: 'button',
-    'aria-label': 'Previous insight',
-  });
-  prev.appendChild(svgIcon(ICONS.chevronLeft));
-  const next = h('button', {
-    className: 'home-fan-chevron home-fan-next',
-    type: 'button',
-    'aria-label': 'Next insight',
-  });
-  next.appendChild(svgIcon(ICONS.chevronRight));
   const deck = h('div', { className: 'home-fan-deck' });
-  const dots = h('div', { className: 'home-fan-dots' });
-  prev.addEventListener('click', (event) => {
-    event.stopPropagation();
-    _cycleHomeInsightFan(-1);
-  });
-  next.addEventListener('click', (event) => {
-    event.stopPropagation();
-    _cycleHomeInsightFan(1);
-  });
-  if (cards.length < 2) {
-    prev.hidden = true;
-    next.hidden = true;
+  const controls = h('div', { className: 'home-fan-controls' });
+  if (!cards.length) {
+    stage.classList.add('home-fan-stage-empty');
+    stage.appendChild(textEl('p', 'Play some music and this fills in.', 'home-fan-empty'));
+  } else {
+    stage.appendChild(deck);
   }
-  stage.appendChild(prev);
-  stage.appendChild(deck);
-  stage.appendChild(next);
-  overlay.appendChild(back);
+  overlay.appendChild(close);
   overlay.appendChild(stage);
-  overlay.appendChild(dots);
+  if (cards.length) overlay.appendChild(controls);
   overlay.addEventListener('click', (event) => {
-    if (event.target === overlay) _closeHomeInsightFan();
+    if (event.target === overlay || event.target === stage) _closeHomeInsightFan();
   });
+  const preferred = cards.findIndex(card => card && card.id === preferredId);
   _homeFan = {
     overlay,
     deck,
-    dots,
+    controls,
     cards,
-    centerIndex: 0,
+    centerIndex: preferred >= 0 ? preferred : 0,
     reduced,
     widthScale: _homeFanWidthScale(host.clientWidth || 0),
   };
-  _paintHomeFanDeck(_homeFan, { enter: 'stack' });
+  if (cards.length) _paintHomeFan(_homeFan, { enter: 'stack' });
   host.appendChild(overlay);
   document.addEventListener('keydown', _onHomeFanKey);
   if (overlay.focus) overlay.focus();
 }
 
-function _bindHomeDataFan(tile, data) {
-  tile._homeData = data;
+function _bindHomeDataFan(tile, preferredId) {
   tile.addEventListener('click', (event) => {
     const target = event.target;
     if (target && target.closest && target.closest('.bento-on-repeat')) return;
-    _openHomeInsightFan(tile._homeData || data);
+    _openHomeInsightFan(preferredId);
   });
   a11yClick(tile);
 }
