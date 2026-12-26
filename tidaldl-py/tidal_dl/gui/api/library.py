@@ -160,7 +160,7 @@ def _library_row_under_roots(path: str) -> bool:
 
 def _library_path_storage_offline(path: str, roots: list[str] | None = None) -> bool:
     """True when *path* is a library row whose configured folder is offline."""
-    from tidal_dl.helper.library_scanner import music_root_offline, path_under_music_roots
+    from tidal_dl.helper.library_scanner import music_root_online, path_under_music_roots
 
     stored = _exact_scanned_path(path)
     if stored is None:
@@ -170,22 +170,26 @@ def _library_path_storage_offline(path: str, roots: list[str] | None = None) -> 
     for root in roots:
         root_path = Path(root)
         if path_under_music_roots(stored, [root_path]):
-            return music_root_offline(root_path, library_db())
+            return not music_root_online(root_path, library_db)
     return False
 
 
 @router.get("/library/storage")
-def library_storage() -> dict:
+async def library_storage() -> dict:
     """Return each configured music folder and whether it is reachable."""
-    from tidal_dl.helper.library_scanner import music_root_offline
+    import asyncio
 
-    db = library_db()
-    return {
-        "folders": [
-            {"path": str(root), "online": not music_root_offline(root, db)}
-            for root in configured_music_roots(Settings)
-        ]
-    }
+    from tidal_dl.helper.library_scanner import StorageTimeoutError, music_root_online, run_storage_io
+
+    async def _folder(root: Path) -> dict:
+        try:
+            online = await run_storage_io(music_root_online, root, library_db)
+        except StorageTimeoutError:
+            online = False
+        return {"path": str(root), "online": online}
+
+    roots = configured_music_roots(Settings)
+    return {"folders": list(await asyncio.gather(*(_folder(root) for root in roots)))}
 
 
 def playback_resolved_path(path: str) -> str | None:
@@ -543,7 +547,6 @@ def _art_cache_key(path: str) -> str:
     return hashlib.md5(path.encode()).hexdigest() + ".jpg"
 
 
-@router.get("/library/art")
 def library_art(path: str = Query(..., description="Absolute path to audio file")):
     """Extract and serve embedded album art from a local audio file. Disk-cached."""
     from fastapi import HTTPException
@@ -555,6 +558,9 @@ def library_art(path: str = Query(..., description="Absolute path to audio file"
     allowed = [str(Path(settings.data.download_base_path).expanduser())]
     if settings.data.scan_paths:
         allowed.extend(str(Path(p.strip()).expanduser()) for p in settings.data.scan_paths.split(",") if p.strip())
+
+    if _library_path_storage_offline(path, allowed):
+        return Response(content=_NO_ART_PNG, media_type="image/png")
 
     healed = apply_playback_layout_heal(path)
     if healed:
@@ -602,6 +608,19 @@ def library_art(path: str = Query(..., description="Absolute path to audio file"
     if row and row.get("art_available") is None:
         db.set_art_available(row["path"], False)
     return Response(content=_NO_ART_PNG, media_type="image/png")
+
+
+@router.get("/library/art")
+async def library_art_route(path: str = Query(..., description="Absolute path to audio file")):
+    """Serve album art; a hung music folder yields no cover within the time limit."""
+    from fastapi.responses import Response
+
+    from tidal_dl.helper.library_scanner import StorageTimeoutError, run_storage_io
+
+    try:
+        return await run_storage_io(library_art, path)
+    except StorageTimeoutError:
+        return Response(content=_NO_ART_PNG, media_type="image/png")
 
 
 @router.get("/library")
