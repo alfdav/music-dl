@@ -123,6 +123,29 @@ class TestFindDuplicateGroups:
         assert _count_cleanable_duplicates(groups) == 1
         assert len(_cleanable_paths(groups)) == 1
 
+    def test_phase1_batches_rows_into_one_query(self, db):
+        for i in range(5):
+            for prefix in ("Artist - Album", "Artist/Album"):
+                db.record(
+                    f"/music/{prefix}/{i:02d}.flac", status="tagged",
+                    isrc=f"US{i}", artist="Artist", title=f"Song {i}",
+                    album="Album", duration=200, quality="44100Hz/16bit",
+                    fmt="FLAC", codec="flac",
+                )
+        db.commit()
+        statements: list[str] = []
+        db._conn.set_trace_callback(statements.append)
+        try:
+            groups = _find_duplicate_groups(db)
+        finally:
+            db._conn.set_trace_callback(None)
+        assert sorted(g["key"] for g in groups) == [
+            f"isrc:US{i}|Album" for i in range(5)
+        ]
+        assert all(len(g["duplicates"]) == 1 for g in groups)
+        # Keys + one batched row fetch + ISRC-less fallback; no per-group query.
+        assert len([s for s in statements if "FROM scanned" in s]) == 3
+
     def test_recycle_copy_of_live_is_extra(self, db):
         live = "/music/Artist/Album/01.flac"
         trash = "/music/#recycle/Artist/Album/01.flac"

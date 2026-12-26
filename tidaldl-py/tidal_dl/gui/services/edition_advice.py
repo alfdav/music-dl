@@ -138,11 +138,12 @@ def preview_group(db, group: dict) -> dict[str, dict[str, Any]]:
     extras = group.get("duplicates") or []
     keeper_path = group["keeper"]["path"]
     keeper_row = db.get(keeper_path)
+    extra_rows = db.get_many([extra["path"] for extra in extras])
     pairs_by_path: dict[str, dict] = {}
     advice: dict[str, dict[str, Any]] = {}
     for extra in extras:
         extra_path = extra["path"]
-        extra_row = db.get(extra_path)
+        extra_row = extra_rows.get(extra_path)
         pair = _lookup_pair(
             db, keeper_path, keeper_row, extra_path, extra_row, accept_error=True
         )
@@ -205,12 +206,13 @@ def score_group(db, group: dict, *, force: bool = False) -> dict[str, Any]:
             futures = {
                 pool.submit(edition_advice_adapter.score_pair, item_a, _item_from_row(extra_row)): (
                     extra_path,
+                    extra_row,
                     fp_b,
                 )
                 for extra_path, extra_row, fp_b in to_score
             }
             for future in as_completed(futures):
-                extra_path, fp_b = futures[future]
+                extra_path, extra_row, fp_b = futures[future]
                 try:
                     raw = future.result()
                     db.upsert_edition_advice(
