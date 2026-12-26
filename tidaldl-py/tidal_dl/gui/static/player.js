@@ -3806,7 +3806,7 @@ function _sidecarWaitThenReload() {
 
 // ── Updater ──────────────────────────────────────────────────────────────────
 
-const _updater = { state: null, settingsEl: null, webUpdate: null };
+const _updater = { state: null, settingsEl: null, webUpdate: null, laterVersion: null, toastEl: null };
 
 function _isTauri() {
   return !!(window.__TAURI__ || window.__TAURI_INTERNALS__);
@@ -3841,7 +3841,51 @@ function _onUpdaterState(us) {
   const normalized = _normalizeUpdaterState(us);
   _updater.state = normalized;
   _renderUpdaterIndicator(normalized);
+  _renderDesktopUpdateToast(normalized);
   if (_updater.settingsEl) renderUpdaterSettings(_updater.settingsEl, normalized);
+}
+
+function _desktopUpdatePrompt(us, laterVersion) {
+  if (!us) return null;
+  const version = us.available_version || '';
+  let prompt = null;
+  if (us.status === 'ready_to_install') {
+    prompt = { version, text: 'v' + version + ' is ready to install', action: 'Restart & Install' };
+  } else if (us.status === 'error' && (us.error_message || '').startsWith('Install failed:')) {
+    prompt = { version, text: us.error_message, action: 'Try Again' };
+  }
+  if (!prompt) return null;
+  if (version && version === laterVersion) return null;
+  return prompt;
+}
+
+function _renderDesktopUpdateToast(us) {
+  const prompt = _desktopUpdatePrompt(us, _updater.laterVersion);
+  if (_updater.toastEl) {
+    _updater.toastEl.remove();
+    _updater.toastEl = null;
+  }
+  if (!prompt) return;
+
+  const t = h('div', { className: 'toast toast-update' });
+  t.appendChild(textEl('span', prompt.text, ''));
+  const installBtn = h('button', { className: 'toast-update-link', type: 'button' });
+  installBtn.textContent = prompt.action;
+  installBtn.addEventListener('click', e => {
+    e.stopPropagation();
+    installUpdate();
+  });
+  t.appendChild(installBtn);
+  const laterBtn = h('button', { className: 'toast-update-dismiss', type: 'button' });
+  laterBtn.textContent = 'Later';
+  laterBtn.addEventListener('click', () => {
+    _updater.laterVersion = prompt.version || null;
+    t.remove();
+    if (_updater.toastEl === t) _updater.toastEl = null;
+  });
+  t.appendChild(laterBtn);
+  toastSticky(t);
+  _updater.toastEl = t;
 }
 
 function initUpdater() {
@@ -3861,7 +3905,15 @@ function checkForUpdates() {
 
 function installUpdate() {
   if (!_hasTauriApi()) return;
+  // The app restarts without a page unload event, so save the queue and
+  // position now so the next start resumes at the same song and second.
+  _updater.laterVersion = null;
+  _savePosition();
+  _saveQueue();
   _tauriInvoke('install_update').then(_onUpdaterState).catch(e => {
+    // The failed state event already shows a persistent message for install
+    // failures, so only toast other errors.
+    if (String(e).startsWith('Install failed:')) return;
     toast('Install failed: ' + e, 'error');
   });
 }
@@ -3926,8 +3978,9 @@ function renderUpdaterSettings(container, us) {
   btn.onclick = () => { if (!busy) checkForUpdates(); };
   actions.appendChild(btn);
 
-  if (us.status === 'ready_to_install') {
-    const installBtn = h('button', { className: 'updater-btn-install', type: 'button' }, 'Restart & Install');
+  const installFailed = us.status === 'error' && (us.error_message || '').startsWith('Install failed:');
+  if (us.status === 'ready_to_install' || installFailed) {
+    const installBtn = h('button', { className: 'updater-btn-install', type: 'button' }, installFailed ? 'Try Again' : 'Restart & Install');
     installBtn.onclick = () => installUpdate();
     actions.appendChild(installBtn);
   }
