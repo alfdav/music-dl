@@ -64,7 +64,7 @@ function _playableLocalPathForTest(track) {
 }
 
 function loadPlayTrack(audio, state, opts = {}) {
-  const functionSource = playerSource.split('function playTrack(track, startAt) {')[1]
+  const functionSource = playerSource.split('function playTrack(track, startAt, source) {')[1]
     .split('\nfunction updateNowPlaying(track) {')[0];
 
   if (!functionSource) throw new Error('playTrack function not found');
@@ -76,6 +76,9 @@ function loadPlayTrack(audio, state, opts = {}) {
     '_currentTrackLocalPath',
     '_playableLocalPath',
     '_resetPlayCount',
+    '_playCountTrack',
+    '_cancelStorageWait',
+    '_startStallWatch',
     '_recordRecentlyPlayed',
     'toast',
     'updatePlayButton',
@@ -86,8 +89,9 @@ function loadPlayTrack(audio, state, opts = {}) {
     'highlightPlayingTrack',
     'updatePlayerHeart',
     '_saveQueue',
-    `let _lastPlaybackTime = 0;\nfunction playTrack(track, startAt) {${functionSource}\nreturn playTrack;`,
-  )(audio, state, track => track?.local_path || track?.path || null, _playableLocalPathForTest, noop, noop, noop, opts.updatePlayButton || noop, noop, noop, noop, noop, noop, noop, noop);
+    '_finishPlay',
+    `let _lastPlaybackTime = 0;\nfunction playTrack(track, startAt, source) {${functionSource}\nreturn playTrack;`,
+  )(audio, state, track => track?.local_path || track?.path || null, _playableLocalPathForTest, opts.resetPlayCount || noop, opts.playCountTrack || null, opts.cancelStorageWait || noop, opts.startStallWatch || noop, noop, noop, opts.updatePlayButton || noop, noop, noop, noop, noop, noop, noop, noop, opts.finishPlay || noop);
 }
 
 function loadPreloadNext(state) {
@@ -171,6 +175,8 @@ function loadPlayButtonHandler(audio, state, playTrack, opts = {}) {
     'playTrack',
     'updatePlayButton',
     '_lastPlaybackTime',
+    '_storageWait',
+    '_cancelStorageWait',
     `function _togglePlayback() {${functionSource}\nreturn _togglePlayback;`,
   )(
     audio,
@@ -179,6 +185,8 @@ function loadPlayButtonHandler(audio, state, playTrack, opts = {}) {
     playTrack,
     opts.updatePlayButton || (() => {}),
     opts.lastPlaybackTime || 0,
+    opts.storageWait || null,
+    opts.cancelStorageWait || (() => {}),
   );
 }
 
@@ -202,8 +210,9 @@ function loadMediaSessionHandlers({ btnPlay, btnPrev, btnNext, audio, state }) {
     'audio',
     'state',
     'handlers',
+    '_cancelStorageWait',
     block[0],
-  )(navigator, btnPlay, btnPrev, btnNext, audio, state, handlers);
+  )(navigator, btnPlay, btnPrev, btnNext, audio, state, handlers, () => {});
 
   return handlers;
 }
@@ -262,7 +271,7 @@ function loadUpgradeQualityJump(qualityTitle) {
   )(qualityTitle);
 }
 
-function loadWebUpdateCheck(updater, response, renderPanel) {
+function loadWebUpdateCheck(updater, response, renderPanel, extras = {}) {
   const helperSource = playerSource.match(
     /function _checkWebUpdate\(\) \{[\s\S]*?\n\}/,
   );
@@ -285,14 +294,14 @@ function loadWebUpdateCheck(updater, response, renderPanel) {
   )(
     updater,
     () => Promise.resolve(response),
-    { querySelector: () => null },
+    extras.document || { querySelector: () => null },
     () => false,
     renderPanel,
     noop,
-    noop,
-    noop,
-    noop,
-    noop,
+    extras.h || noop,
+    extras.textEl || noop,
+    extras._openExternal || noop,
+    extras.toastSticky || noop,
   );
 }
 
@@ -336,18 +345,32 @@ function loadPlaybackStatusEvents(state, sessionStorage, refreshTidalStatus, ext
     'sessionStorage',
     '_refreshTidalStatus',
     'toast',
+    'toastSticky',
+    'textEl',
     'updatePlayButton',
     'setWaveformPlaying',
     'playTrack',
     'setTimeout',
+    'clearTimeout',
     'api',
     'fetch',
     '_currentTrackLocalPath',
+    '_lastPlaybackTime',
+    'Date',
+    'triggerLogin',
     `${sessionHelpers}\n${eventSource[0]}\nreturn audio.handlers;`,
   )(
     audio, state, document, sessionStorage, refreshTidalStatus,
-    extras.toast || (() => {}), () => {}, () => {}, playTrack, extras.setTimeout || (() => {}),
-    api, fetchFn, localPath,
+    extras.toast || (() => {}), extras.toastSticky || (() => ({ remove: () => {} })),
+    extras.textEl || ((tag, text, className) => ({
+      tag, text, className, remove: () => {},
+      appendChild(child) { this.child = child; },
+      addEventListener(name, fn) { this['on' + name] = fn; },
+    })),
+    () => {}, () => {}, playTrack, extras.setTimeout || (() => {}),
+    extras.clearTimeout || (() => {}), api, fetchFn, localPath,
+    extras.lastPlaybackTime || 0, extras.Date || Date,
+    extras.triggerLogin || (() => {}),
   );
 
   return { events: audio.handlers, audio };
@@ -375,6 +398,7 @@ function loadLoginSuccessHandler(deps = {}) {
 
   return new Function(
     '_setRemotePlaybackUnavailable',
+    '_clearNeedsAttentionToast',
     'refreshStatusLights',
     '_checkErrorBanners',
     '_refreshSearchAfterLogin',
@@ -384,6 +408,7 @@ function loadLoginSuccessHandler(deps = {}) {
     `${helperSource[0]}\nreturn _handleLoginSuccess;`,
   )(
     deps.clearRemote || (() => {}),
+    deps.clearNeedsAttentionToast || (() => {}),
     deps.refreshStatusLights || (() => {}),
     deps.checkBanners || (async () => {}),
     deps.refreshSearch || (async () => {}),
@@ -451,6 +476,89 @@ function loadRecentSync(recentlyPlayed, api) {
     track => track.id || track.path || track.local_path || '',
     () => {},
     { warn: () => {} },
+  );
+}
+
+function makePlayStore() {
+  const data = {};
+  return {
+    getItem: key => (key in data ? data[key] : null),
+    setItem: (key, value) => { data[key] = String(value); },
+  };
+}
+
+function loadPlayLogging(opts = {}) {
+  const start = playerSource.indexOf('let _playCountLogged = false;');
+  const end = playerSource.indexOf('function _tickPlayCount()');
+  if (start < 0 || end < 0) throw new Error('play logging helpers not found');
+
+  const store = opts.localStorage || makePlayStore();
+  let uuidSeq = 0;
+  const cryptoStub = opts.crypto || { randomUUID: () => `uuid-${++uuidSeq}` };
+  let secret = 'secret-1';
+  const audioStub = opts.audio || { played: { length: 0 } };
+  const stateStub = opts.state || { queueSource: 'other', shuffle: false };
+  const log = new Function(
+    'fetch',
+    'localStorage',
+    'crypto',
+    'ensureUiSecret',
+    'refreshCsrfToken',
+    'Date',
+    'audio',
+    'state',
+    'CSRF_TOKEN',
+    '_cookieUiSecret',
+    `${playerSource.slice(start, end)}
+     return {
+       _resetPlayCount, _logPlayEvent, _playPayload, _readPendingPlays, _flushPendingPlays,
+       _finishPlay, _skipPayload,
+       _setPlayFailed: value => { _playFailed = value; },
+     };`,
+  )(
+    opts.fetch || (async () => ({ ok: true, status: 204 })),
+    store,
+    cryptoStub,
+    async () => secret,
+    async () => { secret = 'secret-2'; return secret; },
+    { now: () => (opts.now || 1700000000) * 1000 },
+    audioStub,
+    stateStub,
+    opts.csrfToken || '',
+    opts.cookieUiSecret || (() => ''),
+  );
+  return { ...log, store, audio: audioStub, state: stateStub };
+}
+
+function loadEndedHandler(deps = {}) {
+  const start = playerSource.indexOf("audio.addEventListener('ended', () => {");
+  const end = playerSource.indexOf("\n\naudio.addEventListener('pause'", start);
+  if (start < 0 || end < 0) throw new Error('ended handler not found');
+  const block = playerSource.slice(start, end);
+  const arrow = block.slice(block.indexOf('() => {'), block.lastIndexOf(');'));
+  return new Function(
+    'state',
+    '_playCountTrack',
+    '_logPlayEvent',
+    '_finishPlay',
+    'playTrack',
+    'btnNext',
+    'updatePlayButton',
+    'progressFill',
+    'timeElapsed',
+    'localStorage',
+    `return ${arrow};`,
+  )(
+    deps.state || { queue: [], queueIndex: 0, repeat: 'off', playing: true },
+    deps.playCountTrack || null,
+    deps.logPlayEvent || (() => {}),
+    deps.finishPlay || (() => {}),
+    deps.playTrack || (() => {}),
+    deps.btnNext || { click: () => {} },
+    deps.updatePlayButton || (() => {}),
+    deps.progressFill || { style: {} },
+    deps.timeElapsed || { textContent: '' },
+    deps.localStorage || makePlayStore(),
   );
 }
 
@@ -528,6 +636,213 @@ describe('web update decisions', () => {
 
     expect(updater.webUpdate).toBe(response);
     expect(renderedWith).toBe(settingsEl);
+  });
+
+  test('browser update message keeps the View button', async () => {
+    const updater = { settingsEl: null, webUpdate: null };
+    const response = {
+      current_version: '1.6.9',
+      latest_version: '1.7.0',
+      update_available: true,
+      release_url: 'https://example.test/releases/v1.7.0',
+    };
+    const shown = [];
+    let openedUrl = null;
+    const check = loadWebUpdateCheck(updater, response, () => {}, {
+      h: makeFakeEl,
+      textEl: makeFakeTextEl,
+      toastSticky: el => { shown.push(el); return el; },
+      _openExternal: url => { openedUrl = url; },
+    });
+
+    await check();
+
+    expect(shown).toHaveLength(1);
+    const labels = shown[0].children.filter(c => c.tag === 'button').map(b => b.textContent);
+    expect(labels).toEqual(['View', '\u00d7']);
+    shown[0].children.find(c => c.textContent === 'View').click();
+    expect(openedUrl).toBe('https://example.test/releases/v1.7.0');
+  });
+});
+
+function makeFakeEl(tag, attrs = {}) {
+  return {
+    tag,
+    className: attrs.className || '',
+    textContent: '',
+    children: [],
+    listeners: {},
+    removed: false,
+    appendChild(child) { this.children.push(child); return child; },
+    addEventListener(type, fn) { this.listeners[type] = fn; },
+    remove() { this.removed = true; },
+    click(ev) {
+      if (this.listeners.click) this.listeners.click(ev || { stopPropagation() {} });
+    },
+  };
+}
+
+function makeFakeTextEl(tag, text, className) {
+  const el = makeFakeEl(tag, { className });
+  el.textContent = text;
+  return el;
+}
+
+function loadDesktopUpdateToast(updater, installUpdate) {
+  const helperSource = playerSource.match(
+    /function _desktopUpdatePrompt\(us, laterVersion\) \{[\s\S]*?\n\}\n\nfunction _renderDesktopUpdateToast\(us\) \{[\s\S]*?\n\}/,
+  );
+  if (!helperSource) throw new Error('Desktop update toast helpers not found');
+
+  const shown = [];
+  const render = new Function(
+    '_updater',
+    'h',
+    'textEl',
+    'toastSticky',
+    'installUpdate',
+    `${helperSource[0]}\nreturn _renderDesktopUpdateToast;`,
+  )(
+    updater,
+    makeFakeEl,
+    makeFakeTextEl,
+    el => { shown.push(el); return el; },
+    installUpdate,
+  );
+  return { render, shown };
+}
+
+function loadInstallUpdate(updater, deps = {}) {
+  const helperSource = playerSource.match(/function installUpdate\(\) \{[\s\S]*?\n\}/);
+  if (!helperSource) throw new Error('installUpdate helper not found');
+
+  return new Function(
+    '_updater',
+    '_hasTauriApi',
+    '_savePosition',
+    '_saveQueue',
+    '_tauriInvoke',
+    '_onUpdaterState',
+    'toast',
+    `${helperSource[0]}\nreturn installUpdate;`,
+  )(
+    updater,
+    deps._hasTauriApi || (() => true),
+    deps._savePosition || (() => {}),
+    deps._saveQueue || (() => {}),
+    deps._tauriInvoke || (() => Promise.resolve()),
+    deps._onUpdaterState || (() => {}),
+    deps.toast || (() => {}),
+  );
+}
+
+describe('desktop update message', () => {
+  const ready = {
+    status: 'ready_to_install',
+    available_version: '2.4.0',
+    error_message: '',
+  };
+
+  test('ready update shows Restart & Install and Later', () => {
+    const updater = { laterVersion: null, toastEl: null };
+    let installs = 0;
+    const { render, shown } = loadDesktopUpdateToast(updater, () => { installs += 1; });
+
+    render(ready);
+
+    expect(shown).toHaveLength(1);
+    expect(shown[0].className).toContain('toast-update');
+    const buttons = shown[0].children.filter(c => c.tag === 'button');
+    expect(buttons.map(b => b.textContent)).toEqual(['Restart & Install', 'Later']);
+    buttons[0].click();
+    expect(installs).toBe(1);
+  });
+
+  test('Later hides the message until the next version or next start', () => {
+    const updater = { laterVersion: null, toastEl: null };
+    const { render, shown } = loadDesktopUpdateToast(updater, () => {});
+
+    render(ready);
+    shown[0].children.find(c => c.textContent === 'Later').click();
+    expect(updater.laterVersion).toBe('2.4.0');
+    expect(shown[0].removed).toBe(true);
+
+    render(ready);
+    expect(shown).toHaveLength(1);
+
+    render({ ...ready, available_version: '2.5.0' });
+    expect(shown).toHaveLength(2);
+
+    // Next start: a fresh updater has no remembered version.
+    const nextStart = { laterVersion: null, toastEl: null };
+    const restarted = loadDesktopUpdateToast(nextStart, () => {});
+    restarted.render(ready);
+    expect(restarted.shown).toHaveLength(1);
+  });
+
+  test('failed install says so and offers Try Again', () => {
+    const updater = { laterVersion: null, toastEl: null };
+    let installs = 0;
+    const { render, shown } = loadDesktopUpdateToast(updater, () => { installs += 1; });
+
+    render({
+      status: 'error',
+      available_version: '2.4.0',
+      error_message: 'Install failed: permission denied',
+    });
+
+    expect(shown).toHaveLength(1);
+    expect(shown[0].children[0].textContent).toBe('Install failed: permission denied');
+    const buttons = shown[0].children.filter(c => c.tag === 'button');
+    expect(buttons.map(b => b.textContent)).toEqual(['Try Again', 'Later']);
+    buttons[0].click();
+    expect(installs).toBe(1);
+  });
+
+  test('other errors and states show no message', () => {
+    const updater = { laterVersion: null, toastEl: null };
+    const { render, shown } = loadDesktopUpdateToast(updater, () => {});
+
+    render({ status: 'error', available_version: '2.4.0', error_message: 'Download failed: timeout' });
+    render({ status: 'downloading', available_version: '2.4.0', error_message: '' });
+    render({ status: 'up_to_date', available_version: '', error_message: '' });
+
+    expect(shown).toHaveLength(0);
+  });
+
+  test('install saves queue and position before invoking install', () => {
+    const updater = { laterVersion: '2.4.0', toastEl: null };
+    const calls = [];
+    const install = loadInstallUpdate(updater, {
+      _savePosition: () => calls.push('savePosition'),
+      _saveQueue: () => calls.push('saveQueue'),
+      _tauriInvoke: cmd => { calls.push(cmd); return Promise.resolve(); },
+    });
+
+    install();
+
+    expect(calls).toEqual(['savePosition', 'saveQueue', 'install_update']);
+    expect(updater.laterVersion).toBe(null);
+  });
+
+  test('failed install state event replaces the catch toast', async () => {
+    const updater = { laterVersion: null, toastEl: null };
+    const toasts = [];
+    const makeInstall = rejection => loadInstallUpdate(updater, {
+      _tauriInvoke: () => Promise.reject(rejection),
+      toast: (msg, type) => toasts.push([msg, type]),
+    });
+
+    makeInstall('Install failed: permission denied')();
+    makeInstall('No staged update available')();
+    await new Promise(resolve => setTimeout(resolve, 0));
+
+    expect(toasts).toEqual([['Install failed: No staged update available', 'error']]);
+  });
+
+  test('only the install buttons call installUpdate', () => {
+    const calls = playerSource.match(/(?<!function )installUpdate\(\)/g) || [];
+    expect(calls).toHaveLength(2);
   });
 });
 
@@ -983,6 +1298,7 @@ describe('local playback decisions', () => {
     const calls = [];
     const handleLoginSuccess = loadLoginSuccessHandler({
       clearRemote: value => calls.push(['clearRemote', value]),
+      clearNeedsAttentionToast: () => calls.push(['clearNeedsAttentionToast']),
       refreshStatusLights: () => calls.push(['refreshStatusLights']),
       checkBanners: async () => calls.push(['checkBanners']),
       refreshSearch: async () => calls.push(['refreshSearch']),
@@ -992,6 +1308,7 @@ describe('local playback decisions', () => {
     await handleLoginSuccess();
 
     expect(calls[0]).toEqual(['clearRemote', false]);
+    expect(calls[1]).toEqual(['clearNeedsAttentionToast']);
   });
 
   test('refresh helper updates sidebar and open settings auth status', () => {
@@ -1010,7 +1327,7 @@ describe('local playback decisions', () => {
     expect(calls).toEqual(['sidebar', settingsAuth]);
   });
 
-  test('remote media events refresh status while local events leave it unchanged', () => {
+  test('remote media events refresh status while local events leave it unchanged', async () => {
     const storage = new Map();
     const sessionStorage = {
       getItem: key => storage.get(key) || null,
@@ -1022,6 +1339,7 @@ describe('local playback decisions', () => {
     const remote = loadPlaybackStatusEvents(remoteState, sessionStorage, () => refreshCalls.push('refresh'));
 
     remote.events.error();
+    await flushAsync();
     expect(storage.get('remotePlaybackUnavailable')).toBe('true');
     expect(refreshCalls).toEqual(['refresh']);
     expect(loadTidalStatusHelpers(sessionStorage)._tidalStatusPresentation({
@@ -1222,6 +1540,406 @@ describe('local playback decisions', () => {
     expect(playCalls).toEqual([next]);
     expect(state.queueIndex).toBe(1);
     expect(toasts.some((msg) => String(msg).includes('unavailable'))).toBe(true);
+  });
+
+  function makeStorageWaitHarness(extras = {}) {
+    const sessionStorage = {
+      getItem: () => null,
+      setItem: () => {},
+      removeItem: () => {},
+    };
+    const track = { is_local: true, name: 'Song', local_path: '/music/folder-a/song.wav' };
+    const next = { is_local: true, name: 'Next', local_path: '/music/folder-a/next.wav' };
+    const state = { playing: true, queue: [track, next], queueIndex: 0 };
+    const timers = [];
+    const messages = [];
+    const playCalls = [];
+    const apiCalls = [];
+    const folders = extras.folders || [{ path: '/music/folder-a', online: extras.online || false }];
+    let now = extras.now || 0;
+    const loaded = loadPlaybackStatusEvents(state, sessionStorage, () => {}, {
+      playTrack: (item, startAt) => playCalls.push([item, startAt]),
+      api: async (path) => {
+        apiCalls.push(path);
+        return { folders };
+      },
+      fetch: async () => ({ status: 503 }),
+      toastSticky: (el) => {
+        const entry = { el, removed: false };
+        messages.push(entry);
+        el.remove = () => { entry.removed = true; };
+        return el;
+      },
+      setTimeout: (fn, ms) => {
+        const timer = { fn, ms, cleared: false, ran: false };
+        timers.push(timer);
+        return timer;
+      },
+      clearTimeout: (timer) => { if (timer) timer.cleared = true; },
+      lastPlaybackTime: extras.lastPlaybackTime || 0,
+      Date: { now: () => now },
+    });
+    return {
+      loaded, state, track, next, timers, messages, playCalls, apiCalls,
+      setOnline: (value) => { folders.forEach((f) => { f.online = value; }); },
+      advance: (ms) => { now += ms; },
+      pendingTimers: () => timers.filter((t) => !t.cleared && !t.ran),
+      runTimer: async () => {
+        const timer = timers.filter((t) => !t.cleared && !t.ran).pop();
+        if (!timer) throw new Error('no timer to run');
+        timer.ran = true;
+        timer.fn();
+        for (let i = 0; i < 5; i++) await new Promise((resolve) => setTimeout(resolve, 0));
+      },
+    };
+  }
+
+  async function flushAsync() {
+    for (let i = 0; i < 5; i++) await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+
+  test('storage_offline waits on the same song and resumes at the remembered second', async () => {
+    const h = makeStorageWaitHarness({ lastPlaybackTime: 42 });
+    h.loaded.events.error();
+    await flushAsync();
+
+    expect(h.playCalls).toEqual([]);
+    expect(h.state.queueIndex).toBe(0);
+    expect(h.state.playing).toBe(false);
+    expect(h.messages).toHaveLength(1);
+    expect(h.messages[0].el.text).toBe('Music folder is offline. Waiting for it to come back.');
+
+    await h.runTimer();
+    await h.runTimer();
+    await h.runTimer();
+    await h.runTimer();
+    expect(h.timers.map((t) => t.ms)).toEqual([2000, 4000, 8000, 15000, 15000]);
+    expect(h.playCalls).toEqual([]);
+
+    h.setOnline(true);
+    await h.runTimer();
+
+    expect(h.apiCalls.every((path) => path === '/library/storage')).toBe(true);
+    expect(h.messages[0].removed).toBe(true);
+    expect(h.playCalls).toEqual([[h.track, 42]]);
+  });
+
+  test('storage wait stops asking after 10 minutes and stays paused', async () => {
+    const h = makeStorageWaitHarness({ lastPlaybackTime: 30 });
+    h.loaded.events.error();
+    await flushAsync();
+    expect(h.timers).toHaveLength(1);
+
+    let elapsed = 0;
+    while (h.pendingTimers().length > 0 && elapsed < 11 * 60 * 1000) {
+      const timer = h.pendingTimers()[h.pendingTimers().length - 1];
+      h.advance(timer.ms);
+      elapsed += timer.ms;
+      await h.runTimer();
+    }
+
+    expect(h.apiCalls.length).toBeGreaterThan(0);
+    expect(h.messages[0].removed).toBe(true);
+    expect(h.state.playing).toBe(false);
+    expect(h.pendingTimers()).toHaveLength(0);
+    expect(h.playCalls).toEqual([]);
+  });
+
+  test('storage wait follows only the folder that holds the song', async () => {
+    const h = makeStorageWaitHarness({
+      lastPlaybackTime: 12,
+      folders: [
+        { path: '/music/folder-a', online: false },
+        { path: '/music/folder-b', online: true },
+      ],
+    });
+    h.state.queue[0].local_path = '/music/folder-b/song.wav';
+    h.loaded.events.error();
+    await flushAsync();
+    expect(h.messages).toHaveLength(1);
+
+    await h.runTimer();
+
+    expect(h.messages[0].removed).toBe(true);
+    expect(h.playCalls).toEqual([[h.state.queue[0], 12]]);
+  });
+
+  test('a song on an offline folder waits while another folder is online', async () => {
+    const h = makeStorageWaitHarness({
+      lastPlaybackTime: 9,
+      folders: [
+        { path: '/music/folder-a', online: false },
+        { path: '/music/folder-b', online: true },
+      ],
+    });
+    h.loaded.events.error();
+    await flushAsync();
+
+    await h.runTimer();
+
+    expect(h.playCalls).toEqual([]);
+    expect(h.messages).toHaveLength(1);
+    expect(h.messages[0].removed).toBe(false);
+  });
+
+  test('play during the storage wait starts at the remembered second', () => {
+    const current = { name: 'Waiting', is_local: true, local_path: '/music/wait.flac' };
+    const state = { playing: false, queue: [current], queueIndex: 0 };
+    const started = [];
+    let cancelled = 0;
+    const clickPlay = loadPlayButtonHandler(
+      { src: '/api/playback/local?path=%2Fmusic%2Fwait.flac', pause: () => {} },
+      state,
+      (track, startAt) => started.push([track, startAt]),
+      {
+        lastPlaybackTime: 0,
+        storageWait: { token: 1, track: current, resumeAt: 58 },
+        cancelStorageWait: () => { cancelled++; },
+      },
+    );
+
+    clickPlay();
+
+    expect(cancelled).toBe(1);
+    expect(started).toEqual([[current, 58]]);
+  });
+
+  test('explicit pause cancels the storage wait but the internal pause does not', () => {
+    const match = playerSource.match(/audio\.addEventListener\('pause', \(\) => \{[\s\S]*?\n\}\);/);
+    if (!match) throw new Error('pause handler not found');
+    const state = { playing: true };
+    const handlers = {};
+    const calls = [];
+    const audio = { addEventListener: (name, fn) => { handlers[name] = fn; } };
+    const api = new Function(
+      'audio', 'state', 'document', 'updatePlayButton', 'setWaveformPlaying',
+      '_stopStallWatch', '_cancelStorageWait',
+      `let _playCountLastTime = null;\nlet _storageWaitInternalPause = false;\n${match[0]}\nreturn { setInternalPause: (v) => { _storageWaitInternalPause = v; } };`,
+    )(
+      audio, state, { querySelectorAll: () => [] }, () => {}, () => {}, () => {},
+      () => calls.push('cancel'),
+    );
+
+    api.setInternalPause(true);
+    handlers.pause();
+    expect(calls).toEqual([]);
+
+    handlers.pause();
+    expect(calls).toEqual(['cancel']);
+  });
+
+  test('starting another song cancels the storage wait', () => {
+    const audio = {
+      src: '',
+      muted: false,
+      pause: () => {},
+      addEventListener: () => {},
+      load: () => {},
+    };
+    let cancelled = 0;
+    const playTrack = loadPlayTrack(audio, { playing: false }, {
+      cancelStorageWait: () => { cancelled++; },
+    });
+
+    playTrack({ is_local: true, local_path: '/music/other.flac' });
+
+    expect(cancelled).toBe(1);
+  });
+
+  test('Next cancels the storage wait through playTrack', () => {
+    expect(playerSource).toMatch(
+      /btnNext\.addEventListener\('click', \(\) => \{[\s\S]*?playTrack\(state\.queue\[state\.queueIndex\]\);/,
+    );
+  });
+
+  test('resuming a waited song does not reset its play count', () => {
+    const audio = {
+      src: '',
+      muted: false,
+      pause: () => {},
+      addEventListener: () => {},
+      load: () => {},
+    };
+    const track = { is_local: true, local_path: '/music/song.flac' };
+    const resets = [];
+    const playTrack = loadPlayTrack(audio, { playing: false }, {
+      playCountTrack: track,
+      resetPlayCount: (item) => resets.push(item),
+    });
+
+    playTrack(track, 42);
+    expect(resets).toEqual([]);
+
+    playTrack(track);
+    expect(resets).toEqual([track]);
+  });
+
+  test('changing tracks finishes the previous play before starting the next', () => {
+    const audio = {
+      src: '',
+      muted: false,
+      pause: () => {},
+      addEventListener: () => {},
+      load: () => {},
+    };
+    const previous = { is_local: true, local_path: '/music/previous.flac' };
+    const next = { is_local: true, local_path: '/music/next.flac' };
+    const events = [];
+    const playTrack = loadPlayTrack(audio, { playing: false }, {
+      playCountTrack: previous,
+      finishPlay: keepalive => events.push(['finish', keepalive]),
+      resetPlayCount: (item, source) => events.push(['reset', item, source]),
+    });
+
+    playTrack(next, 0, 'library');
+
+    expect(events).toEqual([
+      ['finish', false],
+      ['reset', next, 'library'],
+    ]);
+  });
+
+  test('a local song with no progress for 10 seconds checks storage and waits', async () => {
+    const h = makeStorageWaitHarness({ lastPlaybackTime: 17 });
+    h.loaded.audio.currentTime = 17;
+    h.loaded.events.play();
+    expect(h.timers.map((t) => t.ms)).toEqual([10000]);
+
+    h.advance(10001);
+    await h.runTimer();
+
+    expect(h.apiCalls).toEqual(['/library/storage']);
+    expect(h.state.playing).toBe(false);
+    expect(h.messages).toHaveLength(1);
+    expect(h.messages[0].el.text).toBe('Music folder is offline. Waiting for it to come back.');
+  });
+
+  test('stall check re-arms when the folder is still online', async () => {
+    const h = makeStorageWaitHarness({ lastPlaybackTime: 17, online: true });
+    h.loaded.audio.currentTime = 17;
+    h.loaded.events.play();
+
+    h.advance(10001);
+    await h.runTimer();
+
+    expect(h.apiCalls).toEqual(['/library/storage']);
+    expect(h.state.playing).toBe(true);
+    expect(h.messages).toEqual([]);
+    expect(h.pendingTimers().map((t) => t.ms)).toEqual([10000]);
+  });
+
+  function makeRemoteErrorHarness(extras = {}) {
+    const sessionStorage = { getItem: () => null, setItem: () => {}, removeItem: () => {} };
+    const queue = extras.queue || [
+      { id: 71, name: 'Remote Song' },
+      { id: 72, name: 'Next' },
+    ];
+    const state = { playing: true, queue, queueIndex: extras.queueIndex || 0 };
+    const timers = [];
+    const playCalls = [];
+    const toasts = [];
+    const sticky = [];
+    const loginCalls = [];
+    const refreshCalls = [];
+    const loaded = loadPlaybackStatusEvents(state, sessionStorage, () => refreshCalls.push('refresh'), {
+      playTrack: (item, startAt) => playCalls.push([item, startAt]),
+      fetch: async () => ({
+        status: extras.status || 503,
+        json: async () => ({ reason: extras.reason || 'network' }),
+      }),
+      toast: (msg) => toasts.push(msg),
+      toastSticky: (el) => { sticky.push(el); return el; },
+      triggerLogin: () => loginCalls.push('connect'),
+      setTimeout: extras.setTimeout || ((fn, ms) => { timers.push({ fn, ms }); }),
+      lastPlaybackTime: extras.lastPlaybackTime || 0,
+    });
+    return { loaded, state, queue, timers, playCalls, toasts, sticky, loginCalls, refreshCalls };
+  }
+
+  test('network error retries once after 2 seconds from the remembered second', async () => {
+    const h = makeRemoteErrorHarness({ reason: 'network', status: 503, lastPlaybackTime: 42 });
+
+    h.loaded.events.error();
+    await flushAsync();
+
+    expect(h.playCalls).toEqual([]);
+    expect(h.state.queueIndex).toBe(0);
+    expect(h.timers.map((t) => t.ms)).toEqual([2000]);
+    expect(h.toasts).toEqual([]);
+
+    h.timers[0].fn();
+    expect(h.playCalls).toEqual([[h.queue[0], 42]]);
+
+    h.loaded.events.error();
+    await flushAsync();
+
+    expect(h.timers).toHaveLength(1);
+    expect(h.toasts).toEqual(['Tidal stream unavailable \u2014 check your connection']);
+  });
+
+  test('needs_attention keeps the place and offers Connect', async () => {
+    const h = makeRemoteErrorHarness({ reason: 'needs_attention', status: 401, lastPlaybackTime: 55 });
+
+    h.loaded.events.error();
+    await flushAsync();
+
+    expect(h.state.queueIndex).toBe(0);
+    expect(h.state.playing).toBe(false);
+    expect(h.refreshCalls).toEqual(['refresh']);
+    expect(h.toasts).toEqual([]);
+    expect(h.sticky).toHaveLength(1);
+    expect(h.sticky[0].text).toBe('Session needs attention. Sign in to keep listening.');
+    expect(h.sticky[0].child.text).toBe('Connect');
+    h.sticky[0].child.onclick();
+    expect(h.loginCalls).toEqual(['connect']);
+  });
+
+  test('track_unavailable skips to the next song and stops after 3 in a row', async () => {
+    const h = makeRemoteErrorHarness({
+      reason: 'track_unavailable',
+      status: 404,
+      setTimeout: (fn) => fn(),
+      queue: [
+        { id: 91, name: 'First' },
+        { id: 92, name: 'Second' },
+        { id: 93, name: 'Third' },
+        { id: 94, name: 'Fourth' },
+      ],
+    });
+
+    h.loaded.events.error();
+    await flushAsync();
+    h.loaded.events.error();
+    await flushAsync();
+    h.loaded.events.error();
+    await flushAsync();
+
+    expect(h.playCalls.map(([item]) => item)).toEqual([h.queue[1], h.queue[2]]);
+    expect(h.state.queueIndex).toBe(2);
+    expect(h.toasts).toContain('Multiple songs unavailable');
+  });
+
+  test('remote unavailable songs do not count as local file failures', async () => {
+    const h = makeRemoteErrorHarness({
+      reason: 'track_unavailable',
+      status: 404,
+      setTimeout: (fn) => fn(),
+      queue: [
+        { id: 101, name: 'Remote One' },
+        { id: 102, name: 'Remote Two' },
+        { id: 103, name: 'Local Three', is_local: true, local_path: '/music/three.wav' },
+      ],
+    });
+    h.loaded.events.error();
+    await flushAsync();
+    h.loaded.events.error();
+    await flushAsync();
+    h.loaded.audio.src = '/api/playback/local?path=%2Fmusic%2Fthree.wav';
+    h.loaded.events.error();
+    await flushAsync();
+
+    expect(h.toasts).not.toContain('Multiple local files failed \u2014 check file access');
+    expect(h.toasts).toContain('Local Three unavailable');
   });
 });
 
@@ -1654,5 +2372,371 @@ describe('login state machine', () => {
 
     expect(calls).toEqual([]);
     expect(tidalEl.onclick).toBe(triggerLoginStub);
+  });
+});
+
+describe('play event logging', () => {
+  const streamedTrack = {
+    name: 'Song One',
+    artist: 'Artist One',
+    album: 'Album One',
+    genre: 'Rock',
+    duration: 180,
+    is_local: false,
+    id: 42,
+  };
+
+  test('sends play_key, title, album, Tidal id and played_at', async () => {
+    const sent = [];
+    const log = loadPlayLogging({
+      fetch: async (url, opts) => {
+        sent.push({ url, headers: opts.headers, body: JSON.parse(opts.body) });
+        return { ok: true, status: 204 };
+      },
+    });
+    log._resetPlayCount(streamedTrack);
+    await log._logPlayEvent(streamedTrack);
+
+    expect(sent).toHaveLength(1);
+    expect(sent[0].url).toBe('/api/home/play');
+    expect(sent[0].headers['X-CSRF-Token']).toBe('secret-1');
+    expect(sent[0].body).toEqual({
+      play_key: 'uuid-1',
+      path: null,
+      artist: 'Artist One',
+      genre: 'Rock',
+      duration: 180,
+      title: 'Song One',
+      album: 'Album One',
+      tidal_id: 42,
+      played_at: 1700000000,
+      heard_seconds: null,
+      source: 'other',
+      shuffled: 0,
+    });
+  });
+
+  test('sends the view the queue was built from and whether it was shuffled', async () => {
+    const sent = [];
+    const log = loadPlayLogging({
+      state: { queueSource: 'album', shuffle: true },
+      fetch: async (url, opts) => {
+        sent.push(JSON.parse(opts.body));
+        return { ok: true, status: 204 };
+      },
+    });
+    log._resetPlayCount(streamedTrack);
+    await log._logPlayEvent(streamedTrack);
+
+    expect(sent[0].source).toBe('album');
+    expect(sent[0].shuffled).toBe(1);
+  });
+
+  test('an explicit source overrides the queue source', async () => {
+    const sent = [];
+    const log = loadPlayLogging({
+      state: { queueSource: 'library', shuffle: false },
+      fetch: async (url, opts) => {
+        sent.push(JSON.parse(opts.body));
+        return { ok: true, status: 204 };
+      },
+    });
+    log._resetPlayCount(streamedTrack, 'lucky');
+    await log._logPlayEvent(streamedTrack);
+
+    expect(sent[0].source).toBe('lucky');
+  });
+
+  test('finishing a logged play sends the same play_key with heard_seconds', async () => {
+    const sent = [];
+    const audio = { played: { length: 1, start: () => 0, end: () => 187 } };
+    const log = loadPlayLogging({
+      audio,
+      fetch: async (url, opts) => {
+        sent.push({ url, body: JSON.parse(opts.body), keepalive: opts.keepalive });
+        return { ok: true, status: 204 };
+      },
+    });
+    log._resetPlayCount(streamedTrack);
+    await log._logPlayEvent(streamedTrack);
+    await log._finishPlay(false);
+
+    expect(sent).toHaveLength(2);
+    expect(sent[1].url).toBe('/api/home/play');
+    expect(sent[1].body.play_key).toBe('uuid-1');
+    expect(sent[1].body.heard_seconds).toBe(187);
+    expect(sent[1].body.source).toBe('other');
+    expect(sent[1].keepalive).toBe(false);
+
+    await log._finishPlay(false);
+    expect(sent).toHaveLength(2);
+  });
+
+  test('moving on before 30 seconds records a skip, not a play', async () => {
+    const sent = [];
+    const audio = { played: { length: 1, start: () => 0, end: () => 9 } };
+    const log = loadPlayLogging({
+      audio,
+      state: { queueSource: 'playlist', shuffle: false },
+      fetch: async (url, opts) => {
+        sent.push({ url, body: JSON.parse(opts.body) });
+        return { ok: true, status: 204 };
+      },
+    });
+    log._resetPlayCount(streamedTrack);
+    await log._finishPlay(false);
+
+    expect(sent).toEqual([{
+      url: '/api/home/skip',
+      body: {
+        path: null,
+        tidal_id: 42,
+        artist: 'Artist One',
+        title: 'Song One',
+        heard_seconds: 9,
+        source: 'playlist',
+      },
+    }]);
+    expect(log._readPendingPlays()).toEqual([]);
+  });
+
+  test('a playback error is not a skip', async () => {
+    const sent = [];
+    const audio = { played: { length: 1, start: () => 0, end: () => 4 } };
+    const log = loadPlayLogging({
+      audio,
+      fetch: async (url, opts) => {
+        sent.push({ url, body: JSON.parse(opts.body) });
+        return { ok: true, status: 204 };
+      },
+    });
+    log._resetPlayCount(streamedTrack);
+    log._setPlayFailed(true);
+    await log._finishPlay(false);
+
+    expect(sent).toEqual([]);
+  });
+
+  test('page close sends heard_seconds with keepalive', async () => {
+    const sent = [];
+    const audio = { played: { length: 1, start: () => 0, end: () => 102 } };
+    const log = loadPlayLogging({
+      audio,
+      fetch: async (url, opts) => {
+        sent.push({ url, body: JSON.parse(opts.body), keepalive: opts.keepalive });
+        return { ok: true, status: 204 };
+      },
+    });
+    log._resetPlayCount(streamedTrack);
+    await log._logPlayEvent(streamedTrack);
+    log._finishPlay(true);
+
+    expect(sent[1].url).toBe('/api/home/play');
+    expect(sent[1].body.play_key).toBe('uuid-1');
+    expect(sent[1].body.heard_seconds).toBe(102);
+    expect(sent[1].keepalive).toBe(true);
+  });
+
+  test('page close starts the keepalive fetch synchronously with the cached token', async () => {
+    const sent = [];
+    const audio = { played: { length: 1, start: () => 0, end: () => 88 } };
+    const log = loadPlayLogging({
+      audio,
+      csrfToken: 'cached-secret',
+      fetch: (url, opts) => {
+        sent.push({ url, body: JSON.parse(opts.body), headers: opts.headers, keepalive: opts.keepalive });
+        return Promise.resolve({ ok: true, status: 204 });
+      },
+    });
+    log._resetPlayCount(streamedTrack);
+    await log._logPlayEvent(streamedTrack);
+
+    log._finishPlay(true);
+
+    expect(sent[1].url).toBe('/api/home/play');
+    expect(sent[1].headers['X-CSRF-Token']).toBe('cached-secret');
+    expect(sent[1].body.heard_seconds).toBe(88);
+    expect(sent[1].keepalive).toBe(true);
+  });
+
+  test('page close falls back to the UI secret cookie when no token is cached', async () => {
+    const sent = [];
+    const audio = { played: { length: 1, start: () => 0, end: () => 77 } };
+    const log = loadPlayLogging({
+      audio,
+      csrfToken: '',
+      cookieUiSecret: () => 'cookie-secret',
+      fetch: (url, opts) => {
+        sent.push({ url, body: JSON.parse(opts.body), headers: opts.headers, keepalive: opts.keepalive });
+        return Promise.resolve({ ok: true, status: 204 });
+      },
+    });
+    log._resetPlayCount(streamedTrack);
+    await log._logPlayEvent(streamedTrack);
+
+    log._finishPlay(true);
+
+    expect(sent[1].headers['X-CSRF-Token']).toBe('cookie-secret');
+    expect(sent[1].body.heard_seconds).toBe(77);
+  });
+
+  test('page close before 30 seconds sends nothing', async () => {
+    const sent = [];
+    const audio = { played: { length: 1, start: () => 0, end: () => 6 } };
+    const log = loadPlayLogging({
+      audio,
+      fetch: async (url, opts) => {
+        sent.push({ url, body: JSON.parse(opts.body) });
+        return { ok: true, status: 204 };
+      },
+    });
+    log._resetPlayCount(streamedTrack);
+    await log._finishPlay(true);
+
+    expect(sent).toEqual([]);
+  });
+
+  test('local tracks send their path and no Tidal id', async () => {
+    const sent = [];
+    const log = loadPlayLogging({
+      fetch: async (url, opts) => {
+        sent.push(JSON.parse(opts.body));
+        return { ok: true, status: 204 };
+      },
+    });
+    const track = {
+      name: 'Local Song',
+      artist: 'Artist Two',
+      album: 'Local Album',
+      duration: 200,
+      is_local: true,
+      local_path: '/music/local.flac',
+    };
+    log._resetPlayCount(track);
+    await log._logPlayEvent(track);
+
+    expect(sent[0].path).toBe('/music/local.flac');
+    expect(sent[0].tidal_id).toBe(null);
+    expect(sent[0].title).toBe('Local Song');
+    expect(sent[0].album).toBe('Local Album');
+  });
+
+  test('a failed play is kept in localStorage and sent on the next play', async () => {
+    let down = true;
+    const sent = [];
+    const log = loadPlayLogging({
+      fetch: async (url, opts) => {
+        sent.push(JSON.parse(opts.body));
+        if (down) throw new Error('backend down');
+        return { ok: true, status: 204 };
+      },
+    });
+
+    log._resetPlayCount(streamedTrack);
+    await log._logPlayEvent(streamedTrack);
+    expect(JSON.parse(log.store.getItem('pendingPlayEvents'))).toHaveLength(1);
+
+    down = false;
+    log._resetPlayCount(streamedTrack);
+    await log._logPlayEvent(streamedTrack);
+
+    expect(JSON.parse(log.store.getItem('pendingPlayEvents'))).toEqual([]);
+    expect(sent.map(p => p.play_key)).toEqual(['uuid-1', 'uuid-1', 'uuid-2']);
+  });
+
+  test('a rejected play is kept in localStorage', async () => {
+    const log = loadPlayLogging({
+      fetch: async () => ({ ok: false, status: 500, clone: () => ({ json: async () => ({}) }) }),
+    });
+    log._resetPlayCount(streamedTrack);
+    await log._logPlayEvent(streamedTrack);
+    expect(JSON.parse(log.store.getItem('pendingPlayEvents'))).toHaveLength(1);
+  });
+
+  test('retries once with a fresh token on a 403', async () => {
+    const sent = [];
+    let calls = 0;
+    const log = loadPlayLogging({
+      fetch: async (url, opts) => {
+        calls++;
+        sent.push({ token: opts.headers['X-CSRF-Token'], body: JSON.parse(opts.body) });
+        if (calls === 1) {
+          return {
+            ok: false,
+            status: 403,
+            clone: () => ({
+              json: async () => ({ detail: 'Forbidden: invalid or missing CSRF token' }),
+            }),
+          };
+        }
+        return { ok: true, status: 204 };
+      },
+    });
+    log._resetPlayCount(streamedTrack);
+    await log._logPlayEvent(streamedTrack);
+
+    expect(sent.map(s => s.token)).toEqual(['secret-1', 'secret-2']);
+    expect(log._readPendingPlays()).toEqual([]);
+  });
+
+  test('caps the pending list at 500', async () => {
+    const store = makePlayStore();
+    const existing = Array.from({ length: 500 }, (_, i) => ({ play_key: `old-${i}` }));
+    store.setItem('pendingPlayEvents', JSON.stringify(existing));
+    const log = loadPlayLogging({
+      localStorage: store,
+      fetch: async () => { throw new Error('backend down'); },
+    });
+    log._resetPlayCount(streamedTrack);
+    await log._logPlayEvent(streamedTrack);
+
+    const pending = JSON.parse(store.getItem('pendingPlayEvents'));
+    expect(pending).toHaveLength(500);
+    expect(pending[0].play_key).toBe('old-1');
+    expect(pending[499].play_key).toBe('uuid-1');
+  });
+
+  test('ended logs the track being counted, not the queue track', () => {
+    const logged = [];
+    const queueTrack = { name: 'Queue Song' };
+    const countedTrack = { name: 'Lucky Song' };
+    const ended = loadEndedHandler({
+      state: { queue: [queueTrack], queueIndex: 0, repeat: 'off', playing: true },
+      playCountTrack: countedTrack,
+      logPlayEvent: track => logged.push(track),
+    });
+    ended();
+    expect(logged).toEqual([countedTrack]);
+  });
+
+  test('repeat one restarts the track being counted', () => {
+    const logged = [];
+    const played = [];
+    const queueTrack = { name: 'Queue Song' };
+    const countedTrack = { name: 'Lucky Song' };
+    const ended = loadEndedHandler({
+      state: { queue: [queueTrack], queueIndex: 0, repeat: 'one', playing: true },
+      playCountTrack: countedTrack,
+      logPlayEvent: track => logged.push(track),
+      playTrack: track => played.push(track),
+    });
+    ended();
+    expect(logged).toEqual([countedTrack]);
+    expect(played).toEqual([countedTrack]);
+  });
+
+  test('ended logs the play and reports heard seconds', () => {
+    const logged = [];
+    const finished = [];
+    const countedTrack = { name: 'Ended Song' };
+    const ended = loadEndedHandler({
+      state: { queue: [countedTrack], queueIndex: 0, repeat: 'off', playing: true },
+      playCountTrack: countedTrack,
+      logPlayEvent: track => logged.push(track),
+      finishPlay: keepalive => finished.push(keepalive),
+    });
+    ended();
+    expect(logged).toEqual([countedTrack]);
+    expect(finished).toEqual([false]);
   });
 });

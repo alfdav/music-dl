@@ -1,4 +1,5 @@
 """Tests for Home view — DB schema, play tracking, aggregation, API."""
+import sqlite3
 import time
 
 import pytest
@@ -46,7 +47,133 @@ def test_play_events_table_exists(db):
     ).fetchone()
     assert row is not None
     cols = {r["name"] for r in db._conn.execute("PRAGMA table_info(play_events)")}
-    assert cols == {"id", "path", "artist", "genre", "duration", "played_at"}
+    assert cols == {
+        "id", "path", "artist", "genre", "duration", "played_at",
+        "play_key", "title", "album", "tidal_id",
+        "heard_seconds", "source", "shuffled",
+    }
+    indexes = {r["name"] for r in db._conn.execute("PRAGMA index_list(play_events)")}
+    assert "idx_play_events_play_key" in indexes
+    skip_cols = {r["name"] for r in db._conn.execute("PRAGMA table_info(skip_events)")}
+    assert skip_cols == {
+        "id", "path", "tidal_id", "artist", "title",
+        "heard_seconds", "source", "skipped_at",
+    }
+
+
+def test_v20_migration_adds_play_columns_and_backfills_titles(tmp_path):
+    """v20 → v21 adds play columns and backfills title/album; v21 → v22 adds heard columns and skip_events."""
+    db_path = tmp_path / "legacy.db"
+    conn = sqlite3.connect(str(db_path))
+    conn.execute(
+        """CREATE TABLE scanned (
+            path TEXT PRIMARY KEY, isrc TEXT, status TEXT NOT NULL,
+            artist TEXT, title TEXT, album TEXT, scanned_at INTEGER NOT NULL)"""
+    )
+    conn.execute(
+        "INSERT INTO scanned (path, status, artist, title, album, scanned_at) "
+        "VALUES ('/music/a.flac', 'tagged', 'Harbor Lane', 'Numb', 'Meteora', 1000)"
+    )
+    conn.execute(
+        """CREATE TABLE play_events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            path TEXT, artist TEXT, genre TEXT, duration INTEGER,
+            played_at INTEGER NOT NULL)"""
+    )
+    conn.execute(
+        "INSERT INTO play_events (path, artist, played_at) VALUES ('/music/a.flac', 'Harbor Lane', 100)"
+    )
+    conn.execute(
+        "INSERT INTO play_events (path, artist, played_at) VALUES ('/music/gone.flac', 'Ghost', 200)"
+    )
+    conn.execute(
+        "INSERT INTO play_events (path, artist, played_at) VALUES (NULL, 'Streamed', 300)"
+    )
+    conn.execute("PRAGMA user_version = 20")
+    conn.commit()
+    conn.close()
+
+    db = LibraryDB(db_path)
+    db.open()
+    rows = db._conn.execute(
+        "SELECT path, title, album, play_key, tidal_id, heard_seconds, source, shuffled "
+        "FROM play_events ORDER BY played_at"
+    ).fetchall()
+    skip_table = db._conn.execute(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name='skip_events'"
+    ).fetchone()
+    db.close()
+
+    assert [(r["title"], r["album"]) for r in rows] == [
+        ("Numb", "Meteora"),
+        (None, None),
+        (None, None),
+    ]
+    assert all(r["play_key"] is None and r["tidal_id"] is None for r in rows)
+    assert all(r["heard_seconds"] is None and r["source"] is None and r["shuffled"] is None for r in rows)
+    assert skip_table is not None
+
+
+def test_set_play_heard_seconds_updates_existing_row(db):
+    """Sending the same play_key again with heard_seconds updates that row."""
+    assert db.log_play_event(path="a.flac", play_key="key-1", source="library", shuffled=0) is True
+    assert db.set_play_heard_seconds("key-1", 147) is True
+    assert db.set_play_heard_seconds("missing-key", 20) is False
+    db.commit()
+    row = db._conn.execute("SELECT heard_seconds, source, shuffled FROM play_events").fetchone()
+    assert (row["heard_seconds"], row["source"], row["shuffled"]) == (147, "library", 0)
+
+
+def test_log_skip_event_stays_out_of_play_events(db):
+    """A skip is stored in skip_events and never counted as a play."""
+    db.log_skip_event(
+        path="a.flac",
+        tidal_id=42,
+        artist="Harbor Lane",
+        title="Numb",
+        heard_seconds=12,
+        source="album",
+        skipped_at=1700000000,
+    )
+    db.commit()
+    skip = db._conn.execute("SELECT * FROM skip_events").fetchone()
+    plays = db._conn.execute("SELECT COUNT(*) FROM play_events").fetchone()[0]
+    assert plays == 0
+    assert skip["path"] == "a.flac"
+    assert skip["tidal_id"] == 42
+    assert skip["artist"] == "Harbor Lane"
+    assert skip["title"] == "Numb"
+    assert skip["heard_seconds"] == 12
+    assert skip["source"] == "album"
+    assert skip["skipped_at"] == 1700000000
+
+
+def test_path_rewrites_update_skip_events(db):
+    """Volume prefix and identity path rewrites follow skip_events.path."""
+    db.record("/old/a.flac", status="tagged", artist="Harbor Lane", title="Numb")
+    db.log_skip_event(path="/old/a.flac", title="Numb", heard_seconds=5, source="library")
+    db.commit()
+
+    db.rewrite_volume_prefix("/old", "/new")
+    row = db._conn.execute("SELECT path FROM skip_events").fetchone()
+    assert row["path"] == "/new/a.flac"
+
+    db.record("/new/a.flac", status="tagged", artist="Harbor Lane", title="Numb")
+    assert db.migrate_path("/new/a.flac", "/moved/a.flac") is True
+    db.commit()
+    row = db._conn.execute("SELECT path FROM skip_events").fetchone()
+    assert row["path"] == "/moved/a.flac"
+
+
+def test_log_play_event_play_key_stored_once(db):
+    """Same play_key inserts once; NULL play_keys never conflict."""
+    assert db.log_play_event(path="test.flac", play_key="key-1") is True
+    assert db.log_play_event(path="test.flac", play_key="key-1") is False
+    assert db.log_play_event(path="test.flac") is True
+    assert db.log_play_event(path="test.flac") is True
+    db.commit()
+    count = db._conn.execute("SELECT COUNT(*) FROM play_events").fetchone()[0]
+    assert count == 3
 
 
 def test_increment_play_count(db):
@@ -262,6 +389,179 @@ def test_api_home_play_dedup_within_60s(api_home_client, tmp_path):
     ).fetchone()[0]
     db.close()
     assert count == 1, f"Expected 1 play_event but got {count} — dedup failed"
+
+
+def test_api_home_play_stores_play_key_once(api_home_client, tmp_path):
+    """POST /api/home/play stores a play_key once with title, album, Tidal id, played_at."""
+    host = {"host": "localhost:8765"}
+    token = api_home_client.app.state.ui_secret
+    headers = {**host, "X-CSRF-Token": token, "X-Music-DL-UI": token}
+    payload = {
+        "play_key": "play-key-one",
+        "path": "/tmp/keyed.flac",
+        "artist": "Test",
+        "title": "Song One",
+        "album": "Album One",
+        "tidal_id": 1234,
+        "duration": 180,
+        "played_at": 1700000000,
+    }
+
+    assert api_home_client.post("/api/home/play", json=payload, headers=headers).status_code == 204
+    assert api_home_client.post("/api/home/play", json=payload, headers=headers).status_code == 204
+
+    db = LibraryDB(tmp_path / "library.db")
+    db.open()
+    rows = db._conn.execute("SELECT * FROM play_events").fetchall()
+    db.close()
+
+    assert len(rows) == 1
+    row = rows[0]
+    assert row["play_key"] == "play-key-one"
+    assert row["title"] == "Song One"
+    assert row["album"] == "Album One"
+    assert row["tidal_id"] == 1234
+    assert row["played_at"] == 1700000000
+
+
+def test_api_home_play_keyed_plays_skip_60s_rule(api_home_client, tmp_path):
+    """Plays with different play_keys store even when the path repeats within 60s."""
+    host = {"host": "localhost:8765"}
+    token = api_home_client.app.state.ui_secret
+    headers = {**host, "X-CSRF-Token": token, "X-Music-DL-UI": token}
+    base = {"path": "/tmp/repeat.flac", "artist": "Test", "duration": 180}
+
+    for key in ("repeat-one", "repeat-two"):
+        resp = api_home_client.post(
+            "/api/home/play", json={**base, "play_key": key}, headers=headers
+        )
+        assert resp.status_code == 204
+
+    db = LibraryDB(tmp_path / "library.db")
+    db.open()
+    count = db._conn.execute(
+        "SELECT COUNT(*) FROM play_events WHERE path = ?", ("/tmp/repeat.flac",)
+    ).fetchone()[0]
+    db.close()
+    assert count == 2
+
+
+def test_api_home_play_streamed_tidal_track(api_home_client, tmp_path):
+    """A streamed play has no path and keeps its title, album and Tidal id."""
+    host = {"host": "localhost:8765"}
+    token = api_home_client.app.state.ui_secret
+    headers = {**host, "X-CSRF-Token": token, "X-Music-DL-UI": token}
+    payload = {
+        "play_key": "stream-key",
+        "artist": "Artist One",
+        "title": "Stream Song",
+        "album": "Stream Album",
+        "tidal_id": 987654,
+        "duration": 240,
+    }
+
+    resp = api_home_client.post("/api/home/play", json=payload, headers=headers)
+    assert resp.status_code == 204
+
+    db = LibraryDB(tmp_path / "library.db")
+    db.open()
+    row = db._conn.execute("SELECT * FROM play_events").fetchone()
+    db.close()
+    assert row["path"] is None
+    assert row["title"] == "Stream Song"
+    assert row["album"] == "Stream Album"
+    assert row["tidal_id"] == 987654
+
+
+def test_api_home_play_heard_seconds_updates_same_play(api_home_client, tmp_path):
+    """A second POST with the same play_key and heard_seconds updates the stored row."""
+    host = {"host": "localhost:8765"}
+    token = api_home_client.app.state.ui_secret
+    headers = {**host, "X-CSRF-Token": token, "X-Music-DL-UI": token}
+    base = {
+        "play_key": "heard-key",
+        "path": "/tmp/heard.flac",
+        "artist": "Test",
+        "title": "Song One",
+        "duration": 200,
+        "played_at": 1700000000,
+        "source": "album",
+        "shuffled": 1,
+    }
+
+    assert api_home_client.post("/api/home/play", json=base, headers=headers).status_code == 204
+    updated = {**base, "heard_seconds": 184}
+    assert api_home_client.post("/api/home/play", json=updated, headers=headers).status_code == 204
+
+    db = LibraryDB(tmp_path / "library.db")
+    db.open()
+    rows = db._conn.execute("SELECT * FROM play_events").fetchall()
+    db.close()
+
+    assert len(rows) == 1
+    assert rows[0]["heard_seconds"] == 184
+    assert rows[0]["source"] == "album"
+    assert rows[0]["shuffled"] == 1
+
+
+def test_api_home_play_heard_seconds_without_earlier_play_inserts_row(api_home_client, tmp_path):
+    """A heard_seconds update that arrives before the play row still stores the play once."""
+    host = {"host": "localhost:8765"}
+    token = api_home_client.app.state.ui_secret
+    headers = {**host, "X-CSRF-Token": token, "X-Music-DL-UI": token}
+    payload = {
+        "play_key": "early-heard",
+        "path": "/tmp/early.flac",
+        "artist": "Test",
+        "title": "Song Two",
+        "heard_seconds": 195,
+        "source": "library",
+    }
+
+    assert api_home_client.post("/api/home/play", json=payload, headers=headers).status_code == 204
+    initial = {**payload, "heard_seconds": None, "source": "library", "shuffled": 0}
+    assert api_home_client.post("/api/home/play", json=initial, headers=headers).status_code == 204
+
+    db = LibraryDB(tmp_path / "library.db")
+    db.open()
+    rows = db._conn.execute("SELECT * FROM play_events").fetchall()
+    db.close()
+
+    assert len(rows) == 1
+    assert rows[0]["heard_seconds"] == 195
+
+
+def test_api_home_skip_stays_out_of_play_events(api_home_client, tmp_path):
+    """POST /api/home/skip records a skip and leaves play_events untouched."""
+    host = {"host": "localhost:8765"}
+    token = api_home_client.app.state.ui_secret
+    headers = {**host, "X-CSRF-Token": token, "X-Music-DL-UI": token}
+    payload = {
+        "path": "/tmp/skipped.flac",
+        "tidal_id": 1234,
+        "artist": "Test",
+        "title": "Song Three",
+        "heard_seconds": 9,
+        "source": "playlist",
+    }
+
+    resp = api_home_client.post("/api/home/skip", json=payload, headers=headers)
+    assert resp.status_code == 204
+
+    db = LibraryDB(tmp_path / "library.db")
+    db.open()
+    skips = db._conn.execute("SELECT * FROM skip_events").fetchall()
+    plays = db._conn.execute("SELECT COUNT(*) FROM play_events").fetchone()[0]
+    db.close()
+
+    assert plays == 0
+    assert len(skips) == 1
+    assert skips[0]["path"] == "/tmp/skipped.flac"
+    assert skips[0]["tidal_id"] == 1234
+    assert skips[0]["title"] == "Song Three"
+    assert skips[0]["heard_seconds"] == 9
+    assert skips[0]["source"] == "playlist"
+    assert skips[0]["skipped_at"] > 0
 
 
 def test_home_stats_this_week_with_recent_plays(db):

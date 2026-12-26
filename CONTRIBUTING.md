@@ -82,8 +82,8 @@ not a hard fail. The owner should make `qa / qa` a required status check on
 cd tidaldl-py
 PYTHONNOUSERSITE=1 uv run --extra test pytest tests/test_gui_api.py tests/test_gui_security.py -q
 
-# Full suite
-PYTHONNOUSERSITE=1 uv run --extra test pytest
+# Full suite (parallel)
+PYTHONNOUSERSITE=1 uv run --extra test pytest -n auto
 
 # Release smoke (from repo root)
 uv run --project tidaldl-py --extra test pytest \
