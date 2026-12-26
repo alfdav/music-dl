@@ -63,8 +63,8 @@ function _playableLocalPathForTest(track) {
   return loadPlayableLocalPath()(track);
 }
 
-function loadPlayTrack(audio, state) {
-  const functionSource = playerSource.split('function playTrack(track) {')[1]
+function loadPlayTrack(audio, state, opts = {}) {
+  const functionSource = playerSource.split('function playTrack(track, startAt) {')[1]
     .split('\nfunction updateNowPlaying(track) {')[0];
 
   if (!functionSource) throw new Error('playTrack function not found');
@@ -86,8 +86,8 @@ function loadPlayTrack(audio, state) {
     'highlightPlayingTrack',
     'updatePlayerHeart',
     '_saveQueue',
-    `function playTrack(track) {${functionSource}\nreturn playTrack;`,
-  )(audio, state, track => track?.local_path || track?.path || null, _playableLocalPathForTest, noop, noop, noop, noop, noop, noop, noop, noop, noop, noop, noop);
+    `let _lastPlaybackTime = 0;\nfunction playTrack(track, startAt) {${functionSource}\nreturn playTrack;`,
+  )(audio, state, track => track?.local_path || track?.path || null, _playableLocalPathForTest, noop, noop, noop, opts.updatePlayButton || noop, noop, noop, noop, noop, noop, noop, noop);
 }
 
 function loadPreloadNext(state) {
@@ -158,13 +158,11 @@ function loadRepeatHandler(state) {
   )(state, btnRepeat, noop, noop, noop);
 }
 
-function loadPlayButtonHandler(audio, state, playTrack) {
-  const section = playerSource
-    .split("btnPlay.addEventListener('click', () => {")[1]
-    .split("\nbtnNext.addEventListener('click', () => {")[0];
-  const handlerBody = section.slice(0, section.lastIndexOf('});'));
+function loadPlayButtonHandler(audio, state, playTrack, opts = {}) {
+  const functionSource = playerSource.split('function _togglePlayback() {')[1]
+    .split('\nbtnPlay.addEventListener')[0];
 
-  if (!handlerBody) throw new Error('play button handler not found');
+  if (!functionSource) throw new Error('play button handler not found');
 
   return new Function(
     'audio',
@@ -172,8 +170,42 @@ function loadPlayButtonHandler(audio, state, playTrack) {
     'location',
     'playTrack',
     'updatePlayButton',
-    `return () => {${handlerBody}};`,
-  )(audio, state, { href: 'http://localhost/' }, playTrack, () => {});
+    '_lastPlaybackTime',
+    `function _togglePlayback() {${functionSource}\nreturn _togglePlayback;`,
+  )(
+    audio,
+    state,
+    { href: 'http://localhost/' },
+    playTrack,
+    opts.updatePlayButton || (() => {}),
+    opts.lastPlaybackTime || 0,
+  );
+}
+
+function loadMediaSessionHandlers({ btnPlay, btnPrev, btnNext, audio, state }) {
+  const block = playerSource.match(
+    /if \('mediaSession' in navigator\) \{[\s\S]*?\n\}\n\n\/\/ ── Gapless Playback/,
+  );
+  if (!block) throw new Error('media session handlers not found');
+
+  const handlers = {};
+  const navigator = {
+    mediaSession: {
+      setActionHandler: (name, fn) => { handlers[name] = fn; },
+    },
+  };
+  new Function(
+    'navigator',
+    'btnPlay',
+    'btnPrev',
+    'btnNext',
+    'audio',
+    'state',
+    'handlers',
+    block[0],
+  )(navigator, btnPlay, btnPrev, btnNext, audio, state, handlers);
+
+  return handlers;
 }
 
 function loadFetchWaveform(fetchFn, generateWaveform) {
@@ -770,6 +802,122 @@ describe('local playback decisions', () => {
     clickPlay();
 
     expect(startedTrack).toBe(current);
+  });
+
+  test('play after a playback error reloads the current song at the last known position', () => {
+    const current = { name: 'Recovered track', is_local: true, local_path: '/music/recovered.flac' };
+    const state = { playing: false, queue: [current], queueIndex: 0 };
+    const audio = {
+      src: '/api/playback/local?path=%2Fmusic%2Frecovered.flac',
+      error: { code: 2 },
+      play: () => { throw new Error('play must not be called on a failed element'); },
+      pause: () => {},
+    };
+    const started = [];
+    const clickPlay = loadPlayButtonHandler(audio, state, (track, startAt) => {
+      started.push([track, startAt]);
+    }, { lastPlaybackTime: 37.5 });
+
+    clickPlay();
+
+    expect(started).toEqual([[current, 37.5]]);
+  });
+
+  test('play rejection puts the button back to paused', async () => {
+    const state = { playing: false, queue: [{ name: 'Rejected track' }], queueIndex: 0 };
+    const audio = {
+      src: '/api/playback/local?path=%2Fmusic%2Frejected.flac',
+      error: null,
+      play: () => Promise.reject(new Error('NotSupportedError')),
+      pause: () => {},
+    };
+    const buttonStates = [];
+    const clickPlay = loadPlayButtonHandler(audio, state, () => {}, {
+      updatePlayButton: () => buttonStates.push(state.playing),
+    });
+
+    clickPlay();
+    expect(state.playing).toBe(true);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(state.playing).toBe(false);
+    expect(buttonStates).toEqual([true, false]);
+  });
+
+  test('reloading a track resumes at the requested position', async () => {
+    const handlers = {};
+    const state = { playing: false };
+    const audio = {
+      src: '',
+      muted: false,
+      currentTime: 0,
+      pause: () => {},
+      load: () => {},
+      addEventListener: (name, fn) => { handlers[name] = fn; },
+      play: () => Promise.resolve(),
+    };
+    const playTrack = loadPlayTrack(audio, state);
+
+    playTrack({ is_local: true, local_path: '/music/resume.flac' }, 42);
+    handlers.canplay();
+    await Promise.resolve();
+
+    expect(audio.currentTime).toBe(42);
+  });
+
+  test('a rejected canplay play resets the button to paused', async () => {
+    const handlers = {};
+    const buttonStates = [];
+    const state = { playing: false };
+    const audio = {
+      src: '',
+      muted: false,
+      currentTime: 0,
+      pause: () => {},
+      load: () => {},
+      addEventListener: (name, fn) => { handlers[name] = fn; },
+      play: () => Promise.reject(new Error('NotSupportedError')),
+    };
+    const playTrack = loadPlayTrack(audio, state, {
+      updatePlayButton: () => buttonStates.push(state.playing),
+    });
+
+    playTrack({ is_local: true, local_path: '/music/reject.flac' });
+    handlers.canplay();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(state.playing).toBe(false);
+    expect(buttonStates).toEqual([true, false]);
+  });
+
+  test('media keys route play and pause through the Play button', () => {
+    const calls = [];
+    const btnPlay = { click: () => calls.push('btnPlay') };
+    const state = { playing: false };
+    const handlers = loadMediaSessionHandlers({
+      btnPlay,
+      btnPrev: { click: () => {} },
+      btnNext: { click: () => {} },
+      audio: { currentTime: 0 },
+      state,
+    });
+
+    handlers.play();
+    expect(calls).toEqual(['btnPlay']);
+
+    state.playing = true;
+    handlers.play();
+    expect(calls).toEqual(['btnPlay']);
+
+    handlers.pause();
+    expect(calls).toEqual(['btnPlay', 'btnPlay']);
+  });
+
+  test('keyboard play shortcut clicks the Play button', () => {
+    expect(playerSource).toContain('btnPlay.addEventListener(\'click\', _togglePlayback);');
+    expect(playerSource).toMatch(/case 'Space':[\s\S]*?case 'KeyK':[\s\S]*?btnPlay\.click\(\);/);
   });
 
   test('queue prevents removing the active track', () => {
