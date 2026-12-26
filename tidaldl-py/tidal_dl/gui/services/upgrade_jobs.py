@@ -4,8 +4,10 @@ import logging
 import os
 import platform
 import re
+import shutil
 import subprocess
 import time
+from pathlib import Path
 from typing import Any
 
 from tidal_dl.helper.library_db import LibraryDB
@@ -51,13 +53,64 @@ def _gui_session_available() -> bool:
     return _GUI_SESSION
 
 
-def trash_file(path: str) -> None:
-    """Move *path* to the Finder Trash, or delete it when no GUI session exists.
+def _reserve_trash_target(trash_dir: Path, source: Path) -> Path:
+    """Atomically claim a free Trash name for *source* and return it.
 
-    With a GUI session the file is never permanently deleted: a refused or
-    unanswered AppleScript leaves it in place for a retry. Headless processes
-    (daemon, tests, packaged sidecar without a session) delete directly instead
-    of paying the Finder timeout per file.
+    ``O_CREAT | O_EXCL`` makes two concurrent workers fail on the same name
+    instead of both choosing it and letting POSIX rename overwrite.
+    """
+    counter = 0
+    while True:
+        name = source.name if counter == 0 else f"{source.stem} {counter}{source.suffix}"
+        target = trash_dir / name
+        try:
+            fd = os.open(target, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        except FileExistsError:
+            counter += 1
+            continue
+        os.close(fd)
+        return target
+
+
+def _move_to_trash_dir(path: str) -> bool:
+    """Move *path* into the user's Trash directory without Finder or AppleEvents.
+
+    Returns True when the file is no longer at *path*. Never deletes
+    permanently: a name collision gets a numbered suffix in the Trash.
+    """
+    source = Path(path)
+    trash_dir = Path.home() / ".Trash"
+    reserved: Path | None = None
+    try:
+        trash_dir.mkdir(parents=True, exist_ok=True)
+        reserved = _reserve_trash_target(trash_dir, source)
+        shutil.move(str(source), str(reserved))
+    except FileNotFoundError:
+        if reserved is not None:
+            try:
+                reserved.unlink(missing_ok=True)
+            except OSError:
+                pass
+        return not source.exists()
+    except OSError:
+        if reserved is not None:
+            try:
+                reserved.unlink(missing_ok=True)
+            except OSError:
+                pass
+        return False
+    return not source.exists()
+
+
+def trash_file(path: str) -> None:
+    """Move *path* to the Trash, or delete it when no GUI session exists.
+
+    With a GUI session the file is never permanently deleted. Finder is asked
+    first; when Finder refuses or does not answer (Automation prompt, locked
+    screen, headless test runner) the file is moved into ``~/.Trash`` directly.
+    Only when both fail does the file stay in place for a retry. Headless
+    processes (daemon, packaged sidecar without a session) delete directly
+    instead of paying the Finder timeout per file.
     """
     if not os.path.exists(path):
         return
@@ -72,13 +125,14 @@ def trash_file(path: str) -> None:
                 check=False,
             )
         except subprocess.TimeoutExpired:
-            logger.warning("Finder did not respond; kept %s in place", path)
-            return
+            logger.warning("Finder did not respond; moving %s to ~/.Trash directly", path)
         except Exception:  # noqa: BLE001
-            logger.warning("Could not ask Finder to trash %s; kept it in place", path)
+            logger.warning("Could not ask Finder to trash %s; moving it to ~/.Trash directly", path)
+        if not os.path.exists(path):
             return
-        if os.path.exists(path):
-            logger.warning("Finder did not move %s to the Trash; kept it in place", path)
+        if _move_to_trash_dir(path):
+            return
+        logger.warning("Could not move %s to the Trash; kept it in place", path)
         return
 
     try:

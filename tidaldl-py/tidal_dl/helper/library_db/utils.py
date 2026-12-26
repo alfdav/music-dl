@@ -103,8 +103,24 @@ def _normalize_track_text(value: str | None) -> str:
 
 def fold_search_text(value: object | None) -> str:
     """ASCII-fold for accent-insensitive library search (`fría` ↔ `fria`)."""
-    decomposed = unicodedata.normalize("NFKD", str(value or ""))
+    text = str(value or "")
+    # NFKD + combining strip is the identity on ASCII, and this runs per row.
+    if text.isascii():
+        return text.casefold()
+    decomposed = unicodedata.normalize("NFKD", text)
     return "".join(ch for ch in decomposed if not unicodedata.combining(ch)).casefold()
+
+
+# Sort CASEs shared by the visible-row expression index and the queries that
+# order by them; the SQL text must match the index expression exactly.
+ARTIST_ORDER_CASE_SQL = (
+    "CASE WHEN artist IS NULL OR trim(artist) = '' "
+    "OR lower(trim(artist)) = 'unknown artist' THEN 1 ELSE 0 END"
+)
+ALBUM_ORDER_CASE_SQL = (
+    "CASE WHEN album IS NULL OR trim(album) = '' "
+    "OR lower(trim(album)) = 'unknown album' THEN 1 ELSE 0 END"
+)
 
 
 _LOSSY_CODECS = frozenset({"aac", "mp3", "ogg", "opus", "vorbis"})

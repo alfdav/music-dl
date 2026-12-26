@@ -9,6 +9,20 @@ Repo-wide guidance for coding agents working in this repository. The configurati
 - Test failures that predate your change: `docs/agents/known-failures.md`.
 - A red CI run: `python3 scripts/ci_failures.py` prints its failing steps and test IDs.
 
+## Pre-merge review
+
+The `pre-push` hook runs `scripts/pre_merge_review.py` after the privacy check. It
+reviews the branch diff against `master` with three reviewers in parallel: Claude
+applying the ponytail over-engineering lens, Grok, and Neon (`agy`, model
+`gemini-4-neon-high`). Any finding blocks the push. The loop is capped at 5 rounds
+per branch; after that the hook skips the reviewers and allows the push. A clean
+pass resets the count.
+
+- Run it manually: `python3 scripts/pre_merge_review.py` (`--base <ref>`, `--reviewers claude,grok,neon`).
+- Reviewers get the diff inline and run read-only with no shell or write tools.
+- Bypass once: `SKIP_PRE_MERGE_REVIEW=1 git push`.
+- Grok needs `grok login` first. An unavailable reviewer is skipped, and if none can run the push is allowed.
+
 ## Agent skills
 
 ### Issue tracker

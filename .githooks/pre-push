@@ -2,4 +2,7 @@
 set -eu
 
 repo_root="$(git rev-parse --show-toplevel)"
-exec python3 "$repo_root/scripts/check_repository_privacy.py" --push "${1:-}"
+python3 "$repo_root/scripts/check_repository_privacy.py" --push "${1:-}"
+if [ -f "$repo_root/scripts/pre_merge_review.py" ]; then
+	python3 "$repo_root/scripts/pre_merge_review.py"
+fi
