@@ -1,4 +1,5 @@
 """Tests for Home view — DB schema, play tracking, aggregation, API."""
+import datetime
 import sqlite3
 import time
 
@@ -1089,3 +1090,215 @@ def test_increment_play_counts_a_mixed_nfc_nfd_stored_path(db):
     db.increment_play(mixed)
     db.commit()
     assert db.get(mixed)["play_count"] == 1
+
+
+_INSIGHTS_NOW = int(datetime.datetime(2026, 12, 15, 12, 0).timestamp())
+
+
+def _local_ts(days_ago: int, hour: int = 12, minute: int = 0) -> int:
+    day = datetime.date.fromtimestamp(_INSIGHTS_NOW) - datetime.timedelta(days=days_ago)
+    return int(datetime.datetime.combine(day, datetime.time(hour, minute)).timestamp())
+
+
+def _seed_artist_tracks(db, artist: str, count: int, *, album: str = "Album") -> None:
+    for i in range(count):
+        db.record(
+            f"/music/{artist}/{album}/{i:02d}.flac",
+            status="tagged",
+            artist=artist,
+            title=f"Song {i}",
+            album=album,
+            duration=180,
+        )
+
+
+def test_eras_card_needs_two_months_with_twenty_plays(db):
+    """Your eras: top artist of each of the last 6 months, 2 months with 20 plays."""
+    from tidal_dl.helper.library_db.insights import eras_card
+
+    _seed_artist_tracks(db, "Artist One", 2)
+    _seed_artist_tracks(db, "Artist Two", 2)
+    db.commit()
+    nov = _local_ts(35, 12)
+    oct_ = _local_ts(65, 12)
+    dec = _local_ts(5, 12)
+    for _ in range(20):
+        db.log_play_event("x.flac", artist="Artist One", played_at=nov)
+    for _ in range(19):
+        db.log_play_event("x.flac", artist="Artist Three", played_at=oct_)
+    db.commit()
+
+    assert eras_card(db, _INSIGHTS_NOW) is None
+
+    for _ in range(20):
+        db.log_play_event("x.flac", artist="Artist Two", played_at=dec)
+    db.commit()
+
+    card = eras_card(db, _INSIGHTS_NOW)
+    assert card["id"] == "your_eras"
+    assert card["title"] == "Your eras"
+    assert card["headline"] == "You moved from Artist One to Artist Two"
+    assert "Nov Artist One" in card["body"]
+    assert "Dec Artist Two" in card["body"]
+    assert "Artist Three" not in card["body"]
+    assert card["action"]["label"] == "Play Artist Two"
+    assert all(t["artist"] == "Artist Two" for t in card["action"]["tracks"])
+    assert card["chart"][-1] == {"label": "Dec", "value": 20}
+
+
+def test_clock_card_finds_busiest_six_hours(db):
+    """Your clock: busiest 6 hours in a row, wording by middle, around-the-clock under 40%."""
+    from tidal_dl.helper.library_db.insights import clock_card
+
+    db.record("/music/clock.flac", status="tagged", artist="A", title="Song", duration=180)
+    db.commit()
+    for _ in range(25):
+        db.log_play_event("/music/clock.flac", artist="A", played_at=_local_ts(5, 10))
+    for _ in range(25):
+        db.log_play_event("/music/clock.flac", artist="A", played_at=_local_ts(6, 15))
+    for _ in range(10):
+        db.log_play_event("/music/clock.flac", artist="A", played_at=_local_ts(7, 20))
+    db.commit()
+
+    card = clock_card(db, _INSIGHTS_NOW)
+    assert card["id"] == "your_clock"
+    assert card["headline"] == "You are a midday listener"
+    assert card["body"] == "83% of your plays start between 10 am and 4 pm. 10 am is your peak hour."
+    assert card["action"]["label"] == "Play your midday mix"
+    assert [t["path"] for t in card["action"]["tracks"]] == ["/music/clock.flac"]
+    assert len(card["chart"]) == 24
+    assert card["chart"][10] == {"label": "10 am", "value": 25}
+
+    db._conn.execute("DELETE FROM play_events")
+    for hour in range(24):
+        for _ in range(3):
+            db.log_play_event("/music/clock.flac", artist="A", played_at=_local_ts(5, hour))
+    db.commit()
+
+    spread = clock_card(db, _INSIGHTS_NOW)
+    assert spread["headline"] == "You listen around the clock"
+
+
+def test_never_played_card_rotates_owned_unplayed_artists(db):
+    """Never played: owned artist with no recorded plays, matched inside combined names."""
+    from tidal_dl.helper.library_db.insights import never_played_card
+
+    _seed_artist_tracks(db, "Artist Two", 12)
+    _seed_artist_tracks(db, "Artist Three", 11)
+    _seed_artist_tracks(db, "Artist One", 10)
+    _seed_artist_tracks(db, "Artist Four", 15)
+    _seed_artist_tracks(db, "Played Artist", 20)
+    db.commit()
+    # Combined play name marks both artists played; the start date must not hide it.
+    db.log_play_event("x.flac", artist="Played Artist, Artist Four", played_at=_local_ts(200))
+    db.set_meta("insights_since", "2099-01-01")
+    db.commit()
+
+    card = never_played_card(db, _INSIGHTS_NOW)
+    counts = {"Artist Two": 12, "Artist Three": 11, "Artist One": 10}
+    pool = list(counts)
+    start = datetime.date.fromtimestamp(_INSIGHTS_NOW).toordinal() % len(pool)
+    ordered = pool[start:] + pool[:start]
+    assert card["id"] == "never_played"
+    assert card["headline"] == f"{counts[ordered[0]]} tracks by {ordered[0]}, zero plays"
+    assert "Played Artist" not in card["body"]
+    assert "Artist Four" not in card["body"]
+    assert f"{ordered[1]}, " in card["body"]
+    assert card["action"]["label"] == f"Play {ordered[0]}"
+    assert len(card["action"]["tracks"]) >= 10
+    assert all(t["artist"] == ordered[0] for t in card["action"]["tracks"])
+
+    db._conn.execute("DELETE FROM scanned WHERE artist IN ('Artist Two', 'Artist Three', 'Artist One')")
+    _seed_artist_tracks(db, "Small Artist", 3)
+    db.commit()
+    assert never_played_card(db, _INSIGHTS_NOW) is None
+
+
+def test_on_repeat_card_finds_most_played_song_in_one_day(db):
+    """On repeat: most plays of one song in one day, last 90 days first then all plays."""
+    from tidal_dl.helper.library_db.insights import on_repeat_card
+
+    db.record("/music/recent.flac", status="tagged", artist="A", title="Recent Song", duration=180)
+    db.record("/music/old.flac", status="tagged", artist="B", title="Old Song", duration=180)
+    db.commit()
+    for _ in range(5):
+        db.log_play_event("/music/recent.flac", artist="A", played_at=_local_ts(10, 12))
+    for _ in range(10):
+        db.log_play_event("/music/old.flac", artist="B", played_at=_local_ts(200, 12))
+    db.commit()
+
+    card = on_repeat_card(db, _INSIGHTS_NOW)
+    assert card["id"] == "on_repeat"
+    assert card["headline"] == "Recent Song — 5 plays in one day"
+    assert card["action"]["label"] == "Play Recent Song"
+    assert [t["path"] for t in card["action"]["tracks"]] == ["/music/recent.flac"]
+
+    db._conn.execute("DELETE FROM play_events WHERE path = '/music/recent.flac'")
+    for _ in range(4):
+        db.log_play_event("/music/recent.flac", artist="A", played_at=_local_ts(10, 12))
+    db.commit()
+
+    fallback = on_repeat_card(db, _INSIGHTS_NOW)
+    assert fallback["headline"] == "Old Song — 10 plays in one day"
+
+
+def test_new_to_you_card_lists_artists_first_heard_in_last_90_days(db):
+    """New to you: artists first heard in the last 90 days, after 30 days of history."""
+    from tidal_dl.helper.library_db.insights import new_to_you_card
+
+    for artist in ("Fresh One", "Fresh Two", "Fresh Three"):
+        _seed_artist_tracks(db, artist, 2)
+    db.commit()
+    db.log_play_event("x.flac", artist="Old Timer", played_at=_local_ts(200))
+    db.log_play_event("x.flac", artist="Fresh One", played_at=_local_ts(60))
+    db.log_play_event("x.flac", artist="Fresh Two", played_at=_local_ts(30))
+    db.commit()
+
+    assert new_to_you_card(db, _INSIGHTS_NOW) is None
+
+    db.log_play_event("x.flac", artist="Fresh Three", played_at=_local_ts(5))
+    db.commit()
+
+    card = new_to_you_card(db, _INSIGHTS_NOW)
+    assert card["id"] == "new_to_you"
+    assert card["headline"] == "3 artists are new to you"
+    assert "Fresh Three" in card["body"]
+    assert card["action"]["label"] == "Play Fresh Three"
+    assert all(t["artist"] == "Fresh Three" for t in card["action"]["tracks"])
+
+    db._conn.execute("DELETE FROM play_events WHERE artist != 'Fresh Three'")
+    for artist in ("Fresh One", "Fresh Two"):
+        db.log_play_event("x.flac", artist=artist, played_at=_local_ts(5))
+    db.commit()
+    assert new_to_you_card(db, _INSIGHTS_NOW) is None
+
+
+def test_insight_cards_empty_history_returns_no_cards(db):
+    """Empty history leaves every card out."""
+    from tidal_dl.helper.library_db.insights import insight_cards
+
+    assert insight_cards(db) == []
+
+
+def test_api_home_insights_returns_cards(api_home_client, tmp_path):
+    """GET /api/home/insights returns {"cards": [...]} with ready-to-show cards."""
+    db = LibraryDB(tmp_path / "library.db")
+    db.open()
+    db.record("/music/clock.flac", status="tagged", artist="A", title="Song", duration=180)
+    for i in range(50):
+        db.log_play_event(
+            "/music/clock.flac", artist="A",
+            played_at=_local_ts(10 + (i % 3), 10),
+        )
+    db.commit()
+    db.close()
+
+    resp = api_home_client.get("/api/home/insights", headers={"host": "localhost:8765"})
+    assert resp.status_code == 200
+    cards = resp.json()["cards"]
+    assert "your_clock" in [card["id"] for card in cards]
+    assert len(cards) <= 5
+    for card in cards:
+        assert {"id", "title", "headline", "body", "action"} <= set(card)
+        assert "label" in card["action"]
+        assert isinstance(card["action"]["tracks"], list)

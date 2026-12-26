@@ -268,6 +268,14 @@ def home_stats():
     return stats
 
 
+@router.get("/home/insights")
+def home_insights():
+    """Return up to five ready-to-show listening insight cards."""
+    from tidal_dl.helper.library_db.insights import insight_cards
+
+    return {"cards": insight_cards(library_db())}
+
+
 @router.get("/home/artist-image")
 def artist_image(name: str = Query(..., description="Artist name")):
     """Return a Tidal artist photo URL, with DB cache."""
