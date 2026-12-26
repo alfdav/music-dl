@@ -278,9 +278,10 @@ def test_home_stats_excludes_missing_since_rows(db):
               album="Here", duration=180, genre="Rock")
     db.record("gone.flac", status="tagged", artist="Ghost", title="Missing",
               album="Away", duration=200, genre="Rock")
-    db.log_play_event(path="keep.flac", artist="Kept", genre="Rock", duration=180)
-    db.log_play_event(path="gone.flac", artist="Ghost", genre="Rock", duration=200)
-    db.log_play_event(path="gone.flac", artist="Ghost", genre="Rock", duration=200)
+    for _ in range(3):
+        db.log_play_event(path="keep.flac", artist="Kept", genre="Rock", duration=180)
+    for _ in range(2):
+        db.log_play_event(path="gone.flac", artist="Ghost", genre="Rock", duration=200)
     db.mark_missing("gone.flac", since=1_700_000_000)
     db.commit()
 
@@ -292,6 +293,167 @@ def test_home_stats_excludes_missing_since_rows(db):
     assert stats["top_artist"]["name"] == "Kept"
     assert stats["top_artist"]["track_count"] == 1
     assert [row["path"] for row in db.recent_plays()] == ["keep.flac"]
+
+
+def test_top_artist_counts_local_streamed_and_deleted_plays(db):
+    """Local, streamed and deleted-file plays all count toward the artist."""
+    now = int(time.time())
+    db.record("/music/local.flac", status="tagged", artist="Harbor Lane",
+              title="Local Song", album="Local Album", duration=200)
+    db.commit()
+    db.log_play_event("/music/local.flac", artist="Harbor Lane", title="Local Song",
+                      album="Local Album", duration=200, played_at=now - 300)
+    db.log_play_event(None, artist="Harbor Lane", title="Stream Song",
+                      album="Stream Album", tidal_id=111, duration=200, played_at=now - 200)
+    db.log_play_event("/music/deleted.flac", artist="Harbor Lane", title="Gone Song",
+                      album="Gone Album", duration=200, played_at=now - 100)
+    db.commit()
+
+    stats = db.home_stats()
+    assert stats["top_artist"]["name"] == "Harbor Lane"
+    assert stats["top_artist"]["play_count"] == 3
+    assert stats["this_week"]["top_artist"]["name"] == "Harbor Lane"
+    assert stats["this_week"]["top_artist"]["play_count"] == 3
+
+
+def test_most_replayed_and_top_album_use_stored_titles_for_missing_files(db):
+    """A missing file's stored title and album still name most replayed and top album."""
+    now = int(time.time())
+    db.record("/music/ghost-cover.flac", status="tagged", artist="Ghost",
+              title="Other Song", album="Gone Album", duration=180)
+    db.commit()
+    for i in range(4):
+        db.log_play_event("/music/gone.flac", artist="Ghost", title="Gone Hit",
+                          album="Gone Album", duration=180, played_at=now - 1000 - i)
+    for i in range(2):
+        db.log_play_event(None, artist="Streamer", title="Stream Song",
+                          album="Stream Album", tidal_id=555, duration=180, played_at=now - 500 - i)
+    db.commit()
+
+    stats = db.home_stats()
+    assert stats["most_replayed"]["name"] == "Gone Hit"
+    assert stats["most_replayed"]["album"] == "Gone Album"
+    assert stats["most_replayed"]["play_count"] == 4
+    # Missing play path falls back to a scanned cover for the artist.
+    assert stats["most_replayed"]["cover_path"] == "/music/ghost-cover.flac"
+    assert stats["top_album"]["album"] == "Gone Album"
+    assert stats["top_album"]["play_count"] == 4
+    assert stats["top_album"]["cover_path"] == "/music/ghost-cover.flac"
+
+
+def test_most_replayed_uses_stored_title_for_streamed_plays(db):
+    """A streamed play with no file is named by its stored title and album."""
+    now = int(time.time())
+    for i in range(3):
+        db.log_play_event(None, artist="Streamer", title="Stream Hit",
+                          album="Stream Album", tidal_id=777, duration=180, played_at=now - 1000 - i)
+    db.commit()
+
+    stats = db.home_stats()
+    assert stats["most_replayed"]["name"] == "Stream Hit"
+    assert stats["most_replayed"]["album"] == "Stream Album"
+    assert stats["most_replayed"]["play_count"] == 3
+    assert stats["top_album"]["album"] == "Stream Album"
+    assert stats["top_album"]["play_count"] == 3
+
+
+def test_listening_hours_use_heard_seconds_else_min_of_length_and_gap(db):
+    """heard_seconds wins; otherwise the smaller of track length and gap to the next play."""
+    now = int(time.time())
+    # 1800 heard seconds, though the track is 3000 long.
+    db.log_play_event("a.flac", artist="A", duration=3000, heard_seconds=1800, played_at=now - 1000)
+    # No heard_seconds; gap to next play is 1200, shorter than the 3000 track.
+    db.log_play_event("b.flac", artist="A", duration=3000, played_at=now - 1000 + 1200)
+    # Last play: no next play, so the 600-second track length counts.
+    db.log_play_event("c.flac", artist="A", duration=600, played_at=now - 1000 + 1200 + 1200)
+    db.commit()
+
+    stats = db.home_stats()
+    assert stats["listening_time_hours"] == 1.0
+
+
+def test_weekly_activity_uses_same_hours_rule(db):
+    """Weekly activity credits the same per-play seconds as listening time."""
+    import datetime
+
+    today = datetime.date.today()
+    monday = today - datetime.timedelta(days=today.weekday())
+    start = int(datetime.datetime.combine(monday, datetime.time.min).timestamp())
+    db.log_play_event("a.flac", artist="A", duration=3000, heard_seconds=1800, played_at=start + 60)
+    db.log_play_event("b.flac", artist="A", duration=3000, played_at=start + 60 + 1200)
+    db.log_play_event("c.flac", artist="A", duration=600, played_at=start + 60 + 1200 + 1200)
+    db.commit()
+
+    stats = db.home_stats()
+    assert stats["weekly_activity"][0] == 1.0
+
+
+def test_unknown_duration_credits_no_gap(db):
+    """A play with no track length credits 0 seconds, not the gap to the next play."""
+    now = int(time.time())
+    db.log_play_event("a.flac", artist="A", played_at=now - 86400)
+    db.log_play_event("b.flac", artist="A", played_at=now - 3600)
+    db.commit()
+
+    assert db.home_stats()["listening_time_hours"] == 0
+
+
+def test_insights_since_applies_to_unplayed_and_completionist(db):
+    """Unplayed tracks and completionist albums ignore plays before insights_since."""
+    import datetime
+
+    day = datetime.date.today() - datetime.timedelta(days=60)
+    before = int(datetime.datetime.combine(day - datetime.timedelta(days=1), datetime.time.min).timestamp())
+    after = int(datetime.datetime.combine(day, datetime.time.min).timestamp()) + 60
+    db.record("old.flac", status="tagged", artist="A", title="Old", album="Album X", duration=180)
+    db.record("new.flac", status="tagged", artist="A", title="New", album="Album X", duration=180)
+    db.commit()
+    db.log_play_event("old.flac", artist="A", album="Album X", duration=180, played_at=before)
+    db.log_play_event("new.flac", artist="A", album="Album X", duration=180, played_at=after)
+    db.commit()
+
+    db.set_meta("insights_since", day.isoformat())
+    db.commit()
+    stats = db.home_stats()
+    assert stats["unplayed_count"] == 1
+    assert stats["completionist_albums"]["complete"] == 0
+
+    db.set_meta("insights_since", "")
+    db.commit()
+    stats = db.home_stats()
+    assert stats["unplayed_count"] == 0
+    assert stats["completionist_albums"]["complete"] == 1
+
+
+def test_insights_since_ignores_earlier_plays_and_clearing_restores_them(db):
+    """insights_since hides earlier plays from listening stats without deleting them."""
+    import datetime
+
+    day = datetime.date.today() - datetime.timedelta(days=60)
+    before = int(datetime.datetime.combine(day - datetime.timedelta(days=1), datetime.time.min).timestamp())
+    after = int(datetime.datetime.combine(day, datetime.time.min).timestamp()) + 60
+    db.log_play_event("old.flac", artist="Old Artist", duration=1800, heard_seconds=1800, played_at=before)
+    db.log_play_event("new.flac", artist="New Artist", duration=1800, heard_seconds=900, played_at=after)
+    db.log_play_event("new.flac", artist="New Artist", duration=1800, heard_seconds=900, played_at=after + 5000)
+    db.commit()
+
+    db.set_meta("insights_since", day.isoformat())
+    db.commit()
+    stats = db.home_stats()
+    assert stats["total_plays"] == 2
+    assert stats["top_artist"]["name"] == "New Artist"
+    assert stats["top_artist"]["play_count"] == 2
+    assert stats["listening_time_hours"] == 0.5
+    assert stats["this_week"]["total_plays"] == 0
+    assert db._conn.execute("SELECT COUNT(*) FROM play_events").fetchone()[0] == 3
+
+    db.set_meta("insights_since", "")
+    db.commit()
+    stats = db.home_stats()
+    assert stats["total_plays"] == 3
+    assert stats["top_artist"]["name"] == "New Artist"
+    assert stats["top_artist"]["play_count"] == 2
+    assert stats["listening_time_hours"] == 1.0
 
 
 def test_genre_normalization():

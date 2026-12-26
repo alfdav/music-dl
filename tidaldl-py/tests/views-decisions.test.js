@@ -2383,6 +2383,16 @@ describe('DJAI edition advice module', () => {
   });
 });
 
+describe('listening insights start date setting', () => {
+  test('Settings view has a Count listening since date field', () => {
+    const settings = settingsSource();
+    expect(settings).toContain("key: 'insights_since'");
+    expect(settings).toContain("label: 'Count listening since'");
+    expect(settings).toContain("type: 'date'");
+    expect(viewsSource).toContain("field.type === 'date'");
+  });
+});
+
 function loadEditionAdviceHelpers() {
   const start = viewsSource.indexOf('function _mayAutoActEdition');
   const end = viewsSource.indexOf('async function _revealPath');
