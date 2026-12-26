@@ -98,7 +98,7 @@ def _path_key_or_none(path: object) -> str | None:
 class LibraryDBCore:
     """Thin wrapper around a SQLite scan ledger."""
 
-    _SCHEMA_VERSION = 20
+    _SCHEMA_VERSION = 21
 
     def __init__(self, db_path: pathlib.Path) -> None:
         self._path = db_path
@@ -657,6 +657,29 @@ class LibraryDBCore:
         if prior_version < 19:
             self._conn.execute("DELETE FROM release_stamps")
             self._conn.execute("UPDATE scanned SET release_id = NULL")
+
+        # v20 → v21: a play keeps its song, album, Tidal id and a client key
+        # so the same play is stored once. Backfill song and album from
+        # scanned once, matching on path; streamed plays keep NULL.
+        cols = {r["name"] for r in self._conn.execute("PRAGMA table_info(play_events)")}
+        for col, coltype in [
+            ("play_key", "TEXT"),
+            ("title", "TEXT"),
+            ("album", "TEXT"),
+            ("tidal_id", "INTEGER"),
+        ]:
+            if col not in cols:
+                self._conn.execute(f"ALTER TABLE play_events ADD COLUMN {col} {coltype}")
+        self._conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_play_events_play_key ON play_events(play_key)"
+        )
+        self._conn.execute(
+            """UPDATE play_events
+               SET title = (SELECT s.title FROM scanned s WHERE s.path = play_events.path),
+                   album = (SELECT s.album FROM scanned s WHERE s.path = play_events.path)
+               WHERE path IS NOT NULL
+                 AND EXISTS (SELECT 1 FROM scanned s WHERE s.path = play_events.path)"""
+        )
 
     def _ensure_visible_indexes(self) -> None:
         """Keep the v20 partial indexes in step with their predicate DDL.

@@ -202,18 +202,24 @@ def find_emoji_icons(text: str) -> list[tuple[int, str]]:
 # icon constants"). Every entry is static markup or a hardcoded SVG constant table;
 # none carries a user-supplied string. The two views.js entries also concatenate a
 # numeric count (missingCount), which is not user-controlled text.
-INNERHTML_ALLOWLIST: dict[tuple[str, int], str] = {
-    ("api.js", 148): "svgIcon(): pathsMarkup is a hardcoded ICONS constant",
-    ("api.js", 621): "_createSvgIcon(): _ctxIcons[key] is a hardcoded SVG table",
-    ("player.js", 1321): "play/pause button: ICONS.pause / ICONS.play constants",
-    ("views.js", 2728): "shuffle button: static SVG literal + literal label",
-    ("views.js", 3070): "shuffle button: static SVG literal + literal label",
-    ("views.js", 3081): "download button: static SVG literal + literal label",
-    ("views.js", 5548): "shuffle button: static SVG literal + literal label",
-    ("views.js", 5552): "download button: static SVG literal + literal label",
-    ("views.js", 5640): "download button: static SVG literal + numeric missingCount",
-    ("views.js", 5683): "download button: static SVG literal + numeric missingCount",
-    ("views.js", 6619): "empty-state icon: ICONS.music constant",
+# Keyed by (filename, stripped line text) so moving lines does not stale the list.
+INNERHTML_ALLOWLIST: dict[tuple[str, str], str] = {
+    ("api.js", "wrapper.innerHTML = pathsMarkup;"):
+        "svgIcon(): pathsMarkup is a hardcoded ICONS constant",
+    ("api.js", "t.innerHTML = _ctxIcons[key];"):
+        "_createSvgIcon(): _ctxIcons[key] is a hardcoded SVG table",
+    ("player.js", "tmp.innerHTML = state.playing ? ICONS.pause : ICONS.play;"):
+        "play/pause button: ICONS.pause / ICONS.play constants",
+    ("views.js", "shuffleBtn.innerHTML = '<svg width=\"14\" height=\"14\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" style=\"vertical-align:-2px;margin-right:4px\"><polyline points=\"16 3 21 3 21 8\"/><line x1=\"4\" y1=\"20\" x2=\"21\" y2=\"3\"/><polyline points=\"21 16 21 21 16 21\"/><line x1=\"15\" y1=\"15\" x2=\"21\" y2=\"21\"/><line x1=\"4\" y1=\"4\" x2=\"9\" y2=\"9\"/></svg>Shuffle';"):
+        "shuffle button: static SVG literal + literal label",
+    ("views.js", "dlBtn.innerHTML = '<svg width=\"14\" height=\"14\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" style=\"vertical-align:-2px;margin-right:4px\"><path d=\"M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4\"/><polyline points=\"7 10 12 15 17 10\"/><line x1=\"12\" y1=\"15\" x2=\"12\" y2=\"3\"/></svg>Download Album';"):
+        "download button: static SVG literal + literal label",
+    ("views.js", "dlBtn.innerHTML = '<svg width=\"14\" height=\"14\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" style=\"vertical-align:-2px;margin-right:4px\"><path d=\"M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4\"/><polyline points=\"7 10 12 15 17 10\"/><line x1=\"12\" y1=\"15\" x2=\"12\" y2=\"3\"/></svg>Download Missing';"):
+        "download button: static SVG literal + literal label",
+    ("views.js", "dlBtn.innerHTML = '<svg width=\"14\" height=\"14\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" style=\"vertical-align:-2px;margin-right:4px\"><path d=\"M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4\"/><polyline points=\"7 10 12 15 17 10\"/><line x1=\"12\" y1=\"15\" x2=\"12\" y2=\"3\"/></svg>Download ' + missingCount + ' Missing';"):
+        "download button: static SVG literal + numeric missingCount",
+    ("views.js", "iconWrap.innerHTML = ICONS.music;"):
+        "empty-state icon: ICONS.music constant",
 }
 
 
@@ -236,7 +242,7 @@ def test_static_files_do_not_use_innerhtml_for_user_data():
         if path.suffix not in SCRIPT_SUFFIXES:
             continue
         for lineno, line in find_innerhtml(path.read_text(encoding="utf-8")):
-            if (path.name, lineno) not in INNERHTML_ALLOWLIST:
+            if (path.name, line) not in INNERHTML_ALLOWLIST:
                 offenders.append(f"{path.relative_to(REPO_ROOT)}:{lineno}: {line}")
     assert not offenders, (
         "innerHTML must only be used for static SVG icon constants "
@@ -252,23 +258,26 @@ def test_innerhtml_allowlist_entries_are_static_and_current():
     """
     by_name = {path.name: path for path in _static_files()}
     problems: list[str] = []
-    for (name, lineno), reason in INNERHTML_ALLOWLIST.items():
+    for (name, snippet), reason in INNERHTML_ALLOWLIST.items():
         path = by_name.get(name)
         if path is None:
-            problems.append(f"{name}:{lineno}: file is no longer tracked")
+            problems.append(f"{name}: {snippet[:60]}: file is no longer tracked")
             continue
-        lines = path.read_text(encoding="utf-8").splitlines()
-        if lineno > len(lines):
-            problems.append(f"{name}:{lineno}: line no longer exists ({reason})")
-            continue
-        line = lines[lineno - 1]
-        if ".innerHTML" not in line:
-            problems.append(f"{name}:{lineno}: no .innerHTML on this line ({reason})")
-            continue
-        if not any(token in line for token in ("<svg", "ICONS.", "_ctxIcons", "pathsMarkup")):
+        matches = [
+            line
+            for _, line in find_innerhtml(path.read_text(encoding="utf-8"))
+            if line == snippet
+        ]
+        if not matches:
             problems.append(
-                f"{name}:{lineno}: not static SVG markup ({reason}): {line.strip()}"
+                f"{name}: snippet no longer occurs ({reason}): {snippet[:60]}"
             )
+            continue
+        if ".innerHTML" not in snippet:
+            problems.append(f"{name}: no .innerHTML in snippet ({reason}): {snippet[:60]}")
+            continue
+        if not any(token in snippet for token in ("<svg", "ICONS.", "_ctxIcons", "pathsMarkup")):
+            problems.append(f"{name}: not static SVG markup ({reason}): {snippet[:60]}")
     assert not problems, "Stale or non-static innerHTML allowlist entries:\n" + "\n".join(problems)
 
 

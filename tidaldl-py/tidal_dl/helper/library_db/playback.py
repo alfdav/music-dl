@@ -50,8 +50,12 @@ class PlaybackMixin:
         genre: str | None = None,
         duration: int | None = None,
         played_at: int | None = None,
-        ) -> None:
-        """Insert a play event for activity charts."""
+        play_key: str | None = None,
+        title: str | None = None,
+        album: str | None = None,
+        tidal_id: int | None = None,
+        ) -> bool:
+        """Insert a play event for activity charts; return False if play_key is already stored."""
         assert self._conn
         ts = played_at if played_at is not None else int(time.time())
         event_path = path
@@ -59,10 +63,13 @@ class PlaybackMixin:
             row = self.get(path)
             if row and row.get("path"):
                 event_path = row["path"]
-        self._conn.execute(
-            "INSERT INTO play_events (path, artist, genre, duration, played_at) VALUES (?, ?, ?, ?, ?)",
-            (event_path, artist, genre, duration, ts),
+        cur = self._conn.execute(
+            """INSERT OR IGNORE INTO play_events
+               (path, artist, genre, duration, played_at, play_key, title, album, tidal_id)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (event_path, artist, genre, duration, ts, play_key, title, album, tidal_id),
         )
+        return cur.rowcount > 0
 
     def recent_plays(self, limit: int = 50, offset: int = 0) -> list[dict]:
         """Return latest unique local tracks from persisted play_events."""

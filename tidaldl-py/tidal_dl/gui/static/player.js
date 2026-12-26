@@ -1113,24 +1113,94 @@ let _playCountLogged = false;
 let _playCountElapsed = 0;       // seconds of real playback accumulated
 let _playCountLastTime = null;   // last audio.currentTime seen in timeupdate
 let _playCountTrack = null;      // track being counted
+let _playKey = null;             // unique key for the current playback
+const _PENDING_PLAYS_KEY = 'pendingPlayEvents';
+const _PENDING_PLAYS_MAX = 500;
+
+function _playPayload(track) {
+  const rawId = track.tidal_id != null ? track.tidal_id : (track.is_local ? null : track.id);
+  const tidalId = Number(rawId);
+  return {
+    play_key: _playKey,
+    path: (track.is_local && track.local_path) ? track.local_path : (track.path || null),
+    artist: track.artist || null,
+    genre: track.genre || null,
+    duration: track.duration || null,
+    title: track.name || track.title || null,
+    album: track.album || null,
+    tidal_id: rawId != null && Number.isInteger(tidalId) ? tidalId : null,
+    played_at: Math.floor(Date.now() / 1000),
+  };
+}
+
+function _readPendingPlays() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(_PENDING_PLAYS_KEY) || '[]');
+    return Array.isArray(raw) ? raw : [];
+  } catch (_) {
+    return [];
+  }
+}
+
+function _writePendingPlays(list) {
+  try {
+    localStorage.setItem(_PENDING_PLAYS_KEY, JSON.stringify(list.slice(-_PENDING_PLAYS_MAX)));
+  } catch (_) {}
+}
+
+function _queuePendingPlay(payload) {
+  const list = _readPendingPlays();
+  list.push(payload);
+  _writePendingPlays(list);
+}
+
+async function _postPlayEvent(payload, retried) {
+  const secret = await ensureUiSecret();
+  let resp;
+  try {
+    resp = await fetch('/api/home/play', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-CSRF-Token': secret,
+        'X-Music-DL-UI': secret,
+      },
+      body: JSON.stringify(payload),
+    });
+  } catch (_) {
+    return false;
+  }
+  if (resp.status === 403 && !retried) {
+    const data = await resp.clone().json().catch(() => ({}));
+    const detail = data && data.detail;
+    if (detail === 'Forbidden: invalid or missing CSRF token' ||
+        detail === 'Forbidden: invalid or missing UI secret') {
+      await refreshCsrfToken();
+      return _postPlayEvent(payload, true);
+    }
+  }
+  return resp.ok;
+}
+
+async function _flushPendingPlays() {
+  const list = _readPendingPlays();
+  if (!list.length) return;
+  const remaining = [];
+  for (const payload of list) {
+    if (remaining.length || !(await _postPlayEvent(payload, false))) remaining.push(payload);
+  }
+  _writePendingPlays(remaining);
+}
+
+async function _sendPlayEvent(payload) {
+  await _flushPendingPlays();
+  if (!(await _postPlayEvent(payload, false))) _queuePendingPlay(payload);
+}
 
 function _logPlayEvent(track) {
   if (_playCountLogged) return;
   _playCountLogged = true;
-  fetch('/api/home/play', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'X-CSRF-Token': CSRF_TOKEN,
-      'X-Music-DL-UI': CSRF_TOKEN,
-    },
-    body: JSON.stringify({
-      path: (track.is_local && track.local_path) ? track.local_path : (track.path || null),
-      artist: track.artist || null,
-      genre: track.genre || null,
-      duration: track.duration || null,
-    }),
-  }).catch(() => {});
+  return _sendPlayEvent(_playPayload(track));
 }
 
 function _resetPlayCount(track) {
@@ -1138,6 +1208,7 @@ function _resetPlayCount(track) {
   _playCountElapsed = 0;
   _playCountLastTime = null;
   _playCountTrack = track;
+  _playKey = crypto.randomUUID();
 }
 
 function _tickPlayCount() {
@@ -1181,11 +1252,13 @@ function playTrack(track, startAt) {
     return;
   }
 
+  _cancelStorageWait();
   const resumeAt = Number(startAt) > 0 ? Number(startAt) : 0;
   _lastPlaybackTime = resumeAt;
 
   // Play count: fires after 30s of actual playback (or on ended for short tracks)
-  _resetPlayCount(track);
+  // A resumed song keeps its count so it does not log a second play.
+  if (!(resumeAt > 0 && track === _playCountTrack)) _resetPlayCount(track);
 
   // Stop current playback — mute to prevent bleed during source switch
   audio.pause();
@@ -1214,6 +1287,7 @@ function playTrack(track, startAt) {
     });
   }, { once: true });
   state.playing = true;
+  if (localPath) _startStallWatch();
   updatePlayButton();
   updateNowPlaying(track);
   handleLyricsTrackChange(track);
@@ -1354,6 +1428,12 @@ function highlightPlayingTrack() {
 
 // Transport controls
 function _togglePlayback() {
+  if (_storageWait) {
+    const wait = _storageWait;
+    _cancelStorageWait();
+    if (wait.track) playTrack(wait.track, wait.resumeAt);
+    return;
+  }
   if (!audio.src || audio.src === location.href) {
     const current = state.queue[state.queueIndex];
     if (current) playTrack(current);
@@ -1447,6 +1527,10 @@ function _updateRepeatIcon(btn) {
 // Progress
 audio.addEventListener('timeupdate', () => {
   _lastPlaybackTime = audio.currentTime || 0;
+  if (_lastPlaybackTime !== _lastProgressTime) {
+    _lastProgressTime = _lastPlaybackTime;
+    _lastProgressAt = Date.now();
+  }
   if (!audio.duration) return;
   _tickPlayCount();
   // Skip UI updates while user is dragging the progress bar — _seekFromEvent
@@ -1462,12 +1546,12 @@ audio.addEventListener('timeupdate', () => {
 
 audio.addEventListener('ended', () => {
   // Log play for short tracks that ended before 30s threshold
-  const current = state.queue[state.queueIndex];
-  if (current) _logPlayEvent(current);
+  const endedTrack = _playCountTrack || state.queue[state.queueIndex];
+  if (endedTrack) _logPlayEvent(endedTrack);
 
   if (state.repeat === 'one') {
     // Re-trigger via playTrack for a clean source reload — currentTime=0 + play() is unreliable after 'ended'
-    playTrack(current || state.queue[state.queueIndex]);
+    playTrack(endedTrack);
     return;
   }
   const hasNext = state.queueIndex < state.queue.length - 1;
@@ -1486,15 +1570,19 @@ audio.addEventListener('ended', () => {
 });
 
 audio.addEventListener('pause', () => {
+  if (_storageWaitInternalPause) _storageWaitInternalPause = false;
+  else _cancelStorageWait();
   state.playing = false;
   updatePlayButton();
   setWaveformPlaying(false);
+  _stopStallWatch();
   document.querySelectorAll('.eq-bars').forEach(b => b.classList.add('paused'));
   // Freeze play count accumulation — resumes on next timeupdate after play
   _playCountLastTime = null;
 });
 
 let _consecutiveErrors = 0;
+let _consecutiveRemoteErrors = 0;
 let _localHealInFlight = false;
 let _localHealToken = 0;
 let _localHealTrackKey = null;
@@ -1507,6 +1595,124 @@ function _trackHealKey(track) {
 function _sameQueueTrack(track) {
   const current = state.queue[state.queueIndex];
   return !!(current && track && _trackHealKey(current) && _trackHealKey(current) === _trackHealKey(track));
+}
+
+const STORAGE_OFFLINE_MESSAGE = 'Music folder is offline. Waiting for it to come back.';
+const _STORAGE_WAIT_DELAYS = [2000, 4000, 8000, 15000];
+const _STORAGE_WAIT_MAX_MS = 10 * 60 * 1000;
+const _STALL_CHECK_MS = 10000;
+let _storageWait = null;
+let _storageWaitToken = 0;
+let _storageWaitInternalPause = false;
+let _stallTimer = null;
+let _lastProgressAt = 0;
+let _lastProgressTime = -1;
+
+async function _storageOnline(track) {
+  try {
+    const data = await api('/library/storage');
+    const folders = (data && data.folders) || [];
+    const localPath = track ? _currentTrackLocalPath(track) : '';
+    if (localPath) {
+      const folder = folders.find((f) => {
+        const root = String(f.path || '').replace(/\/+$/, '');
+        return root && (localPath === root || localPath.startsWith(root + '/'));
+      });
+      if (folder) return !!folder.online;
+    }
+    return folders.length > 0 && folders.every((folder) => folder.online);
+  } catch (_) {
+    return false;
+  }
+}
+
+function _cancelStorageWait() {
+  if (!_storageWait) return;
+  clearTimeout(_storageWait.timer);
+  if (_storageWait.toastEl) _storageWait.toastEl.remove();
+  _storageWait = null;
+}
+
+function _storageWaitActive(token, track) {
+  return !!(_storageWait && _storageWait.token === token && _sameQueueTrack(track));
+}
+
+function _beginStorageWait(track, resumeAt) {
+  if (_storageWait || !track) return;
+  const wait = {
+    token: ++_storageWaitToken,
+    track,
+    resumeAt: Number(resumeAt) > 0 ? Number(resumeAt) : 0,
+    startedAt: Date.now(),
+    attempt: 0,
+    timer: null,
+    toastEl: toastSticky(textEl('div', STORAGE_OFFLINE_MESSAGE, 'toast error')),
+  };
+  _storageWait = wait;
+  state.playing = false;
+  updatePlayButton();
+  if (typeof audio.pause === 'function' && !audio.paused) {
+    _storageWaitInternalPause = true;
+    audio.pause();
+  }
+  _pollStorageWait(wait);
+}
+
+function _pollStorageWait(wait) {
+  const delay = _STORAGE_WAIT_DELAYS[Math.min(wait.attempt, _STORAGE_WAIT_DELAYS.length - 1)];
+  wait.attempt++;
+  wait.timer = setTimeout(() => {
+    if (!_storageWaitActive(wait.token, wait.track)) return;
+    if (Date.now() - wait.startedAt >= _STORAGE_WAIT_MAX_MS) {
+      _cancelStorageWait();
+      return;
+    }
+    void _storageOnline(wait.track).then((online) => {
+      if (!_storageWaitActive(wait.token, wait.track)) return;
+      if (online) {
+        _cancelStorageWait();
+        playTrack(wait.track, wait.resumeAt);
+        return;
+      }
+      _pollStorageWait(wait);
+    });
+  }, delay);
+}
+
+function _armStallWatch() {
+  clearTimeout(_stallTimer);
+  _stallTimer = setTimeout(_checkStalledPlayback, _STALL_CHECK_MS);
+}
+
+function _startStallWatch() {
+  _lastProgressTime = audio.currentTime || 0;
+  _lastProgressAt = Date.now();
+  _armStallWatch();
+}
+
+function _stopStallWatch() {
+  clearTimeout(_stallTimer);
+  _stallTimer = null;
+}
+
+function _checkStalledPlayback() {
+  _stallTimer = null;
+  if (!state.playing || _storageWait) return;
+  const current = state.queue[state.queueIndex];
+  if (!current || !_currentTrackLocalPath(current)) return;
+  if (Date.now() - _lastProgressAt < _STALL_CHECK_MS) {
+    _armStallWatch();
+    return;
+  }
+  _lastProgressAt = Date.now();
+  void _storageOnline(current).then((online) => {
+    if (online) {
+      if (state.playing && !_storageWait) _armStallWatch();
+      return;
+    }
+    if (!state.playing || _storageWait) return;
+    _beginStorageWait(current, _lastPlaybackTime);
+  });
 }
 
 async function _waitForReconcileIdle(token, track) {
@@ -1530,7 +1736,7 @@ async function _probeLocalPlaybackStatus(track) {
   return resp.status;
 }
 
-async function _retryLocalPlaybackAfterHeal(track) {
+async function _retryLocalPlaybackAfterHeal(track, resumeAt) {
   const key = _trackHealKey(track);
   if (!key) return false;
   if (_localHealInFlight) return key === _localHealTrackKey;
@@ -1556,9 +1762,13 @@ async function _retryLocalPlaybackAfterHeal(track) {
       }
     }
     if (token !== _localHealToken || !_sameQueueTrack(track)) return true;
+    if (status === 503) {
+      _beginStorageWait(track, resumeAt);
+      return true;
+    }
     if (status === 200 || status === 206) {
       _localHealAttempted = key;
-      playTrack(track);
+      playTrack(track, resumeAt);
       return true;
     }
     return false;
@@ -1570,10 +1780,91 @@ async function _retryLocalPlaybackAfterHeal(track) {
   }
 }
 
+const _REMOTE_RETRY_DELAY_MS = 2000;
+const _REMOTE_RETRY_MESSAGE = 'Tidal stream unavailable \u2014 check your connection';
+const _NEEDS_ATTENTION_MESSAGE = 'Session needs attention. Sign in to keep listening.';
+let _remoteRetryTrackKey = null;
+let _needsAttentionToastEl = null;
+
+function _clearNeedsAttentionToast() {
+  if (_needsAttentionToastEl) {
+    _needsAttentionToastEl.remove();
+    _needsAttentionToastEl = null;
+  }
+}
+
+function _showNeedsAttentionToast() {
+  _clearNeedsAttentionToast();
+  const msg = textEl('div', _NEEDS_ATTENTION_MESSAGE, 'toast error toast-needs-attention');
+  const connectBtn = textEl('button', 'Connect', 'banner-action');
+  connectBtn.addEventListener('click', () => {
+    _clearNeedsAttentionToast();
+    triggerLogin();
+  });
+  msg.appendChild(connectBtn);
+  _needsAttentionToastEl = toastSticky(msg);
+}
+
+async function _probeRemotePlaybackReason(track) {
+  try {
+    const resp = await fetch('/api/playback/stream/' + track.id, {
+      cache: 'no-store',
+      headers: { Range: 'bytes=0-1' },
+    });
+    if (resp.status === 200 || resp.status === 206) return 'network';
+    let data = null;
+    try { data = await resp.json(); } catch (_) {}
+    const reason = data && data.reason;
+    return reason === 'needs_attention' || reason === 'track_unavailable' ? reason : 'network';
+  } catch (_) {
+    return 'network';
+  }
+}
+
+async function _handleRemotePlaybackError(track, resumeAt) {
+  const reason = await _probeRemotePlaybackReason(track);
+  if (state.queue[state.queueIndex] !== track) return;
+  if (reason === 'needs_attention') {
+    _consecutiveRemoteErrors = 0;
+    _setRemotePlaybackUnavailable(true);
+    _refreshTidalStatus();
+    _showNeedsAttentionToast();
+    return;
+  }
+  if (reason === 'track_unavailable') {
+    _consecutiveRemoteErrors++;
+    const label = track.name || 'Track';
+    if (_consecutiveRemoteErrors >= 3) {
+      toast('Multiple songs unavailable', 'error');
+      return;
+    }
+    const canAutoSkip = state.queueIndex < state.queue.length - 1;
+    toast(label + ' unavailable', 'error');
+    if (canAutoSkip) {
+      setTimeout(() => { state.queueIndex++; playTrack(state.queue[state.queueIndex]); }, 800);
+    }
+    return;
+  }
+  _consecutiveRemoteErrors = 0;
+  _setRemotePlaybackUnavailable(true);
+  _refreshTidalStatus();
+  const key = String(track.id || '');
+  if (_remoteRetryTrackKey === key) {
+    toast(_REMOTE_RETRY_MESSAGE, 'error');
+    return;
+  }
+  _remoteRetryTrackKey = key;
+  setTimeout(() => {
+    if (state.queue[state.queueIndex] !== track) return;
+    playTrack(track, resumeAt);
+  }, _REMOTE_RETRY_DELAY_MS);
+}
+
 audio.addEventListener('error', () => {
   state.playing = false;
   updatePlayButton();
   setWaveformPlaying(false);
+  const resumeAt = _lastPlaybackTime;
   const current = state.queue[state.queueIndex];
   if (_localHealInFlight && current && _trackHealKey(current) !== _localHealTrackKey) {
     _localHealToken++;
@@ -1585,16 +1876,15 @@ audio.addEventListener('error', () => {
     || String(audio.src || '').includes('/playback/local')
   ));
   if (!current || !attemptedLocal) {
-    if (current) {
-      _setRemotePlaybackUnavailable(true);
-      _refreshTidalStatus();
+    if (!current) {
+      toast('Tidal stream unavailable \u2014 try again later', 'error');
+      return;
     }
-    _consecutiveErrors = 0;
-    toast('Tidal stream unavailable \u2014 try again later', 'error');
+    void _handleRemotePlaybackError(current, resumeAt);
     return;
   }
   void (async () => {
-    if (await _retryLocalPlaybackAfterHeal(current)) return;
+    if (await _retryLocalPlaybackAfterHeal(current, resumeAt)) return;
     _consecutiveErrors++;
     const label = current.name || 'Track';
     if (_consecutiveErrors >= 3) {
@@ -1616,10 +1906,14 @@ audio.addEventListener('play', () => {
     _refreshTidalStatus();
   }
   _consecutiveErrors = 0;
+  _consecutiveRemoteErrors = 0;
   _localHealAttempted = null;
+  _remoteRetryTrackKey = null;
+  _clearNeedsAttentionToast();
   state.playing = true;
   updatePlayButton();
   setWaveformPlaying(true);
+  _startStallWatch();
   document.querySelectorAll('.eq-bars').forEach(b => b.classList.remove('paused'));
   // Resume play count accumulation — timeupdate will pick it up automatically
   _playCountLastTime = audio.currentTime;
@@ -2061,6 +2355,7 @@ async function _refreshSearchAfterLogin() {
 
 async function _handleLoginSuccess() {
   _setRemotePlaybackUnavailable(false);
+  _clearNeedsAttentionToast();
   refreshStatusLights();
   await _checkErrorBanners();
   await _refreshSearchAfterLogin();
@@ -3238,7 +3533,7 @@ function _updateMediaSession(track) {
 
 if ('mediaSession' in navigator) {
   navigator.mediaSession.setActionHandler('play', () => { if (!state.playing) btnPlay.click(); });
-  navigator.mediaSession.setActionHandler('pause', () => { if (state.playing) btnPlay.click(); });
+  navigator.mediaSession.setActionHandler('pause', () => { _cancelStorageWait(); if (state.playing) btnPlay.click(); });
   navigator.mediaSession.setActionHandler('previoustrack', () => btnPrev.click());
   navigator.mediaSession.setActionHandler('nexttrack', () => btnNext.click());
   navigator.mediaSession.setActionHandler('seekto', (d) => { if (d.seekTime != null) audio.currentTime = d.seekTime; });
@@ -3427,6 +3722,7 @@ btnSleep.addEventListener('click', () => {
   if (_sleepTimerId) clearTimeout(_sleepTimerId);
   _sleepEnd = Date.now() + mins * 60000;
   _sleepTimerId = setTimeout(() => {
+    _cancelStorageWait();
     audio.pause();
     state.playing = false;
     updatePlayButton();
@@ -3581,7 +3877,7 @@ function _sidecarWaitThenReload() {
 
 // ── Updater ──────────────────────────────────────────────────────────────────
 
-const _updater = { state: null, settingsEl: null, webUpdate: null };
+const _updater = { state: null, settingsEl: null, webUpdate: null, laterVersion: null, toastEl: null };
 
 function _isTauri() {
   return !!(window.__TAURI__ || window.__TAURI_INTERNALS__);
@@ -3616,7 +3912,51 @@ function _onUpdaterState(us) {
   const normalized = _normalizeUpdaterState(us);
   _updater.state = normalized;
   _renderUpdaterIndicator(normalized);
+  _renderDesktopUpdateToast(normalized);
   if (_updater.settingsEl) renderUpdaterSettings(_updater.settingsEl, normalized);
+}
+
+function _desktopUpdatePrompt(us, laterVersion) {
+  if (!us) return null;
+  const version = us.available_version || '';
+  let prompt = null;
+  if (us.status === 'ready_to_install') {
+    prompt = { version, text: 'v' + version + ' is ready to install', action: 'Restart & Install' };
+  } else if (us.status === 'error' && (us.error_message || '').startsWith('Install failed:')) {
+    prompt = { version, text: us.error_message, action: 'Try Again' };
+  }
+  if (!prompt) return null;
+  if (version && version === laterVersion) return null;
+  return prompt;
+}
+
+function _renderDesktopUpdateToast(us) {
+  const prompt = _desktopUpdatePrompt(us, _updater.laterVersion);
+  if (_updater.toastEl) {
+    _updater.toastEl.remove();
+    _updater.toastEl = null;
+  }
+  if (!prompt) return;
+
+  const t = h('div', { className: 'toast toast-update' });
+  t.appendChild(textEl('span', prompt.text, ''));
+  const installBtn = h('button', { className: 'toast-update-link', type: 'button' });
+  installBtn.textContent = prompt.action;
+  installBtn.addEventListener('click', e => {
+    e.stopPropagation();
+    installUpdate();
+  });
+  t.appendChild(installBtn);
+  const laterBtn = h('button', { className: 'toast-update-dismiss', type: 'button' });
+  laterBtn.textContent = 'Later';
+  laterBtn.addEventListener('click', () => {
+    _updater.laterVersion = prompt.version || null;
+    t.remove();
+    if (_updater.toastEl === t) _updater.toastEl = null;
+  });
+  t.appendChild(laterBtn);
+  toastSticky(t);
+  _updater.toastEl = t;
 }
 
 function initUpdater() {
@@ -3636,7 +3976,15 @@ function checkForUpdates() {
 
 function installUpdate() {
   if (!_hasTauriApi()) return;
+  // The app restarts without a page unload event, so save the queue and
+  // position now so the next start resumes at the same song and second.
+  _updater.laterVersion = null;
+  _savePosition();
+  _saveQueue();
   _tauriInvoke('install_update').then(_onUpdaterState).catch(e => {
+    // The failed state event already shows a persistent message for install
+    // failures, so only toast other errors.
+    if (String(e).startsWith('Install failed:')) return;
     toast('Install failed: ' + e, 'error');
   });
 }
@@ -3701,8 +4049,9 @@ function renderUpdaterSettings(container, us) {
   btn.onclick = () => { if (!busy) checkForUpdates(); };
   actions.appendChild(btn);
 
-  if (us.status === 'ready_to_install') {
-    const installBtn = h('button', { className: 'updater-btn-install', type: 'button' }, 'Restart & Install');
+  const installFailed = us.status === 'error' && (us.error_message || '').startsWith('Install failed:');
+  if (us.status === 'ready_to_install' || installFailed) {
+    const installBtn = h('button', { className: 'updater-btn-install', type: 'button' }, installFailed ? 'Try Again' : 'Restart & Install');
     installBtn.onclick = () => installUpdate();
     actions.appendChild(installBtn);
   }
@@ -3866,6 +4215,7 @@ async function _initApp() {
 
 // Setup check on load — wizard or normal app
 (async () => {
+  _flushPendingPlays();
   const needsSetup = await _checkSetup();
   if (!needsSetup) {
     _initApp();

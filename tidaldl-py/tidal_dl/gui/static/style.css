@@ -1326,6 +1326,12 @@ body {
   color: var(--green);
 }
 
+.toast-needs-attention {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
 /* ---- INLINE CONFIRM ---- */
 .confirm-overlay {
   position: fixed;

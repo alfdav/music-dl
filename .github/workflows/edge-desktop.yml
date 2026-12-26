@@ -3,6 +3,10 @@ name: edge-desktop
 on:
   push:
     branches: [master]
+    paths:
+      - tidaldl-py/**
+      - scripts/edge_channel.py
+      - .github/workflows/edge-desktop.yml
   workflow_dispatch:
 
 permissions:

@@ -1,4 +1,5 @@
 """Tests for Home view — DB schema, play tracking, aggregation, API."""
+import sqlite3
 import time
 
 import pytest
@@ -46,7 +47,70 @@ def test_play_events_table_exists(db):
     ).fetchone()
     assert row is not None
     cols = {r["name"] for r in db._conn.execute("PRAGMA table_info(play_events)")}
-    assert cols == {"id", "path", "artist", "genre", "duration", "played_at"}
+    assert cols == {
+        "id", "path", "artist", "genre", "duration", "played_at",
+        "play_key", "title", "album", "tidal_id",
+    }
+    indexes = {r["name"] for r in db._conn.execute("PRAGMA index_list(play_events)")}
+    assert "idx_play_events_play_key" in indexes
+
+
+def test_v20_migration_adds_play_columns_and_backfills_titles(tmp_path):
+    """v20 → v21 adds play columns, backfills title/album from scanned once."""
+    db_path = tmp_path / "legacy.db"
+    conn = sqlite3.connect(str(db_path))
+    conn.execute(
+        """CREATE TABLE scanned (
+            path TEXT PRIMARY KEY, isrc TEXT, status TEXT NOT NULL,
+            artist TEXT, title TEXT, album TEXT, scanned_at INTEGER NOT NULL)"""
+    )
+    conn.execute(
+        "INSERT INTO scanned (path, status, artist, title, album, scanned_at) "
+        "VALUES ('/music/a.flac', 'tagged', 'Harbor Lane', 'Numb', 'Meteora', 1000)"
+    )
+    conn.execute(
+        """CREATE TABLE play_events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            path TEXT, artist TEXT, genre TEXT, duration INTEGER,
+            played_at INTEGER NOT NULL)"""
+    )
+    conn.execute(
+        "INSERT INTO play_events (path, artist, played_at) VALUES ('/music/a.flac', 'Harbor Lane', 100)"
+    )
+    conn.execute(
+        "INSERT INTO play_events (path, artist, played_at) VALUES ('/music/gone.flac', 'Ghost', 200)"
+    )
+    conn.execute(
+        "INSERT INTO play_events (path, artist, played_at) VALUES (NULL, 'Streamed', 300)"
+    )
+    conn.execute("PRAGMA user_version = 20")
+    conn.commit()
+    conn.close()
+
+    db = LibraryDB(db_path)
+    db.open()
+    rows = db._conn.execute(
+        "SELECT path, title, album, play_key, tidal_id FROM play_events ORDER BY played_at"
+    ).fetchall()
+    db.close()
+
+    assert [(r["title"], r["album"]) for r in rows] == [
+        ("Numb", "Meteora"),
+        (None, None),
+        (None, None),
+    ]
+    assert all(r["play_key"] is None and r["tidal_id"] is None for r in rows)
+
+
+def test_log_play_event_play_key_stored_once(db):
+    """Same play_key inserts once; NULL play_keys never conflict."""
+    assert db.log_play_event(path="test.flac", play_key="key-1") is True
+    assert db.log_play_event(path="test.flac", play_key="key-1") is False
+    assert db.log_play_event(path="test.flac") is True
+    assert db.log_play_event(path="test.flac") is True
+    db.commit()
+    count = db._conn.execute("SELECT COUNT(*) FROM play_events").fetchone()[0]
+    assert count == 3
 
 
 def test_increment_play_count(db):
@@ -262,6 +326,88 @@ def test_api_home_play_dedup_within_60s(api_home_client, tmp_path):
     ).fetchone()[0]
     db.close()
     assert count == 1, f"Expected 1 play_event but got {count} — dedup failed"
+
+
+def test_api_home_play_stores_play_key_once(api_home_client, tmp_path):
+    """POST /api/home/play stores a play_key once with title, album, Tidal id, played_at."""
+    host = {"host": "localhost:8765"}
+    token = api_home_client.app.state.ui_secret
+    headers = {**host, "X-CSRF-Token": token, "X-Music-DL-UI": token}
+    payload = {
+        "play_key": "play-key-one",
+        "path": "/tmp/keyed.flac",
+        "artist": "Test",
+        "title": "Song One",
+        "album": "Album One",
+        "tidal_id": 1234,
+        "duration": 180,
+        "played_at": 1700000000,
+    }
+
+    assert api_home_client.post("/api/home/play", json=payload, headers=headers).status_code == 204
+    assert api_home_client.post("/api/home/play", json=payload, headers=headers).status_code == 204
+
+    db = LibraryDB(tmp_path / "library.db")
+    db.open()
+    rows = db._conn.execute("SELECT * FROM play_events").fetchall()
+    db.close()
+
+    assert len(rows) == 1
+    row = rows[0]
+    assert row["play_key"] == "play-key-one"
+    assert row["title"] == "Song One"
+    assert row["album"] == "Album One"
+    assert row["tidal_id"] == 1234
+    assert row["played_at"] == 1700000000
+
+
+def test_api_home_play_keyed_plays_skip_60s_rule(api_home_client, tmp_path):
+    """Plays with different play_keys store even when the path repeats within 60s."""
+    host = {"host": "localhost:8765"}
+    token = api_home_client.app.state.ui_secret
+    headers = {**host, "X-CSRF-Token": token, "X-Music-DL-UI": token}
+    base = {"path": "/tmp/repeat.flac", "artist": "Test", "duration": 180}
+
+    for key in ("repeat-one", "repeat-two"):
+        resp = api_home_client.post(
+            "/api/home/play", json={**base, "play_key": key}, headers=headers
+        )
+        assert resp.status_code == 204
+
+    db = LibraryDB(tmp_path / "library.db")
+    db.open()
+    count = db._conn.execute(
+        "SELECT COUNT(*) FROM play_events WHERE path = ?", ("/tmp/repeat.flac",)
+    ).fetchone()[0]
+    db.close()
+    assert count == 2
+
+
+def test_api_home_play_streamed_tidal_track(api_home_client, tmp_path):
+    """A streamed play has no path and keeps its title, album and Tidal id."""
+    host = {"host": "localhost:8765"}
+    token = api_home_client.app.state.ui_secret
+    headers = {**host, "X-CSRF-Token": token, "X-Music-DL-UI": token}
+    payload = {
+        "play_key": "stream-key",
+        "artist": "Artist One",
+        "title": "Stream Song",
+        "album": "Stream Album",
+        "tidal_id": 987654,
+        "duration": 240,
+    }
+
+    resp = api_home_client.post("/api/home/play", json=payload, headers=headers)
+    assert resp.status_code == 204
+
+    db = LibraryDB(tmp_path / "library.db")
+    db.open()
+    row = db._conn.execute("SELECT * FROM play_events").fetchone()
+    db.close()
+    assert row["path"] is None
+    assert row["title"] == "Stream Song"
+    assert row["album"] == "Stream Album"
+    assert row["tidal_id"] == 987654
 
 
 def test_home_stats_this_week_with_recent_plays(db):
