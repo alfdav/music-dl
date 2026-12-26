@@ -709,12 +709,16 @@ def auth_account(tidal: Tidal = Depends(get_tidal_instance)) -> dict:
 @router.post("/auth/reset")
 def auth_reset(tidal: Tidal = Depends(get_tidal_instance)) -> dict:
     """Remove local OAuth credentials without starting a provider request."""
-    if token_refresh_in_flight():
-        raise HTTPException(
-            status_code=409,
-            detail="Reset is disabled while a token refresh is in progress",
-        )
     with _login_lock:
+        # Checked under the lock so a refresh started by a login or status
+        # call cannot slip in between the check and the logout. Holding
+        # _login_lock over tidal.logout() (network I/O) is a documented
+        # limitation and is not addressed here.
+        if token_refresh_in_flight():
+            raise HTTPException(
+                status_code=409,
+                detail="Reset is disabled while a token refresh is in progress",
+            )
         try:
             if not tidal.logout():
                 raise RuntimeError("Tidal logout returned false")

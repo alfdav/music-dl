@@ -600,6 +600,18 @@ class LibraryIndex:
         with self._scan_lock:
             self._reconcile_progress = {**self._reconcile_progress, **overrides}
 
+    def _complete_scan_progress(self, **overrides) -> None:
+        with self._scan_lock:
+            self._scan_running = False
+            self._scan_progress = {**self._scan_progress, **overrides}
+
+    def _complete_reconcile_progress(self, *, last_at: bool = False, **overrides) -> None:
+        with self._scan_lock:
+            self._reconcile_running = False
+            self._reconcile_progress = {**self._reconcile_progress, **overrides}
+            if last_at:
+                self._reconcile_last_at = time.time()
+
     def scan_status(self) -> dict:
         with self._scan_lock:
             return {"scanning": self._scan_running, **self._scan_progress}
@@ -643,6 +655,8 @@ class LibraryIndex:
     def run_scan_blocking(self, *, rescan: bool = False, force: bool = False) -> None:
         """Synchronous scan hook for tests and callers that own the thread."""
         with self._scan_lock:
+            if self._scan_running or self._reconcile_running:
+                return
             self._scan_running = True
             self._scan_progress = _new_scan_progress(phase="preparing")
         self._background_scan(rescan, force)
@@ -740,8 +754,12 @@ class LibraryIndex:
             scan_dirs = _scan_directories()
             if any(_scan_root_unlistable(root) for root in scan_dirs):
                 logger.warning("Library folder is not readable — skipping reconcile to preserve cache")
-                self._update_reconcile_progress(phase="error", done=True, error=_UNREADABLE_ROOT_ERROR)
-                self._reconcile_last_at = time.time()
+                self._complete_reconcile_progress(
+                    phase="error",
+                    done=True,
+                    error=_UNREADABLE_ROOT_ERROR,
+                    last_at=True,
+                )
                 return
             db = library_db()
             if scan_dirs:
@@ -756,15 +774,6 @@ class LibraryIndex:
                     logger.info("Dropped %d rows under skipped directories", dropped)
             if unreadable_roots:
                 logger.warning("Library folder is not readable — skipping reconcile to preserve cache")
-            self._update_reconcile_progress(
-                phase="error" if unreadable_roots else "done",
-                done=True,
-                migrated=len(result.migrations),
-                indexed=len(result.indexed),
-                missing=len(result.marked_missing),
-                directory_moves=len(result.directory_moves),
-                error=_UNREADABLE_ROOT_ERROR if unreadable_roots else None,
-            )
             if not unreadable_roots:
                 _record_completion(db, "last_reconcile_at")
             remember_playback_migrations(result.migrations)
@@ -774,10 +783,19 @@ class LibraryIndex:
             else:
                 invalidate_library_db()
                 db = None
-            self._reconcile_last_at = time.time()
+            self._complete_reconcile_progress(
+                phase="error" if unreadable_roots else "done",
+                done=True,
+                migrated=len(result.migrations),
+                indexed=len(result.indexed),
+                missing=len(result.marked_missing),
+                directory_moves=len(result.directory_moves),
+                error=_UNREADABLE_ROOT_ERROR if unreadable_roots else None,
+                last_at=True,
+            )
         except Exception as exc:  # noqa: BLE001
             logger.warning("Path reconcile failed: %s", exc)
-            self._update_reconcile_progress(phase="error", done=True, error=str(exc))
+            self._complete_reconcile_progress(phase="error", done=True, error=str(exc))
         finally:
             if db is not None:
                 db.release_transaction()
@@ -808,7 +826,7 @@ class LibraryIndex:
 
             if not scan_dirs:
                 logger.warning("No scan directories reachable — skipping scan to preserve cache")
-                self._update_scan_progress(phase="done", scanned=0, total=0, done=True, error=None)
+                self._complete_scan_progress(phase="done", scanned=0, total=0, done=True, error=None)
                 return
 
             if any(music_root_offline(root, db) for root in scan_dirs):
@@ -835,10 +853,10 @@ class LibraryIndex:
                 dropped = drop_skipped_scan_paths(db)
                 if dropped:
                     logger.info("Dropped %d rows under skipped directories", dropped)
-                self._update_scan_progress(phase="done", scanned=0, total=0, done=True, error=None)
                 _record_completion(db, "last_scan_at")
                 self._finish_album_scan(db)
                 db = None
+                self._complete_scan_progress(phase="done", scanned=0, total=0, done=True, error=None)
                 return
 
             self._update_scan_progress(phase="discovering", scanned=0, total=0, done=False, error=None)
@@ -888,7 +906,7 @@ class LibraryIndex:
                     "%d library folder(s) not readable — skipping scan to preserve cache",
                     len(unreadable_roots),
                 )
-                self._update_scan_progress(phase="error", done=True, error=_UNREADABLE_ROOT_ERROR)
+                self._complete_scan_progress(phase="error", done=True, error=_UNREADABLE_ROOT_ERROR)
                 return
 
             _align_scan_spellings(db, on_disk_by_key, scan_dirs)
@@ -1009,7 +1027,7 @@ class LibraryIndex:
                 if repaired:
                     logger.info("Repaired metadata for %d cached rows", repaired)
 
-            self._update_scan_progress(phase="sweeping", done=False)
+            self._update_scan_progress(phase="sweeping", scanned=0, total=0, done=False)
             dropped = drop_skipped_scan_paths(db)
             if dropped:
                 logger.info("Dropped %d rows under skipped directories", dropped)
@@ -1039,7 +1057,7 @@ class LibraryIndex:
                     for path in restored:
                         db.clear_missing(path)
 
-            self._update_scan_progress(phase="finalizing", done=False)
+            self._update_scan_progress(phase="finalizing", scanned=0, total=0, done=False)
 
             try:
                 rec = _path_reconciler(db, scan_dirs)
@@ -1087,20 +1105,20 @@ class LibraryIndex:
                     with db.write_transaction():
                         db.set_genre_batch(genre_updates)
 
-            self._update_scan_progress(
+            _record_completion(db, "last_scan_at")
+            run_library_maintenance(db, settings_cls=Settings)
+            self._finish_album_scan(db)
+            db = None
+            self._complete_scan_progress(
                 phase="done",
                 done=True,
                 scanned=indexed,
                 total=len(new_paths),
                 error=None,
             )
-            _record_completion(db, "last_scan_at")
-            run_library_maintenance(db, settings_cls=Settings)
-            self._finish_album_scan(db)
-            db = None
         except Exception as exc:  # noqa: BLE001
             logger.warning("Scan failed: %s", exc)
-            self._update_scan_progress(phase="error", done=True, error=str(exc))
+            self._complete_scan_progress(phase="error", done=True, error=str(exc))
         finally:
             if db is not None:
                 db.release_transaction()
