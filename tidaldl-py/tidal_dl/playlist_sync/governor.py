@@ -95,18 +95,31 @@ class Governor:
         if status in _HALT_STATUSES:
             self.halt(str(status))
 
-    def _account(self) -> None:
-        self.cycle_count += 1
+    def _reserve(self) -> bool:
+        """Claim one download slot before running the download.
+
+        The daily slot is claimed atomically in the ledger, so two processes
+        cannot both read the same count and both proceed past the cap.
+        """
+        if self.halted_reason or self.cycle_count >= self.max_per_cycle:
+            return False
         if self.persist_counts:
-            self.ledger.increment_downloads(self.day)
+            if not self.ledger.claim_download(self.day, self.max_per_day):
+                return False
+        elif self.ledger.downloads_on(self.day) + self.cycle_count >= self.max_per_day:
+            return False
+        self.cycle_count += 1
+        return True
 
     def download(self, fn: Callable[[], DownloadResult]) -> DownloadResult | None:
         """Run one download. Applies the gap, then the API pacer, then fn."""
-        if not self.auth_ok() or not self.can_download():
+        if not self.auth_ok():
             return None
         if self._in_flight:
             raise RuntimeError("playlist sync already has a download in flight")
-        if self.cycle_count > 0:
+        if not self._reserve():
+            return None
+        if self.cycle_count > 1:
             self._sleep(self._rng.uniform(self.gap_sec_min, self.gap_sec_max))
         self.pacer.wait_before_api(enabled=True)
         if self.halted_reason:
@@ -118,10 +131,8 @@ class Governor:
             except Exception as exc:  # noqa: BLE001 — download errors become a result; 401 and 429 halt
                 code = status_code_of(exc)
                 self.note_http(code)
-                self._account()
                 return DownloadResult(status="failed", http_status=code, error=type(exc).__name__)
         finally:
             self._in_flight = False
         self.note_http(result.http_status)
-        self._account()
         return result

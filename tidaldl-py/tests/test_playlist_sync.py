@@ -5,6 +5,9 @@ from __future__ import annotations
 import ast
 import json
 import os
+import sqlite3
+import threading
+import time
 import unicodedata
 from datetime import UTC, datetime
 from pathlib import Path
@@ -20,9 +23,9 @@ from tidal_dl.playlist_sync.downloads import JobServiceDownloader
 from tidal_dl.playlist_sync.ledger import Ledger, default_ledger_path
 from tidal_dl.playlist_sync.matcher import normalize_playlist_name, normalize_title
 from tidal_dl.playlist_sync.models import AppendResult, Candidate, DownloadResult, PlaylistRef, Track
-from tidal_dl.playlist_sync.status import LedgerStatus
 from tidal_dl.playlist_sync.mount import download_path_available
 from tidal_dl.playlist_sync.recording import same_recording
+from tidal_dl.playlist_sync.status import LedgerStatus
 from tidal_dl.playlist_sync.unicode_norm import apply_prefix_map, nfc_path
 from tidal_dl.playlist_sync.verify import markers_in, verify
 
@@ -3117,3 +3120,191 @@ def test_ledger_key_still_on_playlist_blocks_another_copy(tmp_path: Path):
     assert kept is not None
     assert kept["plex_rating_key"] == "25535"
     assert kept["status"] == "added"
+
+
+def test_second_cycle_is_blocked_while_first_is_running(tmp_path: Path):
+    started = threading.Event()
+    release = threading.Event()
+
+    class _BlockingSource(_Source):
+        def list_playlists(self):
+            started.set()
+            release.wait(timeout=5)
+            return super().list_playlists()
+
+    rows = [_track("tidal", "1401", "Example Song", isrc="XX0000001401")]
+    source = _BlockingSource("tidal", [(_playlist("tidal", "pl-a", "Playlist A", "2026-01-01"), rows)])
+    first: dict[str, object] = {}
+
+    def run_first():
+        store = Ledger(tmp_path / "playlist_sync.db")
+        try:
+            first["report"], _, _ = _run(tmp_path, source, ledger=store)
+        finally:
+            store.close()
+
+    worker = threading.Thread(target=run_first)
+    worker.start()
+    assert started.wait(timeout=5)
+    second, _, _ = _run(tmp_path, source, ledger=Ledger(tmp_path / "playlist_sync.db"))
+    release.set()
+    worker.join(timeout=5)
+    assert not worker.is_alive()
+    assert second.halted_reason == "already_running"
+    assert second.playlists == []
+    assert first["report"].halted_reason is None
+
+
+def test_daily_cap_reservation_is_atomic_across_connections(tmp_path: Path):
+    from tidal_dl.playlist_sync.governor import Governor
+
+    path = tmp_path / "playlist_sync.db"
+    day = "2026-10-06"
+    Ledger(path).close()
+    calls: list[int] = []
+    results: list[DownloadResult | None] = []
+    barrier = threading.Barrier(2, timeout=5)
+
+    def worker():
+        store = Ledger(path)
+        try:
+            governor = Governor(
+                ledger=store,
+                day=day,
+                max_per_cycle=5,
+                max_per_day=1,
+                gap_sec_min=0,
+                gap_sec_max=0,
+                auth_state=lambda: "credentials_ready",
+                sleep=lambda _seconds: None,
+                pacer=TidalApiPacer(delay_min=0, delay_max=0, sleeper=lambda _s: None, clock=lambda: 0.0),
+            )
+            barrier.wait()
+
+            def download() -> DownloadResult:
+                calls.append(1)
+                time.sleep(0.05)
+                return DownloadResult(status="completed", path="/music/x.flac")
+
+            results.append(governor.download(download))
+        finally:
+            store.close()
+
+    workers = [threading.Thread(target=worker) for _ in range(2)]
+    for item in workers:
+        item.start()
+    for item in workers:
+        item.join(timeout=10)
+    assert all(not item.is_alive() for item in workers)
+    assert len(calls) == 1
+    assert sum(result is None for result in results) == 1
+    store = Ledger(path)
+    try:
+        assert store.downloads_on(day) == 1
+        assert not store.claim_download(day, 1)
+    finally:
+        store.close()
+
+
+def test_queued_claim_does_not_overwrite_a_changed_status(tmp_path: Path):
+    store = Ledger(tmp_path / "playlist_sync.db")
+    track = _track("tidal", "1411", "Example Song", isrc="XX0000001411")
+    name = normalize_playlist_name("Playlist A")
+    assert store.claim_queued(track, name, seen_at="2026-10-06T12:00:00", expected_status=None)
+    assert store.get_track("tidal", "1411", name)["status"] == "queued"
+
+    store.set_status(track, name, LedgerStatus.DOWNLOADED, seen_at="2026-10-06T12:00:01")
+    assert not store.claim_queued(track, name, seen_at="2026-10-06T12:00:02", expected_status="seen")
+    assert store.get_track("tidal", "1411", name)["status"] == "downloaded"
+
+    assert store.claim_queued(track, name, seen_at="2026-10-06T12:00:03", expected_status="downloaded")
+    assert store.get_track("tidal", "1411", name)["status"] == "queued"
+    store.close()
+
+
+def test_download_skips_when_another_writer_changed_status(tmp_path: Path):
+    track = _track("apple", "apple-1", "Example Song", isrc="XX0000001421")
+    source = _Source("apple", [(_playlist("apple", "pl-a", "Playlist A", "2026-01-01"), [track])])
+    store = Ledger(tmp_path / "playlist_sync.db")
+    name = normalize_playlist_name("Playlist A")
+
+    def search(item: Track) -> list[Candidate]:
+        # A concurrent writer finishes this row after the cycle read it as seen.
+        store.set_status(item, name, LedgerStatus.DOWNLOADED, seen_at="2026-10-06T11:59:59")
+        return [_candidate("Example Song", isrc="XX0000001421", ident="555")]
+
+    downloads = _Downloads()
+    report, _, _ = _run(tmp_path, source, downloads=downloads, search=search, ledger=store)
+    assert downloads.calls == []
+    assert store.get_track("apple", "apple-1", name)["status"] == "downloaded"
+    assert [entry["status"] for entry in report.skipped] == ["skipped"]
+    assert "already_claimed" in report.skipped[0]["reasons"]
+
+
+def test_status_check_constraint_migrates_existing_database(tmp_path: Path):
+    path = tmp_path / "playlist_sync.db"
+    name = normalize_playlist_name("Playlist A")
+    conn = sqlite3.connect(path)
+    conn.execute(
+        """CREATE TABLE tracks (
+            source TEXT NOT NULL,
+            source_track_id TEXT NOT NULL,
+            name_norm TEXT NOT NULL,
+            isrc TEXT,
+            title TEXT,
+            artist TEXT,
+            album TEXT,
+            duration REAL,
+            first_seen_at TEXT,
+            status TEXT NOT NULL,
+            last_failure_day TEXT,
+            plex_rating_key TEXT,
+            available INTEGER NOT NULL DEFAULT 1,
+            version TEXT NOT NULL DEFAULT '',
+            PRIMARY KEY (source, source_track_id, name_norm)
+        )"""
+    )
+    conn.execute(
+        """INSERT INTO tracks (
+            source, source_track_id, name_norm, title, first_seen_at, status
+        ) VALUES (?, ?, ?, ?, ?, ?)""",
+        ("tidal", "1431", name, "Example Song", "2026-10-01T00:00:00", "seen"),
+    )
+    conn.execute(
+        """INSERT INTO tracks (
+            source, source_track_id, name_norm, title, first_seen_at, status
+        ) VALUES (?, ?, ?, ?, ?, ?)""",
+        ("tidal", "1432", name, "Other Song", "2026-10-01T00:00:00", "downloaded"),
+    )
+    conn.commit()
+    conn.close()
+
+    store = Ledger(path)
+    try:
+        seen = store.get_track("tidal", "1431", name)
+        done = store.get_track("tidal", "1432", name)
+        assert seen is not None and seen["title"] == "Example Song"
+        assert seen["status"] == "seen"
+        assert seen["on_playlist"] == 1
+        assert seen["local_path"] is None
+        assert done is not None and done["status"] == "downloaded"
+        sql = store._conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'tracks'"
+        ).fetchone()["sql"]
+        assert "CHECK (status IN (" in sql
+    finally:
+        store.close()
+
+    check = sqlite3.connect(path)
+    try:
+        with pytest.raises(sqlite3.IntegrityError):
+            check.execute("UPDATE tracks SET status = 'bogus' WHERE source_track_id = '1431'")
+    finally:
+        check.rollback()
+        check.close()
+
+    reopened = Ledger(path)
+    try:
+        assert reopened.get_track("tidal", "1431", name)["status"] == "seen"
+    finally:
+        reopened.close()
