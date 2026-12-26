@@ -10,26 +10,26 @@ from fastapi.testclient import TestClient
 
 from tidal_dl.gui.tidal_ref import looks_like_web_url, parse_tidal_ref
 
-CLASICOS_ALBUM = "Clásicos de la Provincia 30 Años (Remastered & Expanded)"
-CLASICOS_TRACK = "La gota fría (Remastered 30 años)"
+CLASICOS_ALBUM = "Clásicos de la Comarca 30 Años (Remastered & Expanded)"
+CLASICOS_TRACK = "La brisa fría (Remastered 30 años)"
 CLASICOS_ALBUM_ID = 330865537
-CLASICOS_TRACK_ID = 330865538
-CARLOS_ID = 3628717
-TRACK_URL = "https://tidal.com/track/330865538/u"
+CLASICOS_TRACK_ID = 100000001
+ARTIST_ID = 1000001
+TRACK_URL = "https://tidal.com/track/100000001/u"
 
 
 def test_parse_tidal_track_urls_and_bare_id():
-    expected = ("track", "330865538")
+    expected = ("track", "100000001")
     assert parse_tidal_ref(TRACK_URL) == expected
-    assert parse_tidal_ref("https://tidal.com/browse/track/330865538") == expected
-    assert parse_tidal_ref("https://listen.tidal.com/track/330865538/u") == expected
-    assert parse_tidal_ref("tidal.com/track/330865538") == expected
-    assert parse_tidal_ref("330865538", type_hint="tracks") == expected
+    assert parse_tidal_ref("https://tidal.com/browse/track/100000001") == expected
+    assert parse_tidal_ref("https://listen.tidal.com/track/100000001/u") == expected
+    assert parse_tidal_ref("tidal.com/track/100000001") == expected
+    assert parse_tidal_ref("100000001", type_hint="tracks") == expected
 
 
 def test_parse_tidal_album_artist_playlist_urls():
     assert parse_tidal_ref("https://tidal.com/album/330865537") == ("album", "330865537")
-    assert parse_tidal_ref("https://tidal.com/browse/artist/3628717/u") == ("artist", "3628717")
+    assert parse_tidal_ref("https://tidal.com/browse/artist/1000001/u") == ("artist", "1000001")
     assert parse_tidal_ref("https://listen.tidal.com/playlist/abc-def-123") == (
         "playlist",
         "abc-def-123",
@@ -39,13 +39,13 @@ def test_parse_tidal_album_artist_playlist_urls():
 
 def test_parse_rejects_unknown_and_non_tidal_urls():
     assert parse_tidal_ref("https://tidal.com/unknown/999") is None
-    assert parse_tidal_ref("https://evil.example/track/330865538") is None
+    assert parse_tidal_ref("https://evil.example/track/100000001") is None
     assert parse_tidal_ref(CLASICOS_ALBUM) is None
     assert looks_like_web_url(TRACK_URL) is True
-    assert looks_like_web_url("tidal.com/track/330865538") is True
+    assert looks_like_web_url("tidal.com/track/100000001") is True
     assert looks_like_web_url("https://evil.example/x") is True
     assert looks_like_web_url(CLASICOS_ALBUM) is False
-    planted = "https://evil.example/tidal.com/track/330865538"
+    planted = "https://evil.example/tidal.com/track/100000001"
     assert looks_like_web_url(planted) is True
     assert parse_tidal_ref(planted) is None
     assert looks_like_web_url("evil.example/tidal.com/track/1") is False
@@ -137,14 +137,14 @@ class _ResolveSession:
         clasicos_track = _track(
             CLASICOS_TRACK_ID,
             CLASICOS_TRACK,
-            "Carlos Vives",
+            "Mateo Rios",
             CLASICOS_ALBUM,
             CLASICOS_ALBUM_ID,
-            artist_id=CARLOS_ID,
+            artist_id=ARTIST_ID,
         )
         self._track = clasicos_track
-        self._album = _album(CLASICOS_ALBUM_ID, CLASICOS_ALBUM, "Carlos Vives", [clasicos_track])
-        self._artist = _artist(CARLOS_ID, "Carlos Vives", [self._album])
+        self._album = _album(CLASICOS_ALBUM_ID, CLASICOS_ALBUM, "Mateo Rios", [clasicos_track])
+        self._artist = _artist(ARTIST_ID, "Mateo Rios", [self._album])
 
     def check_login(self):
         return True
@@ -164,7 +164,7 @@ class _ResolveSession:
         return self._album
 
     def artist(self, artist_id):
-        if int(artist_id) != CARLOS_ID:
+        if int(artist_id) != ARTIST_ID:
             raise RuntimeError("unknown artist")
         return self._artist
 
@@ -226,7 +226,7 @@ def test_unknown_url_returns_error_without_search(monkeypatch):
 def test_planted_tidal_path_is_not_resolved_or_searched(monkeypatch):
     session = _ResolveSession()
     client = _search_client(monkeypatch, session)
-    planted = "https://evil.example/tidal.com/track/330865538"
+    planted = "https://evil.example/tidal.com/track/100000001"
 
     resp = client.get(
         f"/api/search?q={quote(planted, safe='')}&type=tracks",
@@ -280,13 +280,13 @@ def test_album_title_track_search_surfaces_clasicos_album_tracks(monkeypatch):
     clasicos_track = _track(
         CLASICOS_TRACK_ID,
         CLASICOS_TRACK,
-        "Carlos Vives",
+        "Mateo Rios",
         CLASICOS_ALBUM,
         CLASICOS_ALBUM_ID,
-        artist_id=CARLOS_ID,
+        artist_id=ARTIST_ID,
     )
     clasicos_album = _album(
-        CLASICOS_ALBUM_ID, CLASICOS_ALBUM, "Carlos Vives", [clasicos_track]
+        CLASICOS_ALBUM_ID, CLASICOS_ALBUM, "Mateo Rios", [clasicos_track]
     )
 
     class Session:
@@ -333,10 +333,10 @@ def test_artist_name_track_search_keeps_track_hits(monkeypatch):
     from tidalapi.album import Album
     from tidalapi.media import Track
 
-    hit_a = _track(11, "La tierra del olvido", "Carlos Vives", "La Tierra del Olvido", 100, artist_id=CARLOS_ID)
-    hit_b = _track(12, "Pa' Mayte", "Carlos Vives", "La Tierra del Olvido", 100, artist_id=CARLOS_ID)
-    self_titled = _track(99, "Carlos Vives", "Carlos Vives", "Carlos Vives", 200, artist_id=CARLOS_ID)
-    self_titled_album = _album(200, "Carlos Vives", "Carlos Vives", [self_titled])
+    hit_a = _track(11, "La casa del viento", "Mateo Rios", "La Casa del Viento", 100, artist_id=ARTIST_ID)
+    hit_b = _track(12, "Pa' Lucia", "Mateo Rios", "La Casa del Viento", 100, artist_id=ARTIST_ID)
+    self_titled = _track(99, "Mateo Rios", "Mateo Rios", "Mateo Rios", 200, artist_id=ARTIST_ID)
+    self_titled_album = _album(200, "Mateo Rios", "Mateo Rios", [self_titled])
 
     class Session:
         def __init__(self):
@@ -361,7 +361,7 @@ def test_artist_name_track_search_keeps_track_hits(monkeypatch):
     client = _search_client(monkeypatch, session)
 
     resp = client.get(
-        f"/api/search?q={quote('Carlos Vives')}&type=tracks",
+        f"/api/search?q={quote('Mateo Rios')}&type=tracks",
         headers={"host": "localhost:8765"},
     )
 
@@ -424,12 +424,12 @@ def test_artist_discography_is_not_library_only(monkeypatch):
     client = _search_client(monkeypatch, session)
 
     resp = client.get(
-        f"/api/artists/{CARLOS_ID}/albums",
+        f"/api/artists/{ARTIST_ID}/albums",
         headers={"host": "localhost:8765"},
     )
 
     assert resp.status_code == 200
     data = resp.json()
-    assert data["artist"]["id"] == CARLOS_ID
+    assert data["artist"]["id"] == ARTIST_ID
     assert any(album["id"] == CLASICOS_ALBUM_ID for album in data["albums"])
     assert session.searches == []

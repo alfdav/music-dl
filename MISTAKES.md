@@ -1,5 +1,7 @@
 # Mistakes
 
+> Prevention rules here are enforced by regression tests: [`tidaldl-py/tests/test_mistakes_regressions.py`](tidaldl-py/tests/test_mistakes_regressions.py), [`tidaldl-py/tests/test_static_assets.py`](tidaldl-py/tests/test_static_assets.py), [`tidaldl-py/tests/test_adr_invariants.py`](tidaldl-py/tests/test_adr_invariants.py), and [`tests/test_agent_rules_static.py`](tests/test_agent_rules_static.py). Entries are historical postmortems, not read-time rules.
+
 ## 2026-09-29 — Desktop shell attached to a stale sidecar after an update
 
 **What happened:** A 1.7.12 app installed over 1.7.11 still found the Sep 15 `music-dl-server` on port 8765. Health reported `version: 1.7.11` and `mode: tauri-sidecar`. Quitting the old app left that process running, and the new shell would have attached to it.
@@ -74,7 +76,7 @@
 
 ## 2026-09-27 — Live playlist load statted the SMB share and scrolled the wrong box
 
-**What happened:** PR #194 at 15574bec passed mocked CI, then failed on a Mac whose library is an SMB share (`/Volumes/Music`). The 'Us' playlist (555 entries, 440 unique) took 12 s for the first page and about 2 minutes for the list. Scrolling during load blanked the virtual window. Play started at 50 tracks and finished at 441. Home-back restored scroll 20,000 as 44; browser-back restored 0. A stuck Tidal 429 retried forever.
+**What happened:** PR #194 at 15574bec passed mocked CI, then failed on a Mac whose library is an SMB share (`/Volumes/Music`). A playlist with about 550 entries took 12 s for the first page and about 2 minutes for the list. Scrolling during load blanked the virtual window. Play started at 50 tracks and finished at the full list. Home-back restored scroll 20,000 as 44; browser-back restored 0. A stuck Tidal 429 retried forever.
 
 **Root cause:** Display matching still called `match_local_row` → `resolve_live_library_path`, which `stat`s every candidate on the request path. CI's fake DB never touched the filesystem, and a missing local file stats quickly. `.main` is `overflow: hidden`; `#view` is the scroller. Virtual paint, scroll restore, and listeners read `.main.scrollTop`. Page append dropped rows by track id, so playlist repeats never joined the queue. `_fetch_pages` slept on 429 with no retry cap.
 
@@ -648,9 +650,9 @@
 
 **Prevention:** Bump Tauri to 2.11.5 / `tauri-utils` 2.9.3 (`build-2` / `dom_query`) to drop `kuchikiki` and all `rand`. Do not `cargo update -p glib` and do not `[patch]` glib 0.20 onto gtk 0.18. Ignore glib `<0.20` in `.github/dependabot.yml` until Tauri 3 GTK4. Re-run `cargo tree -i glib` / `cargo tree -i rand` after every Tauri minor.
 
-## 2026-09-04 — 165 Alizée search test looked unrooted after 167
+## 2026-09-04 — 165 Marée search test looked unrooted after 167
 
-**What happened:** Bag integration of #165 + #167 made `GET /api/library/search?q=Alizée` return `total=0`. The 165 fixture inserted `/Volumes/Music/Alizée/...` NFC/NFD twins into the pytest library DB.
+**What happened:** Bag integration of #165 + #167 made `GET /api/library/search?q=Marée` return `total=0`. The 165 fixture inserted `/Volumes/Music/Marée/...` NFC/NFD twins into the pytest library DB.
 
 **Root cause:** #167 `_library_db()` drops rows outside configured roots. Pytest Settings default to `~/download`, so the live-shaped `/Volumes/Music` twins were treated as leftover QA paths.
 
@@ -706,7 +708,7 @@
 
 ## 2026-09-03 — First-run reconcile missed whole-album directory renames
 
-**What happened:** After a live 1.7.8 reorg, 2,426 of 7,634 audio files were stale rows and 1,594 on-disk files had no row. The dominant pattern was whole-album directory renames (strip a redundant `Artist - ` prefix), with vanished and appeared directory counts matching 1:1. The first reconciler only collected vanished rows from stored `scanned_dirs` keys. On upgrade that table is empty, so the 2,426 stale paths were never candidates. Per-file matching was also O(vanished × appeared) and applied every migration in one transaction.
+**What happened:** After a live 1.7.8 reorg, about a third of the audio files were stale rows and many on-disk files had no row. The dominant pattern was whole-album directory renames (strip a redundant `Artist - ` prefix), with vanished and appeared directory counts matching 1:1. The first reconciler only collected vanished rows from stored `scanned_dirs` keys. On upgrade that table is empty, so the stale paths were never candidates. Per-file matching was also O(vanished × appeared) and applied every migration in one transaction.
 
 **Root cause:** Change detection treated "no stored signatures" as "every current dir is new" and never set-diffed known paths against the walk. Album-scale renames were then planned as N independent file searches.
 
@@ -714,7 +716,7 @@
 
 ## 2026-09-03 — Root-only scan fingerprint skipped nested folder moves
 
-**What happened:** After a live 1.7.8 user reorganized `/Volumes/Music`, 2,426 of 11,970 `scanned` rows (20.3%) pointed at deleted paths. Albums rendered as 2/16 tracks. `POST /api/library/scan` printed "Scan directories unchanged — skipping" because `scan_fingerprint` only hashed configured-root mtimes + row count.
+**What happened:** After a live 1.7.8 user reorganized `/Volumes/Music`, about 20% of the `scanned` rows pointed at deleted paths. Albums rendered as 2/16 tracks. `POST /api/library/scan` printed "Scan directories unchanged — skipping" because `scan_fingerprint` only hashed configured-root mtimes + row count.
 
 **Root cause:** `scanned.path` was the only identity. Nested moves do not change a root's mtime or the row count, so the fast-path skipped the walk. When a walk did run, vanished paths were pruned and new paths inserted, wiping `play_count` / favorites / `play_events`.
 
@@ -746,7 +748,7 @@
 
 ## 2026-09-01 — Library served leftover QA rows outside the music root
 
-**What happened:** Live 1.7.8 search (`Night Watch`) and Recents showed Sting *The Last Ship (Live at the Rijksmuseum)* at `/Users/hackbook/.cache/tactica/music-dl-pr149-qa/...flac`. The file was gone. Art returned 403 because the path was outside `/Volumes/Music`. Settings scan path was only `/Volumes/Music`.
+**What happened:** Live 1.7.8 search (`Night Harbor`) and Recents showed Rowan *The Long Tide (Live at the Town Hall)* at `/Users/example/.cache/qa-cache/music-dl-pr149-qa/...flac`. The file was gone. Art returned 403 because the path was outside `/Volumes/Music`. Settings scan path was only `/Volumes/Music`.
 
 **Root cause:** `scanned` is a shared ledger. Search/Recents return every row. Sync prune waits for a successful walk, and the fingerprint fast-path only drops `#recycle` rows, so leftover rows from an isolated QA profile stayed forever.
 
@@ -754,9 +756,9 @@
 
 ## 2026-09-01 — NFC/NFD path twins double-counted one inode
 
-**What happened:** Live 1.7.8 Zeratool `GET /api/library/search?q=Alizée` returned two rows for one FLAC. `os.stat` inodes matched. Album/artist counts were 2x.
+**What happened:** Live 1.7.8 `GET /api/library/search?q=Marée` returned two rows for one FLAC. `os.stat` inodes matched. Album/artist counts were 2x.
 
-**Root cause:** macOS `os.walk` yields NFD (`Alizée`). Tags/downloads record NFC (`Alizée`). `scanned.path` is a raw-string PK, so both rows survived. `known_paths()` set-diff treated them as different files.
+**Root cause:** macOS `os.walk` yields NFD (`Marée`). Tags/downloads record NFC (`Marée`). `scanned.path` is a raw-string PK, so both rows survived. `known_paths()` set-diff treated them as different files.
 
 **Prevention:** Index `unicodedata.normalize("NFC", path)`. Collapse existing NFC/NFD (or same-inode NFC-equal) twins on open/scan. Do not rewrite files or rename artist folders. Teach 169 allowlist / `_exact_scanned_path` / path lookups to accept both forms without treating them as a move.
 
@@ -778,7 +780,7 @@
 
 ## 2026-09-01 — Root reuse treated `Album [FLAC]` as an artist match
 
-**What happened:** `_find_legacy_album_dir` reused a music-root folder if it had a trailing codec bracket, even with no `Artist - ` prefix. `Greatest Hits [FLAC]` would steal a Billy Idol download.
+**What happened:** `_find_legacy_album_dir` reused a music-root folder if it had a trailing codec bracket, even with no `Artist - ` prefix. `Greatest Hits [FLAC]` would steal a Danny Frost download.
 
 **Root cause:** Codec brackets were treated as enough leftover signal at the library root.
 
@@ -802,7 +804,7 @@
 
 ## 2026-09-01 — Clean Up preview timed out on an 11.8k library
 
-**What happened:** Live 1.7.8 Zeratool `GET /api/duplicates/preview` sat ~30s and never painted. No `POST /api/duplicates/clean` was sent.
+**What happened:** Live 1.7.8 `GET /api/duplicates/preview` sat ~30s and never painted. No `POST /api/duplicates/clean` was sent.
 
 **Root cause:** `_preview_sync` called `_prune_stale`, which `os.path.exists` every scanned path. On a NAS that is a full-library stat. Grouping also mixed `#recycle` path-component trash with live extras.
 
@@ -810,15 +812,15 @@
 
 ## 2026-08-31 — Track-row source label kissed the download icon
 
-**What happened:** Tetrarch on live 1.7.8 saw duration `3:35`, then lowercase `tidal`, then a download-tray icon sitting on the final `l`. Duration-to-source looked fine. Search, library, and album tracks share that row.
+**What happened:** A user on live 1.7.8 saw duration `3:35`, then lowercase `tidal`, then a download-tray icon sitting on the final `l`. Duration-to-source looked fine. Search, library, and album tracks share that row.
 
 **Root cause:** `.track-actions` is a 40px grid column holding both the source-tag and a 40px `.dl-btn`, with `display: flex` and no `gap`.
 
-**Prevention:** Flex-gap the actions cluster using the 12px track-row rhythm. Size the actions column for label + gap + icon (84px). Do not letter-space `tidal`. Cover with a CSS contract test.
+**Prevention:** Flex-gap the actions cluster using the 12px track-row rhythm. Size the actions column for label + gap + icon (84px). No extra letter-spacing on `.tidal-tag`; the shared `.source-tag` chip keeps its 0.5px tracking. Cover with a CSS contract test.
 
 ## 2026-08-31 — History stayed on the old card after a successful download
 
-**What happened:** Live `/api/downloads/history` returned two done rows (La gota fría + The Call) but Downloads History still painted only the old The Call card until a full app restart.
+**What happened:** Live `/api/downloads/history` returned two done rows (La brisa fría + The Signal) but Downloads History still painted only the old The Signal card until a full app restart.
 
 **Root cause:** v1.7.5 moved Active updates to the queue snapshot. SSE `complete`/`error`/`cancelled` call `_dlComplete` + `refreshActiveDownloads`, and never `updateActiveDownload`, so `_scheduleHistoryReload` (only wired from that dead path, Cancel All, and `queue_cancelled`) never ran.
 
@@ -826,11 +828,11 @@
 
 ## 2026-08-31 — Library search missed `fría` and hid the remaster
 
-**What happened:** Tetrarch searched Library for `Fria` and got four identical 16-bit `La Gota Fria` / `Clasicos de la Provincia` rows. The 24-bit remaster `La gota fría (Remastered 30 años)` was in the DB but did not match.
+**What happened:** A user searched Library for `Fria` and got four identical 16-bit `La Brisa Fria` / `Clasicos de la Comarca` rows. The 24-bit remaster `La brisa fría (Remastered 30 años)` was in the DB but did not match.
 
 **Root cause:** `tracks_page` used ASCII `LIKE` on title/artist/album. `í` does not match `i`. The remastered row already stored the full tagged title/album/Hz-bit; search never returned it.
 
-**Prevention:** Fold query and stored text (`NFKD` + strip combining marks) in the SQL `LIKE`. Test `q=Fria` and `q=gota fria` at `tracks_page` / `GET /api/library`. Do not rewrite tagged remaster titles to the short name. One `fold_search` UDF on concatenated title/artist/album is ~40ms p95 on the 10k QA probe; raise that search ceiling instead of adding a schema column.
+**Prevention:** Fold query and stored text (`NFKD` + strip combining marks) in the SQL `LIKE`. Test `q=Fria` and `q=brisa fria` at `tracks_page` / `GET /api/library`. Do not rewrite tagged remaster titles to the short name. One `fold_search` UDF on concatenated title/artist/album is ~40ms p95 on the 10k QA probe; raise that search ceiling instead of adding a schema column.
 
 ## 2026-08-31 — Clean Up treated remasters, deluxe editions, and CD rips as extras
 
@@ -842,15 +844,15 @@
 
 ## 2026-08-31 — 1.7.8 still served `/Volumes/Music/#recycle/...` as artist, search, and VA
 
-**What happened:** Live 1.7.8 Zeratool 2026-08-31 still showed `GET /api/library?sort=artist` starting with `artist: "#recycle"` (untagged wavs under `/Volumes/Music/#recycle/High Bit Rate/...`), `GET /api/search?q=Carlos%20Vives%20Fria` ranking the `#recycle` La Gota Fria first, and Various Artists *Hybrid Theory* with 38 tracks (36 under `#recycle/.../Hybrid Theory 20th Anniversary Edition/`). `#recycle` is a NAS recycle/trash path component (UGreen, Synology, and any NAS that uses it), not a Synology-only name.
+**What happened:** Live 1.7.8 still showed `GET /api/library?sort=artist` starting with `artist: "#recycle"` (untagged wavs under `/Volumes/Music/#recycle/High Bit Rate/...`), `GET /api/search?q=Mateo%20Rios%20Fria` ranking the `#recycle` La Brisa Fria first, and Various Artists *Signal Garden* with 38 tracks (36 under `#recycle/.../Signal Garden 20th Anniversary Edition/`). `#recycle` is a NAS recycle/trash path component (UGreen, Synology, and any NAS that uses it), not a Synology-only name.
 
-**Root cause:** Untagged files take the first relative folder as artist, so `#recycle` wins. `tracks_by_isrc` / search attach `ORDER BY path ASC`, and `#` sorts before live copies. Album grouping counts leftover recycle rows (`#recycle` + tagged deluxe artists) as extra artists, so Hybrid Theory becomes Various Artists. Walk skip and fingerprint sweep already existed; leftover rows stayed visible until Sync, and `/api/search` never filtered them.
+**Root cause:** Untagged files take the first relative folder as artist, so `#recycle` wins. `tracks_by_isrc` / search attach `ORDER BY path ASC`, and `#` sorts before live copies. Album grouping counts leftover recycle rows (`#recycle` + tagged deluxe artists) as extra artists, so Signal Garden becomes Various Artists. Walk skip and fingerprint sweep already existed; leftover rows stayed visible until Sync, and `/api/search` never filtered them.
 
 **Prevention:** Drop skipped-directory rows on first library/home/search DB open (no walk). Filter those paths out of library/albums/search/home/`tracks_by_isrc`. Never use a skipped path component as path-fallback artist. Prefer live files in unified search. Keep Recycle *titles*. Do not brand `#recycle` as Synology-only. Do not delete disk files or POST `/api/duplicates/clean`.
 
 ## 2026-08-31 — Bugbot: album fallback, empty-before-Tidal, hostname ValueError
 
-**What happened:** Artist-name track search (Carlos Vives) replaced real track hits with a self-titled album. Local-empty paint showed `No results found` while Tidal was still in flight. `urlparse(...).hostname` can raise `ValueError` on broken IPv6 zones / trailing `%`, which would 500 `/api/search`.
+**What happened:** Artist-name track search (Mateo Rios) replaced real track hits with a self-titled album. Local-empty paint showed `No results found` while Tidal was still in flight. `urlparse(...).hostname` can raise `ValueError` on broken IPv6 zones / trailing `%`, which would 500 `/api/search`.
 
 **Root cause:** Album-title fallback ran whenever titles scored `< 0.7`, including artist queries. `paint()` treated `tidalData === null` as settled empty. Host parse had no `ValueError` guard.
 
@@ -874,7 +876,7 @@
 
 ## 2026-08-31 — Search hid a live Tidal album and froze the Albums pill
 
-**What happened:** Pasting `https://tidal.com/track/330865538/u` or searching the album title `Clásicos de la Provincia 30 Años (Remastered & Expanded)` returned 0 tracks even though Tidal had album 330865537 / track 330865538. Artist cards routed to local-only `/library/artist/{name}/albums`. Albums pill for `Los Grandes Del Vallenato` sat on the skeleton for ~26s.
+**What happened:** Pasting `https://tidal.com/track/100000001/u` or searching the album title `Clásicos de la Comarca 30 Años (Remastered & Expanded)` returned 0 tracks even though Tidal had album 330865537 / track 100000001. Artist cards routed to local-only `/library/artist/{name}/albums`. Albums pill for `Los Grandes Del Vallenato` sat on the skeleton for ~26s.
 
 **Root cause:** Search sent the raw URL/id to `session.search`. Track search never fell back to album search. Artist drill-in ignored Tidal ids. `doSearch` awaited `/library/search` first, and album library search called `_album_cards(db)` on the whole library.
 
@@ -922,7 +924,7 @@
 
 ## 2026-08-30 — HiRes FLAC landed as `.m4a` (FLAC stuffed in MP4)
 
-**What happened:** After #149, Zeratool downloaded tidal 534789853 via Hi-Fi. ffprobe showed 24/96 FLAC plus an MJPEG cover stream, but the path ended in `.m4a`. Best quality is a real `*.flac`.
+**What happened:** After #149, the app downloaded tidal 100000002 via Hi-Fi. ffprobe showed 24/96 FLAC plus an MJPEG cover stream, but the path ended in `.m4a`. Best quality is a real `*.flac`.
 
 **Root cause:** Shared mux/extension path, not discovery. Hi-Fi hardcoded `requires_flac_extraction=False`. BTS/DASH often labels FLAC as `audio/mp4`. `_detect_downloaded_audio_extension` then saw `ftyp` and *renamed* the dest to `.m4a` instead of extracting native FLAC. Mutagen wrote an MP4 `covr` (ffprobe: mjpeg). OAuth already extracted when codecs=FLAC and the container was not `.flac`; Hi-Fi skipped that plan. Dummy `extension_guess` also defaulted empty tags to `.m4a`.
 
@@ -938,7 +940,7 @@
 
 ## 2026-08-26 — Listed-HiRes downloads wrote 16-bit/44.1 FLAC
 
-**What happened:** First-install desktop (v1.7.6) and Tetrarch live on SHA 15ba50a listed Sting — The Last Ship (tidal 534789853) as HiRes. The download wrote Mutagen-tagged FLAC at 16-bit/44.1 kHz / ~765 kb/s. Settings: `hifi_api_instances` empty, `hifi_instances []`, `hifi_health` None, active source oauth. Probe: requested `HI_RES_LOSSLESS`, delivered `LOSSLESS`.
+**What happened:** First-install desktop (v1.7.6) and a live build on SHA 15ba50a listed Rowan — The Long Tide (tidal 100000002) as HiRes. The download wrote Mutagen-tagged FLAC at 16-bit/44.1 kHz / ~765 kb/s. Settings: `hifi_api_instances` empty, `hifi_instances []`, `hifi_health` None, active source oauth. Probe: requested `HI_RES_LOSSLESS`, delivered `LOSSLESS`.
 
 **Root cause:** OAuth `get_stream` already sends `audioquality=HI_RES_LOSSLESS` and this client still returns `LOSSLESS` 16/44.1. Empty `hifi_api_instances` auto-discovers, but `discover_instances` only read tracker `streaming`. Live tracker JSON had `streaming: []` (hosts 504) and a live host under `api`. Discover returned [] → resolve fell back to OAuth → fail-closed or a 16/44.1 write. Catalog tags still list Hi-Res.
 
@@ -962,7 +964,7 @@
 
 ## 2026-08-18 — Library remount lost Plays, search, and the way back
 
-**What happened:** Tetrarch opened a song/album cell from Library → Plays, landed on the album, and had no way back to that Plays list. Library and Plays in the sidebar were the only exits, and both felt like starting over.
+**What happened:** A user opened a song/album cell from Library → Plays, landed on the album, and had no way back to that Plays list. Library and Plays in the sidebar were the only exits, and both felt like starting over.
 
 **Root cause:** `navigate()` remounts and only saved `scrollY` in `_viewState`. Breadcrumbs are destination jumps, not a stack — album crumbs go to Library. `renderLibrary` wiped `libraryQuery` on every mount and reloaded albums/artists with `''`, so even a Library remount dropped search. `librarySort` survived as a global, but the Plays context still felt gone because there was no previous-view pop.
 
@@ -970,7 +972,7 @@
 
 ## 2026-08-18 — Albums gallery regrouped the whole library on every paint
 
-**What happened:** Library sort pill "Album" called `GET /api/library/albums` and sat ~16–25s with zero bytes on a ~12k-row / ~1565-album library. `GET /api/library` was ~22ms.
+**What happened:** Library sort pill "Album" called `GET /api/library/albums` and sat ~16–25s with zero bytes on a ~12k-row / ~1,500-album library. `GET /api/library` was ~22ms.
 
 **Root cause:** `all_albums` always called `_album_cards(db)` with no row subset. That is `db.all_tracks()` plus `find_candidates` = `combinations(N albums, 2)` (~1.2M pairs) and `assess_pair` for every pair. Scan/enrichment had already stamped `release_id` and stored assessments; the gallery ignored both. The same full-library grouping cost was already forbidden on artist click (PR 133) and Home/recent-albums (PR 137).
 
@@ -986,7 +988,7 @@
 
 ## 2026-08-18 — Home showed two identical Continue Listening tiles
 
-**What happened:** After v1.7.6 the Tetrarch saw two resume tiles on Home for the same track (Huelepega / Sandy, PAPO — Otra Vez) with Resume 1:58 and Resume 1:59. The pair appeared when `/Volumes/Music` was unmounted or unreachable. After a quit/reopen with the volume up, Home was one tile again. Footer `#now-playing` was not the extra copy.
+**What happened:** After v1.7.6 a user saw two resume tiles on Home for the same track (Paperlane / Marlo, VINCE — Once More) with Resume 1:58 and Resume 1:59. The pair appeared when `/Volumes/Music` was unmounted or unreachable. After a quit/reopen with the volume up, Home was one tile again. Footer `#now-playing` was not the extra copy.
 
 **Root cause:** `renderHome` appends a `.home-wrap` before `await /home`. When the music volume is down, `/home` is slow or retried (NAS `Path.is_dir()`/`stat`, or a second navigate while the first fetch is still in flight). The second paint appended another wrap instead of replacing. `_renderContinueListening` and `_renderRecentStrip` were also append-only. `_initApp` can paint `.home-recent-section` when `/home/recent` wins the race, then `renderHome` paints it again on the same wrap. `volume_available === false` correctly adds the offline banner; that path must still leave one resume tile.
 
@@ -994,7 +996,7 @@
 
 ## 2026-08-18 — Artist search tiles showed photos with no name
 
-**What happened:** Searching Tetrarch (David Diaz) by Artist showed a grid of square photos and no readable name under or on the tiles.
+**What happened:** Searching Example Artist (Jane Doe) by Artist showed a grid of square photos and no readable name under or on the tiles.
 
 **Root cause:** Search already put `item.name` in `.album-card-title`. A later `.album-card-art { height: 100%; object-fit: cover }` rule, meant for `img` inside `.album-card-art-wrap`, also hit Tidal’s sibling `div.album-card-art`. Grid stretch plus `.album-card { overflow: hidden }` then clipped `.album-card-meta`. Tidal search images used `alt: ''`.
 
@@ -1002,7 +1004,7 @@
 
 ## 2026-08-18 — Now-playing Download shown for a file already in the library
 
-**What happened:** Playing a downloaded track (Huelepega / Sandy, PAPO / Otra Vez) still showed `#now-download` on the now-playing bar. Repeat-one and mid-play did not matter. The footer treated the queue item as a Tidal download target.
+**What happened:** Playing a downloaded track (Paperlane / Marlo, VINCE / Once More) still showed `#now-download` on the now-playing bar. Repeat-one and mid-play did not matter. The footer treated the queue item as a Tidal download target.
 
 **Root cause:** `updateNowPlayingButtons` hid Download only when `current.is_local` was truthy. Tidal-shaped queue items (search, album tracks, Show on Tidal) often have an `id` and omit `is_local` even when the same recording is on disk. `album_lookup` then forced `is_local = False` and only restored it on a `(title, artist, album)` triple against Tidal's album string, without stamping `path` / `local_path`. A leftover ISRC `path` from `_serialize_track` was ignored by the player, which also streams unless `is_local` is set.
 
@@ -1026,7 +1028,7 @@
 
 ## 2026-08-18 — Sync Library spent minutes mutagen-reading already-tagged rows
 
-**What happened:** After mark-and-sweep, isolated Mac Sync preserved 11,974 / 8,554 good / 3,420 skipped rows and named phases worked. First increment was 0.46s. Then `phase=repairing` sat on Synology tag reads (279/8402 at 46s; 1871/3002 at 188s). The old 90s 0/0 hang became a long repair.
+**What happened:** After mark-and-sweep, isolated Mac Sync preserved about 12,000 rows (some good, some skipped) and named phases worked. First increment was 0.46s. Then `phase=repairing` sat on NAS tag reads (about 3% done at 46s). The old 90s 0/0 hang became a long repair.
 
 **Root cause:** `_background_scan` called `_reconcile_library_rows` before the walk. `metadata_repair_worklist` selected `metadata_complete != 1 OR codec IS NULL`. Schema v7 sets `metadata_complete=0` on every non-unreadable row when release columns are added, so thousands of already-tagged tracks were mutagen-read on the NAS.
 
@@ -1042,15 +1044,15 @@
 
 ## 2026-08-17 — Sync Library deleted cache rows before the walk finished
 
-**What happened:** On a clean copy of the real Mac library DB (schema v9, 11,974 rows), Sync Library stayed on `Scanning...` for 90s with `/api/library/scan/status` stuck at `{"scanning":true,"scanned":0,"total":0,"done":false}`. The isolated cache shrank to 8,554 rows before the process exited. Stale `#recycle` tracks stayed visible because the walk never completed.
+**What happened:** On a clean copy of the large library DB (schema v9, about 12,000 rows), Sync Library stayed on `Scanning...` for 90s with `/api/library/scan/status` stuck at `{"scanning":true,"scanned":0,"total":0,"done":false}`. The isolated cache shrank by about 30% before the process exited. Stale `#recycle` tracks stayed visible because the walk never completed.
 
-**Root cause:** `_background_scan` backed up the DB, then called `drop_skipped_scan_paths()` and committed deletes before reconcile/walk finished. Status was only reset after that pre-walk work, so a Synology-backed reconcile or a locked backup looked like a 0/0 black hole. Writer transactions also stayed open across mutagen/ffmpeg reads (commit every 50 records), and full-library `_album_cards(include_artwork=True)` ran on the scan thread. A matching scan fingerprint also skipped the walk entirely, so stale `#recycle` rows could survive a later Sync.
+**Root cause:** `_background_scan` backed up the DB, then called `drop_skipped_scan_paths()` and committed deletes before reconcile/walk finished. Status was only reset after that pre-walk work, so a NAS-backed reconcile or a locked backup looked like a 0/0 black hole. Writer transactions also stayed open across mutagen/ffmpeg reads (commit every 50 records), and full-library `_album_cards(include_artwork=True)` ran on the scan thread. A matching scan fingerprint also skipped the walk entirely, so stale `#recycle` rows could survive a later Sync.
 
 **Prevention:** Never delete or age `scanned` rows at scan start. Mark-and-sweep skipped/stale paths only after a successful traversal, including the unchanged-fingerprint fast path (DB-only drop, no walk). An interrupted or failed scan must preserve the previous good cache. Do not read or repair rows under skipped directories. Expose a named `phase` immediately and increment `scanned` during discovery even when `total` is unknown. Stage metadata outside a writer transaction; commit short batches only. Keep the skipped-directory list centralized in `library_scanner.py`. Do not hold the scan busy state on full-library album grouping.
 
 ## 2026-08-17 — Recently Added stayed blank while a cover-art subquery scanned the library
 
-**What happened:** Recently Added showed only the search shell and filter pills for ~3s. Warmed `/library/recent-albums` was 2.998s / 3.007s on the 11,974-row Mac library after PR 133 cut grouping from 25–53s to ~2.5–3s.
+**What happened:** Recently Added showed only the search shell and filter pills for ~3s. Warmed `/library/recent-albums` was 2.998s / 3.007s on a 12,000-row library after PR 133 cut grouping from 25–53s to ~2.5–3s.
 
 **Root cause:** The remaining cost was not page grouping. `recent_albums_page` `GROUP BY album`'d the whole library with a correlated cover-art subquery that `SCAN`ned the path PK once per album (~500–800ms on a local 12k/1.5k fixture; ~3s on NAS-backed SQLite). The endpoint then discarded that cover data and used `_album_cards`. The route also awaited the API before painting any results copy, so the wait was a blank shell.
 
@@ -1064,9 +1066,9 @@
 
 **Prevention:** Compute grouping, filesystem/network I/O, metadata reads, and callbacks first. Persist in one short `write_transaction`. Never hold a SQLite writer lock across that work. Multiple `LibraryDB` connections serialize writes at that helper (`BEGIN IMMEDIATE` + per-db lock). Retry a transient lock *outside* the process lock with a short acquire busy timeout — do not sit in `PRAGMA busy_timeout=5000` while holding that lock. The download worker must catch a remaining lock error and keep running to a terminal job state.
 
-## 2026-08-17 — Post-download `rglob` walked Synology `#recycle` and stalled the worker
+## 2026-08-17 — Post-download `rglob` walked NAS `#recycle` and stalled the worker
 
-**What happened:** After a track finished, Downloads History showed Done while Active stayed on "Waiting to start...". The worker was busy. On a Synology library, `scan_new_downloads` used `Path.rglob("*")` on the configured download root, so it recursively entered `#recycle` and other trash trees. Large deleted folders kept the next jobs queued and pegged the worker.
+**What happened:** After a track finished, Downloads History showed Done while Active stayed on "Waiting to start...". The worker was busy. On a NAS library, `scan_new_downloads` used `Path.rglob("*")` on the configured download root, so it recursively entered `#recycle` and other trash trees. Large deleted folders kept the next jobs queued and pegged the worker.
 
 **Root cause:** Local library indexing already skipped trash-like directory names through `is_skipped_scan_dir` / `os.walk` pruning. The post-download indexer did not. It also marked the job `done` and wrote History before that walk finished, so the UI looked idle while the worker was still scanning.
 
@@ -1076,11 +1078,11 @@
 
 **What happened:** Artist page and release detail took 25–53s each on a 12k-row library. SQLite itself was instant. A bad release id 404'd in ~50s.
 
-**Root cause:** `artist_albums`, `artist_album_tracks`, and `release_tracks` called `_album_cards(db)`, which is not just “group everything.” On the live Mac it ran `build_local_album_groups(db.all_tracks())` on 11,844 rows, then `find_candidates` = `combinations(1565 albums, 2)` = 1,223,830 pairs, then `assess_pair` plus SQLite writes. In-flight CPU was 98% in `normalize_text()` (`unicodedata.combining`). After the release-tracks GET, `renderLocalAlbumDetail` re-fetched artist albums only for cover. Artist/album “loading” used `skeleton-row`, which has no CSS, so the wait was a blank page. “1 albums” was both the Home hero tile and the gallery count.
+**Root cause:** `artist_albums`, `artist_album_tracks`, and `release_tracks` called `_album_cards(db)`, which is not just “group everything.” On the live Mac it ran `build_local_album_groups(db.all_tracks())` on about 12,000 rows, then `find_candidates` = `combinations(~1,500 albums, 2)`, over a million pairs, then `assess_pair` plus SQLite writes. In-flight CPU was 98% in `normalize_text()` (`unicodedata.combining`). After the release-tracks GET, `renderLocalAlbumDetail` re-fetched artist albums only for cover. Artist/album “loading” used `skeleton-row`, which has no CSS, so the wait was a blank page. “1 albums” was both the Home hero tile and the gallery count.
 
 **Prevention:** Group only the rows for that artist, the current recent-albums page, or a stamped release id. Do not call full-library grouping on those reads. After v9 migrate, `release_id` is NULL; a stamp miss for a real hash must recover with one full `_album_cards(db)` that writes every stamp, then return the card. A miss on a complete index 404s without walking. Skip the artist-albums cover fetch when the release payload already has `cover_url`. Use a visible Home-style loading hint, not an unstyled `skeleton-row`. Singularize both the hero tile and the gallery count.
 
-## 2026-08-16 — Local scan indexed Synology `#recycle` as an artist
+## 2026-08-16 — Local scan indexed NAS `#recycle` as an artist
 
 **What happened:** Artists view showed a `#recycle` heading with deleted NAS files (WAV titles like `08 Menu Groove Edit`) as if they were a real library artist.
 

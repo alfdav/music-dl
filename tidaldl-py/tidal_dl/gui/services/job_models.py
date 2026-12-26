@@ -1,27 +1,43 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from enum import StrEnum
 from typing import Any
 
+from tidal_dl.helper.job_status import (
+    ACTIVE_JOB_STATUS_SQL,
+    ACTIVE_JOB_STATUS_VALUES,
+    ACTIVE_JOB_STATUSES,
+    CANCELLABLE_JOB_STATUS_SQL,
+    IN_PROGRESS_JOB_STATUS_SQL,
+    IN_PROGRESS_JOB_STATUS_VALUES,
+    IN_PROGRESS_JOB_STATUSES,
+    IRREVOCABLE_UPGRADE_STATUS,
+    JOB_STATUS_TRANSITIONS,
+    TERMINAL_JOB_STATUSES,
+    JobKind,
+    JobStatus,
+    can_transition,
+    is_irrevocable_upgrade_indexing,
+)
 
-class JobKind(StrEnum):
-    DOWNLOAD = "download"
-    UPGRADE = "upgrade"
-
-
-class JobStatus(StrEnum):
-    QUEUED = "queued"
-    RUNNING = "running"
-    INDEXING = "indexing"
-    RETRYING = "retrying"
-    PAUSED = "paused"
-    DONE = "done"
-    SKIPPED = "skipped"
-    UNAVAILABLE = "unavailable"
-    ERROR = "error"
-    CANCELLED = "cancelled"
-    INTERRUPTED = "interrupted"
+__all__ = [
+    "ACTIVE_JOB_STATUS_SQL",
+    "ACTIVE_JOB_STATUS_VALUES",
+    "ACTIVE_JOB_STATUSES",
+    "CANCELLABLE_JOB_STATUS_SQL",
+    "DownloadJob",
+    "IN_PROGRESS_JOB_STATUS_SQL",
+    "IN_PROGRESS_JOB_STATUS_VALUES",
+    "IN_PROGRESS_JOB_STATUSES",
+    "IRREVOCABLE_UPGRADE_STATUS",
+    "JOB_STATUS_TRANSITIONS",
+    "JobKind",
+    "JobStatus",
+    "TERMINAL_JOB_STATUSES",
+    "UpgradeJobInput",
+    "can_transition",
+    "is_irrevocable_upgrade_indexing",
+]
 
 
 @dataclass(frozen=True)

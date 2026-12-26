@@ -8,6 +8,7 @@ import threading
 import time
 from collections import deque
 from collections.abc import Callable, Iterable
+from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
@@ -23,7 +24,14 @@ from tidal_dl.download.streams import (
     QualityMismatchError,
 )
 from tidal_dl.gui.services.job_events import JobEventHub
-from tidal_dl.gui.services.job_models import DownloadJob, JobKind, JobStatus, UpgradeJobInput
+from tidal_dl.gui.services.job_models import (
+    ACTIVE_JOB_STATUSES,
+    DownloadJob,
+    JobKind,
+    JobStatus,
+    UpgradeJobInput,
+    is_irrevocable_upgrade_indexing,
+)
 from tidal_dl.gui.services.upgrade_jobs import (
     cleanup_replaced_track_files,
     norm,
@@ -46,13 +54,28 @@ Settings: Any = None
 Tidal: Any = None
 Download: Any = None
 register_downloaded_track: Any = None
-_ACTIVE_JOB_STATUSES = {
-    JobStatus.QUEUED,
-    JobStatus.RUNNING,
-    JobStatus.INDEXING,
-    JobStatus.RETRYING,
-    JobStatus.PAUSED,
-}
+
+
+class CancelAllState(StrEnum):
+    """Lifecycle of a queue-wide cancel request (all fields guarded by ``_cancel_lock``).
+
+    * ``IDLE``       -- no cancel-all intent.
+    * ``CANCELLING`` -- cancel-all active (``_cancel_all``) or its cutoff still
+                        recorded; the DB cancel is in progress or workers are
+                        acknowledging it.
+    * ``DEFERRED``   -- the DB cancel was deferred; a retry thread owns the
+                        generation (``_cancel_all_pending_generation``), so the
+                        invariant "queued rows cancelled or cancel retried"
+                        holds until the retry succeeds or terminates.
+
+    ``_cancel_all`` is released only through
+    ``_release_cancel_all_if_quiesced_locked`` (workers quiesced) or when a
+    generation terminates (success, supersede, non-lock error, or exhaustion).
+    """
+
+    IDLE = "idle"
+    CANCELLING = "cancelling"
+    DEFERRED = "deferred"
 
 
 def _download_dependencies() -> tuple[Any, Any, Any]:
@@ -231,6 +254,7 @@ def scan_new_downloads(
 class DownloadJobService:
     _cancel_retry_base_delay: float = 0.1
     _cancel_retry_max_delay: float = 1.0
+    _cancel_retry_max_attempts: int = 6
 
     def __init__(
         self,
@@ -488,6 +512,7 @@ class DownloadJobService:
         with self._cancel_lock:
             self._pause_generation += 1
             self._running.clear()
+            self._release_cancel_all_if_quiesced_locked()
         self.events.broadcast(self._queue_event("queue_paused"))
         return {"status": "paused"}
 
@@ -512,6 +537,17 @@ class DownloadJobService:
         else:
             self._cancel_all_pending_generation = None
 
+    def _cancel_all_state_locked(self) -> CancelAllState:
+        """Return the cancel-all lifecycle state; caller must hold ``_cancel_lock``."""
+        if self._cancel_all_pending_generation is not None:
+            return CancelAllState.DEFERRED
+        if self._cancel_all or self._cancel_generation in self._cancel_all_cutoffs:
+            return CancelAllState.CANCELLING
+        return CancelAllState.IDLE
+
+    def _has_cancel_all_intent_locked(self) -> bool:
+        return self._cancel_all_state_locked() is not CancelAllState.IDLE
+
     @property
     def _cancelled_job_ids(self) -> set[int]:
         """Current targeted job IDs marked cancelled in memory."""
@@ -523,9 +559,8 @@ class DownloadJobService:
 
     @staticmethod
     def _is_irrevocable_upgrade_indexing(job: DownloadJob) -> bool:
-        return (
-            getattr(job, "kind", None) is JobKind.UPGRADE
-            and getattr(job, "status", None) is JobStatus.INDEXING
+        return is_irrevocable_upgrade_indexing(
+            getattr(job, "kind", None), getattr(job, "status", None)
         )
 
     def _prune_job_track_locked(self, job_id: int) -> None:
@@ -659,6 +694,15 @@ class DownloadJobService:
                 "deferred": True,
             }
 
+    def _maybe_clear_cancel_all_cutoff_locked(self) -> None:
+        """Drop the shared cutoff once no cancel-all intent remains."""
+        if (
+            not self._cancel_all
+            and self._cancel_all_pending_generation is None
+            and self._cancel_generation not in self._cancel_all_cutoffs
+        ):
+            self._cancel_all_cutoff = None
+
     def _clear_cancel_all_generation_locked(
         self,
         generation: int,
@@ -672,12 +716,7 @@ class DownloadJobService:
         if release_active and self._cancel_generation == generation:
             self._cancel_all = False
             self._cancel_acks.clear()
-        if (
-            not self._cancel_all
-            and self._cancel_all_pending_generation is None
-            and self._cancel_generation not in self._cancel_all_cutoffs
-        ):
-            self._cancel_all_cutoff = None
+        self._maybe_clear_cancel_all_cutoff_locked()
 
     def _cancel_all_flow(self) -> dict:
         with self._cancel_lock:
@@ -755,7 +794,7 @@ class DownloadJobService:
     def _retry_deferred_cancel_targets(self, req_id: int, target_job_ids: list[int]) -> None:
         """Bounded background retry for attempt-scoped targeted cancellation."""
         delay = self._cancel_retry_base_delay
-        for _ in range(6):
+        for _ in range(self._cancel_retry_max_attempts):
             if self._stop.wait(timeout=delay):
                 with self._cancel_lock:
                     self._expire_pending_request_locked(req_id)
@@ -779,10 +818,37 @@ class DownloadJobService:
             self._expire_pending_request_locked(req_id)
         logger.warning("Could not cancel queued jobs; retry the cancel request")
 
+    def _cancel_all_rows_remain(self, generation: int) -> bool:
+        """True when jobs within *generation*'s cutoff are still cancellable.
+
+        A read failure cannot prove the queue is clear, so it keeps the retry
+        alive rather than abandoning cancel-all with rows left queued.
+        """
+        with self._cancel_lock:
+            cutoff = self._cancel_all_cutoffs.get(generation)
+        if cutoff is None:
+            return False
+        try:
+            db = self._open_db()
+            try:
+                return db.has_cancellable_download_jobs(max_job_id=cutoff)
+            finally:
+                db.close()
+        except sqlite3.Error:
+            return True
+
     def _retry_deferred_cancel_all(self, generation: int) -> None:
-        """Bounded background retry so a deferred cancel-all still clears the queue."""
+        """Background retry so a deferred cancel-all still clears the queue.
+
+        Lock errors are retried with capped backoff. After
+        ``_cancel_retry_max_attempts`` attempts the retry stops only when no
+        cancellable rows remain; otherwise it keeps retrying until success, a
+        terminal error, supersession, or shutdown. This guarantees the system
+        never rests in (_cancel_all True + queued rows remain + no retry).
+        """
         delay = self._cancel_retry_base_delay
-        for _ in range(6):
+        attempts = 0
+        while True:
             with self._cancel_lock:
                 if self._cancel_generation != generation:
                     self._clear_cancel_all_generation_locked(generation)
@@ -796,6 +862,7 @@ class DownloadJobService:
                     self._clear_cancel_all_generation_locked(generation)
                     return
             delay = min(delay * 2, self._cancel_retry_max_delay)
+            attempts += 1
             try:
                 self._cancel_all_in_database(expected_generation=generation, is_retry=True)
                 return
@@ -803,18 +870,24 @@ class DownloadJobService:
                 if not is_sqlite_lock_error(exc):
                     logger.error("Deferred cancellation failed: %s", exc)
                     with self._cancel_lock:
+                        self._clear_cancel_all_generation_locked(
+                            generation, release_active=True
+                        )
+                    return
+                if attempts >= self._cancel_retry_max_attempts and not self._cancel_all_rows_remain(
+                    generation
+                ):
+                    with self._cancel_lock:
                         self._clear_cancel_all_generation_locked(generation)
+                        if self._cancel_generation == generation:
+                            self._release_cancel_all_if_quiesced_locked()
+                    logger.warning("Could not cancel queued jobs; retry the cancel request")
                     return
             except Exception as exc:  # noqa: BLE001
                 logger.error("Deferred cancellation failed: %s", exc)
                 with self._cancel_lock:
-                    self._clear_cancel_all_generation_locked(generation)
+                    self._clear_cancel_all_generation_locked(generation, release_active=True)
                 return
-        with self._cancel_lock:
-            self._clear_cancel_all_generation_locked(generation)
-            if self._cancel_generation == generation:
-                self._release_cancel_all_if_quiesced_locked()
-        logger.warning("Could not cancel queued jobs; retry the cancel request")
 
     def _cancel_job_ids_in_database(
         self,
@@ -903,6 +976,7 @@ class DownloadJobService:
             )
             if should_resume:
                 self._running.set()
+            self._release_cancel_all_if_quiesced_locked()
         if is_current:
             self._wait_wakeup.set()
             self._notify_workers()
@@ -916,11 +990,7 @@ class DownloadJobService:
         finally:
             db.close()
         with self._cancel_lock:
-            cancelled = (
-                self._cancel_all
-                or self._cancel_all_pending_generation is not None
-                or self._cancel_generation in self._cancel_all_cutoffs
-            )
+            cancelled = self._has_cancel_all_intent_locked()
         return {
             "paused": not self._running.is_set(),
             "cancelled": cancelled,
@@ -1025,7 +1095,7 @@ class DownloadJobService:
                     "started_at": job.started_at,
                     "finished_at": job.finished_at,
                 }
-                if job.status not in _ACTIVE_JOB_STATUSES:
+                if job.status not in ACTIVE_JOB_STATUSES:
                     payload["error"] = job.error
                 return payload
 
@@ -1062,11 +1132,7 @@ class DownloadJobService:
         if self._is_irrevocable_upgrade_indexing(job):
             return False
         with self._cancel_lock:
-            has_cancel_all_intent = (
-                self._cancel_all
-                or self._cancel_all_pending_generation is not None
-                or self._cancel_generation in self._cancel_all_cutoffs
-            )
+            has_cancel_all_intent = self._has_cancel_all_intent_locked()
             if has_cancel_all_intent:
                 cutoff = self._cancel_all_cutoff
                 if cutoff is None:
@@ -1104,16 +1170,19 @@ class DownloadJobService:
         self._exiting_worker_tids.intersection_update(alive_all)
         if not self._cancel_all or self._in_flight > 0:
             return
+        if not self._running.is_set():
+            # Paused workers sit in the pause wait and never acknowledge; with no
+            # in-flight job the queue is quiesced.
+            self._cancel_all = False
+            self._cancel_acks.clear()
+            self._maybe_clear_cancel_all_cutoff_locked()
+            return
         live_tids = alive_all - self._exiting_worker_tids
         self._cancel_acks.intersection_update(live_tids)
         if not live_tids or live_tids.issubset(self._cancel_acks):
             self._cancel_all = False
             self._cancel_acks.clear()
-            if (
-                self._cancel_all_pending_generation is None
-                and self._cancel_generation not in self._cancel_all_cutoffs
-            ):
-                self._cancel_all_cutoff = None
+            self._maybe_clear_cancel_all_cutoff_locked()
 
     def _on_worker_exit(self) -> None:
         tid = threading.get_ident()
@@ -1172,19 +1241,21 @@ class DownloadJobService:
                 try:
                     self._execute_job(job)
                 except Exception as exc:  # noqa: BLE001
-                    current = self._safe_get_job(job.id) or job
-                    if (
+                    current = self._safe_get_job(job.id)
+                    marked_cancelled = False
+                    if current is not None and (
                         (current.status is JobStatus.CANCELLED or self._is_cancel_requested(current))
                         and not self._is_irrevocable_upgrade_indexing(current)
                     ):
                         try:
-                            self._mark_cancelled(current)
+                            marked_cancelled = self._mark_cancelled(current)
                         except Exception:
                             logger.exception(
                                 "Failed to mark cancelled job %s after error", current.id
                             )
-                    elif self._mark_job_error(current, exc):
-                        self._broadcast_error(current, exc)
+                    error_job = current or job
+                    if not marked_cancelled and self._mark_job_error(error_job, exc):
+                        self._broadcast_error(error_job, exc)
         finally:
             self._on_worker_exit()
 
@@ -2042,7 +2113,7 @@ class DownloadJobService:
         new_status = fields.get("status")
         if new_status is not None:
             new_status = JobStatus(new_status)
-        if new_status in _ACTIVE_JOB_STATUSES and self._is_cancel_requested(job):
+        if new_status in ACTIVE_JOB_STATUSES and self._is_cancel_requested(job):
             return False
         return self._run_db_op(
             "update_download_job_if_active",
@@ -2113,13 +2184,13 @@ class DownloadJobService:
         committed, current = self._run_db_op("mark_cancelled", _commit_cancel)
         already_cancelled = current is not None and current.get("status") == JobStatus.CANCELLED.value
         is_terminal = current is not None and current.get("status") not in {
-            s.value for s in (_ACTIVE_JOB_STATUSES | {JobStatus.QUEUED})
+            s.value for s in ACTIVE_JOB_STATUSES
         }
         if committed or already_cancelled or is_terminal:
             with self._cancel_lock:
                 self._retire_job_id_locked(job.id)
-        if not committed and not already_cancelled:
-            return False
+        if not committed:
+            return already_cancelled
         self.events.broadcast(
             {
                 "type": "cancelled",
@@ -2129,7 +2200,7 @@ class DownloadJobService:
                 "name": job.name,
             }
         )
-        return committed or already_cancelled
+        return True
 
     def _mark_job_error(self, job: DownloadJob, exc: Exception) -> bool:
         logger.error("%s", str(exc))

@@ -1,5 +1,7 @@
 # Jev Edition Advice (Clean Up) Implementation Plan
 
+> Status: implemented — archived 2026-12-23. Live rules are enforced by `tidaldl-py/tests/test_edition_advice_policy.py` and the other `test_edition_advice_*.py` tests; the user doc is `tidaldl-py/docs/djai-edition-advice.md`. This file is historical reference only.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Add feature-flagged TypeSafe/Jev edition advice to music-dl Clean Up: chips + detail scoring via sidecar CLI, Reveal in Finder, and confirm-time deletes only for ≥0.95 `layout_twin_extra` / `true_duplicate_candidate` while honoring explicit unchecks.
@@ -8,7 +10,7 @@
 
 **Tech Stack:** Python FastAPI (tidaldl-py), SQLite `library.db` via `LibraryDB`, vanilla JS GUI (`views.js` / `api.js`), existing `/downloads/reveal`, Settings persistence in `model/cfg.py`. Enablement UX is a DJAI module card, not a Settings toggle.
 
-**Spec:** `docs/plans/2026-09-18-jev-edition-advice-design.md` (approved 2026-09-18). User guide: `tidaldl-py/docs/djai-edition-advice.md` (facts from `docs/plans/2026-09-18-typesafe-key-access-verified.md`, 2026-09-18). Also attached / Inbox copy OK.
+**Spec:** `docs/plans/archive/2026-09-18-jev-edition-advice-design.md` (approved 2026-09-18). User guide: `tidaldl-py/docs/djai-edition-advice.md` (facts from `docs/plans/2026-09-18-typesafe-key-access-verified.md`, 2026-09-18). Also attached / Inbox copy OK.
 
 ## Global Constraints
 

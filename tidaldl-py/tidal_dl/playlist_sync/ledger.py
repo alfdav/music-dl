@@ -11,6 +11,32 @@ from tidal_dl.playlist_sync.models import Track
 from tidal_dl.playlist_sync.status import LEDGER_STATUS_VALUES, LedgerStatus
 from tidal_dl.playlist_sync.unicode_norm import nfc_path
 
+_TRACKS_DDL = """CREATE TABLE IF NOT EXISTS tracks (
+    source TEXT NOT NULL,
+    source_track_id TEXT NOT NULL,
+    name_norm TEXT NOT NULL,
+    isrc TEXT,
+    title TEXT,
+    artist TEXT,
+    album TEXT,
+    duration REAL,
+    first_seen_at TEXT,
+    status TEXT NOT NULL CHECK (status IN ({status_list})),
+    last_failure_day TEXT,
+    plex_rating_key TEXT,
+    available INTEGER NOT NULL DEFAULT 1,
+    version TEXT NOT NULL DEFAULT '',
+    on_playlist INTEGER NOT NULL DEFAULT 1,
+    local_path TEXT,
+    PRIMARY KEY (source, source_track_id, name_norm)
+)"""
+
+_TRACK_COLUMNS = (
+    "source, source_track_id, name_norm, isrc, title, artist, album, duration, "
+    "first_seen_at, status, last_failure_day, plex_rating_key, available, version, "
+    "on_playlist, local_path"
+)
+
 
 def default_ledger_path() -> Path:
     from tidal_dl.helper.path import path_config_base
@@ -34,6 +60,7 @@ class Ledger:
 
     def _create(self) -> None:
         status_list = ", ".join(f"'{status.value}'" for status in LedgerStatus)
+        tracks_ddl = _TRACKS_DDL.format(status_list=status_list)
 
         def statements() -> None:
             self._conn.execute(
@@ -45,27 +72,7 @@ class Ledger:
                     PRIMARY KEY (source, source_playlist_id)
                 )"""
             )
-            self._conn.execute(
-                f"""CREATE TABLE IF NOT EXISTS tracks (
-                    source TEXT NOT NULL,
-                    source_track_id TEXT NOT NULL,
-                    name_norm TEXT NOT NULL,
-                    isrc TEXT,
-                    title TEXT,
-                    artist TEXT,
-                    album TEXT,
-                    duration REAL,
-                    first_seen_at TEXT,
-                    status TEXT NOT NULL CHECK (status IN ({status_list})),
-                    last_failure_day TEXT,
-                    plex_rating_key TEXT,
-                    available INTEGER NOT NULL DEFAULT 1,
-                    version TEXT NOT NULL DEFAULT '',
-                    on_playlist INTEGER NOT NULL DEFAULT 1,
-                    local_path TEXT,
-                    PRIMARY KEY (source, source_track_id, name_norm)
-                )"""
-            )
+            self._conn.execute(tracks_ddl)
             columns = {row["name"] for row in self._conn.execute("PRAGMA table_info(tracks)")}
             if "on_playlist" not in columns:
                 self._conn.execute(
@@ -73,6 +80,7 @@ class Ledger:
                 )
             if "local_path" not in columns:
                 self._conn.execute("ALTER TABLE tracks ADD COLUMN local_path TEXT")
+            self._migrate_status_check(tracks_ddl, status_list)
             self._conn.execute(
                 """CREATE TABLE IF NOT EXISTS daily_downloads (
                     day TEXT PRIMARY KEY,
@@ -96,6 +104,21 @@ class Ledger:
             )
 
         self._write(statements)
+
+    def _migrate_status_check(self, tracks_ddl: str, status_list: str) -> None:
+        """Rebuild a legacy tracks table so its status CHECK matches LedgerStatus."""
+        row = self._conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'tracks'"
+        ).fetchone()
+        sql = str(row["sql"] or "") if row else ""
+        if f"CHECK (status IN ({status_list}))" in sql:
+            return
+        self._conn.execute("ALTER TABLE tracks RENAME TO tracks_pre_status_check")
+        self._conn.execute(tracks_ddl)
+        self._conn.execute(
+            f"INSERT INTO tracks ({_TRACK_COLUMNS}) SELECT {_TRACK_COLUMNS} FROM tracks_pre_status_check"
+        )
+        self._conn.execute("DROP TABLE tracks_pre_status_check")
 
     def _write(self, fn: Callable[[], None]) -> None:
         try:
@@ -216,60 +239,109 @@ class Ledger:
             raise ValueError(f"unknown playlist sync status: {status}")
 
         def run() -> None:
-            current = self._conn.execute(
-                """SELECT first_seen_at, last_failure_day, plex_rating_key, local_path
-                   FROM tracks
-                   WHERE source = ? AND source_track_id = ? AND name_norm = ?""",
-                (track.source, track.source_track_id, name_norm),
-            ).fetchone()
-            first_seen = seen_at if current is None else current["first_seen_at"]
-            failure_day = last_failure_day
-            if failure_day is None and current is not None:
-                failure_day = current["last_failure_day"]
-            rating_key = plex_rating_key
-            if rating_key is None and current is not None:
-                rating_key = current["plex_rating_key"]
-            stored_path = nfc_path(local_path) if local_path else None
-            if stored_path is None and current is not None:
-                stored_path = current["local_path"]
-            self._conn.execute(
-                """INSERT INTO tracks (
-                    source, source_track_id, name_norm, isrc, title, artist, album,
-                    duration, first_seen_at, status, last_failure_day, plex_rating_key,
-                    available, version, local_path
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(source, source_track_id, name_norm) DO UPDATE SET
-                    isrc = excluded.isrc,
-                    title = excluded.title,
-                    artist = excluded.artist,
-                    album = excluded.album,
-                    duration = excluded.duration,
-                    status = excluded.status,
-                    last_failure_day = excluded.last_failure_day,
-                    plex_rating_key = excluded.plex_rating_key,
-                    available = excluded.available,
-                    version = excluded.version,
-                    local_path = excluded.local_path""",
-                (
-                    track.source,
-                    track.source_track_id,
-                    name_norm,
-                    track.isrc,
-                    track.title,
-                    track.artist,
-                    track.album,
-                    track.duration,
-                    first_seen,
-                    status.value,
-                    failure_day,
-                    rating_key,
-                    1 if track.available else 0,
-                    track.version,
-                    stored_path,
-                ),
+            self._set_status_locked(
+                track,
+                name_norm,
+                status,
+                seen_at=seen_at,
+                last_failure_day=last_failure_day,
+                plex_rating_key=plex_rating_key,
+                local_path=local_path,
             )
 
         self._write(run)
+
+    def _set_status_locked(
+        self,
+        track: Track,
+        name_norm: str,
+        status: LedgerStatus,
+        *,
+        seen_at: str,
+        last_failure_day: str | None = None,
+        plex_rating_key: str | None = None,
+        local_path: str | None = None,
+    ) -> None:
+        current = self._conn.execute(
+            """SELECT first_seen_at, last_failure_day, plex_rating_key, local_path
+               FROM tracks
+               WHERE source = ? AND source_track_id = ? AND name_norm = ?""",
+            (track.source, track.source_track_id, name_norm),
+        ).fetchone()
+        first_seen = seen_at if current is None else current["first_seen_at"]
+        failure_day = last_failure_day
+        if failure_day is None and current is not None:
+            failure_day = current["last_failure_day"]
+        rating_key = plex_rating_key
+        if rating_key is None and current is not None:
+            rating_key = current["plex_rating_key"]
+        stored_path = nfc_path(local_path) if local_path else None
+        if stored_path is None and current is not None:
+            stored_path = current["local_path"]
+        self._conn.execute(
+            """INSERT INTO tracks (
+                source, source_track_id, name_norm, isrc, title, artist, album,
+                duration, first_seen_at, status, last_failure_day, plex_rating_key,
+                available, version, local_path
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(source, source_track_id, name_norm) DO UPDATE SET
+                isrc = excluded.isrc,
+                title = excluded.title,
+                artist = excluded.artist,
+                album = excluded.album,
+                duration = excluded.duration,
+                status = excluded.status,
+                last_failure_day = excluded.last_failure_day,
+                plex_rating_key = excluded.plex_rating_key,
+                available = excluded.available,
+                version = excluded.version,
+                local_path = excluded.local_path""",
+            (
+                track.source,
+                track.source_track_id,
+                name_norm,
+                track.isrc,
+                track.title,
+                track.artist,
+                track.album,
+                track.duration,
+                first_seen,
+                status.value,
+                failure_day,
+                rating_key,
+                1 if track.available else 0,
+                track.version,
+                stored_path,
+            ),
+        )
+
+    def claim_queued(
+        self,
+        track: Track,
+        name_norm: str,
+        *,
+        seen_at: str,
+        expected_status: str | None = None,
+    ) -> bool:
+        """Write QUEUED only if the row's status is still what the cycle read."""
+        expected = expected_status or LedgerStatus.SEEN.value
+        claimed = False
+
+        def claim() -> None:
+            nonlocal claimed
+            current = self._conn.execute(
+                """SELECT status FROM tracks
+                   WHERE source = ? AND source_track_id = ? AND name_norm = ?""",
+                (track.source, track.source_track_id, name_norm),
+            ).fetchone()
+            current_status = str(current["status"]) if current is not None else LedgerStatus.SEEN.value
+            if current_status != expected:
+                return
+            self._set_status_locked(track, name_norm, LedgerStatus.QUEUED, seen_at=seen_at)
+            claimed = True
+
+        self._write(claim)
+        return claimed
 
     def set_plex_rating_key(self, track: Track, name_norm: str, rating_key: str) -> None:
         """Store a Plex rating key without changing the row's status."""
@@ -338,6 +410,29 @@ class Ledger:
             (day,),
         ).fetchone()
         return int(row["count"]) if row else 0
+
+    def claim_download(self, day: str, max_per_day: int) -> bool:
+        """Reserve one download slot for the day if it is under the cap."""
+        claimed = False
+
+        def run() -> None:
+            nonlocal claimed
+            row = self._conn.execute(
+                "SELECT count FROM daily_downloads WHERE day = ?",
+                (day,),
+            ).fetchone()
+            used = int(row["count"]) if row else 0
+            if used >= max_per_day:
+                return
+            self._conn.execute(
+                """INSERT INTO daily_downloads (day, count) VALUES (?, 1)
+                   ON CONFLICT(day) DO UPDATE SET count = count + 1""",
+                (day,),
+            )
+            claimed = True
+
+        self._write(run)
+        return claimed
 
     def increment_downloads(self, day: str) -> int:
         new_count = 0

@@ -394,30 +394,15 @@ reviewer, and environment-scoped secrets are configured. Fork pull requests
 never run it. Live-service latency is diagnostic and is not part of the scored
 deterministic performance check.
 
-Run the release smoke coverage from the repository root:
+Run the release smoke coverage from the repository root — the file list lives in
+[CONTRIBUTING.md](CONTRIBUTING.md) → *Running Tests* — then build the package:
 
 ```shell
-PYTHONNOUSERSITE=1 uv run --project tidaldl-py --extra test python -m pytest \
-  tidaldl-py/tests/test_gui_command.py \
-  tidaldl-py/tests/test_gui_api.py \
-  tidaldl-py/tests/test_setup.py \
-  tidaldl-py/tests/test_token_refresh.py \
-  tidaldl-py/tests/test_public_branding.py \
-  tidaldl-py/tests/test_packaging.py
 uv build --project tidaldl-py
-docker build -f docker/Dockerfile -t music-dl .
 ```
 
-Prepare stable release metadata from the repository root:
-
-```shell
-uv run --project tidaldl-py python scripts/release_version.py bump patch
-```
-
-Use `bump minor`, `bump major`, or `set X.Y.Z` when needed. The script updates
-the Python, Tauri, Rust, changelog, and lockfile version state together. It
-rejects non-SemVer stable versions such as `1.6.6.1` and requires an
-`## Unreleased` changelog section before it will prepare a release.
+Prepare stable release metadata from the repository root — see
+[CONTRIBUTING.md](CONTRIBUTING.md) → *Releasing Desktop Binaries*.
 
 ### Building the Desktop App
 

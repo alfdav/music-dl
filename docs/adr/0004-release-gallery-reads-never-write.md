@@ -10,3 +10,5 @@ The Release gallery module serves Release cards from stored assessments and rele
 ## Consequences
 
 Tests that populate the library go through `regroup` explicitly and then read `page`. Catalog enrichment stays an adapter outside the module and calls `regroup` only after writing catalog results. A cold gallery route runs regroup once, then page.
+
+Enforced by: [`tidaldl-py/tests/test_adr_invariants.py`](../../tidaldl-py/tests/test_adr_invariants.py) (`TestAdr0004ReleaseGalleryReadsNeverWrite`).

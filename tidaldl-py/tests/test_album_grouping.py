@@ -1032,3 +1032,115 @@ def test_album_root_folder_nested_discs_trailing_punctuation_and_signature_v3():
     sig_v2 = hashlib.sha256(encoded.encode("utf-8")).hexdigest()
     assert sig_v3 == groups[0].signature
     assert sig_v3 != sig_v2
+
+
+def _untagged(path: str, album: str, title: str, *, artist: str = "Artist", isrc=None, duration=200, **values) -> dict:
+    """A row as older scans stored it: no album artist, track numbers, totals, or date."""
+    return _row(
+        path, album=album, title=title, artist=artist, isrc=isrc, duration=duration,
+        **{
+            "album_artist": None, "track_number": None, "track_total": None,
+            "disc_number": None, "disc_total": None, "release_date": None, **values,
+        },
+    )
+
+
+def _pair_outcomes(rows: list[dict]) -> dict[frozenset[str], str]:
+    return {
+        frozenset({left.album_root_folder, right.album_root_folder}): assess_pair(left, right).outcome
+        for left, right in find_candidates(build_local_album_groups(rows))
+    }
+
+
+def _outcome(*rows: dict) -> str:
+    (outcome,) = _pair_outcomes(list(rows)).values()
+    return outcome
+
+
+def test_album_spread_over_artist_and_playlist_folders_is_one_album():
+    outcomes = _pair_outcomes([
+        _untagged("/m/- Playlists/Mix/60 - Song.flac", "12/34", "Song", isrc="USAAA2000001"),
+        _untagged("/m/Artist/12-34/Song.m4a", "12/34", "Song", isrc="USAAA2000001"),
+        _untagged("/m/Artist/12_34/07 - Song.flac", "12/34", "Song", isrc="USAAA2000001"),
+    ])
+
+    assert len(outcomes) == 3
+    assert set(outcomes.values()) == {"auto_group"}
+
+
+def test_same_album_needs_no_song_in_common():
+    assert _outcome(
+        _untagged("/m/- Playlists/Mix/1.flac", "Album", "One", isrc="USAAA2000001"),
+        _untagged("/m/Artist/Album/2.flac", "Album", "Two", isrc="USAAA2000002"),
+    ) == "auto_group"
+    assert _outcome(
+        _untagged("/m/Artist/Greatest Songs CD1/1.flac", "Greatest Songs", "One"),
+        _untagged("/m/Artist/Greatest Songs CD2/1.flac", "Greatest Songs", "Two"),
+    ) == "auto_group"
+
+
+def test_albums_sharing_a_title_stay_separate_when_their_own_folders_differ():
+    for left, right in (
+        ("Weezer (Blue Album)", "Weezer (Green Album)"),
+        ("Weezer", "Weezer (Green Album)"),
+        ("Blue Album", "Green Album"),
+        ("Weezer (1994)", "Weezer (2001)"),
+    ):
+        assert _outcome(
+            _untagged(f"/m/Weezer/{left}/1.flac", "Weezer", "One", artist="Weezer"),
+            _untagged(f"/m/Weezer/{right}/1.flac", "Weezer", "Two", artist="Weezer"),
+        ) == "separate", (left, right)
+
+
+def test_year_on_one_folder_name_only_does_not_split_an_album():
+    assert _outcome(
+        _untagged("/m/Artist/Album [123456789] [2011]/1.flac", "Album", "One"),
+        _untagged("/m/Artist/Album/1.flac", "Album", "One"),
+    ) == "auto_group"
+    assert _outcome(
+        _untagged("/m/Artist/Album (2022 Mix)/1.flac", "Album", "One"),
+        _untagged("/m/Artist/Album/1.flac", "Album", "One"),
+    ) == "separate"
+
+
+def test_same_album_still_respects_bit_depth_and_keep_separate():
+    rows = [
+        _untagged("/m/Artist/Album/1.flac", "Album", "One", quality="44100Hz/16bit"),
+        _untagged("/m/- Playlists/Mix/1.flac", "Album", "One", quality="96000Hz/24bit"),
+    ]
+    assert _outcome(*rows) == "separate"
+    rows[1]["quality"] = "44100Hz/16bit"
+    left, right = build_local_album_groups(rows)
+    assert assess_pair(left, right).outcome == "auto_group"
+    assert assess_pair(left, right, user_decision="keep_separate").outcome == "separate"
+
+
+def _concert(folder: str, album: str, songs: list[tuple[str, str | None, int]]) -> list[dict]:
+    return [
+        _untagged(f"{folder}/{index}.flac", album, title, isrc=isrc, duration=duration)
+        for index, (title, isrc, duration) in enumerate(songs)
+    ]
+
+
+def test_missing_live_marker_is_ignored_only_when_the_recordings_match():
+    full = _concert("/m/Artist/Concert [2011]", "Concert", [
+        ("First song", "USAAA2000001", 201),
+        ("Second song", "USAAA2000002", 212),
+        ("Third song", "USAAA2000003", 223),
+        ("Fourth song", "USAAA2000004", 234),
+        ("Fifth song", "USAAA2000005", 245),
+    ])
+    marked = [
+        ("First Song", "USAAA2000001", 201),
+        ("Second Song", "USAAA2000012", 212),
+        ("Third Song", "USAAA2000013", 224),
+        ("Fourth song", "USAAA2000004", 235),
+    ]
+    playlist = _concert("/m/- Playlists/Mix", "Concert (En Vivo)", marked)
+    folder = _concert("/m/Artist/Concert (En Vivo)", "Concert (En Vivo)", marked)
+    assert set(_pair_outcomes(full + playlist + folder).values()) == {"auto_group"}
+
+    longer_take = [(title, isrc, duration + 30) for title, isrc, duration in marked]
+    assert _outcome(*full, *_concert("/m/Artist/Concert (En Vivo)", "Concert (En Vivo)", longer_take)) == "separate"
+    no_ids = [(title, None, duration) for title, _, duration in marked]
+    assert _outcome(*full, *_concert("/m/Artist/Concert (En Vivo)", "Concert (En Vivo)", no_ids)) == "separate"

@@ -1,7 +1,9 @@
 # Design: Jev edition advice in music-dl Clean Up
 
+> Status: implemented — archived 2026-12-23. Live rules are enforced by `tidaldl-py/tests/test_edition_advice_policy.py` and the other `test_edition_advice_*.py` tests; the user doc is `tidaldl-py/docs/djai-edition-advice.md`. This file is historical reference only.
+
 Date: 2026-09-18  
-Status: approved + planned 2026-09-18; plan in 2026-09-18-jev-edition-advice-plan.md  
+Status: approved + planned 2026-09-18; plan in `docs/plans/archive/2026-09-18-jev-edition-advice-plan.md`  
 Owner: Techmarine  
 
 User docs: `tidaldl-py/docs/djai-edition-advice.md` — evidence-based from the verified TypeSafe key-access note dated 2026-09-18 (`docs/plans/2026-09-18-typesafe-key-access-verified.md`). Enablement is a DJAI module, not a Settings toggle.  
@@ -44,7 +46,7 @@ Clean Up UI ──read──► edition_advice cache
 
 ### 1. Scorer (external)
 
-- Binary/CLI compatible with `/home/box/bin/typesafe-music-edition` (installable on Zeratool for desktop).
+- Binary/CLI compatible with `typesafe-music-edition` (installable for desktop).
 - Auth: TypeSafe key from secure env / settings the desktop already uses for household tools — never logged.
 - Input: metadata JSON for item A (keeper) and item B (extra).
 - Output JSON: `relation`, `confidence`, `probabilities`, `same_isrc_misleading`, `clarity`, `model`, `usage`.

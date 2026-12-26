@@ -12,3 +12,5 @@ Any other metadata read failure that is not an I/O error — a Mutagen format pa
 ## Consequences
 
 Any error path that unwraps an `OSError` must abort indexing for that new file (and withhold its directory signature) or leave an existing row untouched with `metadata_complete = 0`. Every other metadata read failure settles once as `unreadable` and re-enters repair only on stat change, forced rescan, or an explicit schema migration.
+
+Enforced by: [`tidaldl-py/tests/test_adr_invariants.py`](../../tidaldl-py/tests/test_adr_invariants.py) (`TestAdr0003TransientReadErrorsNeverSettleMetadata`).

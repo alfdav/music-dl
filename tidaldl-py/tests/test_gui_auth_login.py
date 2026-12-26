@@ -208,6 +208,177 @@ def test_failed_reset_preserves_pending_login_generation_and_worker():
     assert settings_api._login_state == {"status": "success"}
 
 
+class _RaisingFuture:
+    def __init__(self, error):
+        self.error = error
+
+    def result(self, timeout=None):
+        raise self.error
+
+
+class _SignalOnEnterLock:
+    """Wraps a lock and signals when another thread reaches it."""
+
+    def __init__(self, real):
+        self._real = real
+        self.entered = threading.Event()
+
+    def __enter__(self):
+        self.entered.set()
+        return self._real.__enter__()
+
+    def __exit__(self, *exc_info):
+        return self._real.__exit__(*exc_info)
+
+
+def test_auth_reset_checks_refresh_in_flight_inside_login_lock(monkeypatch):
+    from tidal_dl.gui.api import settings as settings_api
+
+    tidal = _ResetTidal()
+    settings_api._login_state.clear()
+    settings_api._login_state.update({"status": "idle"})
+
+    refresh_in_flight = False
+    monkeypatch.setattr(
+        settings_api,
+        "token_refresh_in_flight",
+        lambda: refresh_in_flight,
+    )
+
+    real_lock = settings_api._login_lock
+    signal_lock = _SignalOnEnterLock(real_lock)
+    monkeypatch.setattr(settings_api, "_login_lock", signal_lock)
+
+    outcome = {}
+
+    def run_reset():
+        try:
+            outcome["result"] = settings_api.auth_reset(tidal)
+        except HTTPException as exc:
+            outcome["error"] = exc
+
+    with real_lock:
+        worker = threading.Thread(target=run_reset)
+        worker.start()
+        assert signal_lock.entered.wait(timeout=5), "auth_reset never reached _login_lock"
+        # A refresh starts while the reset is waiting for the lock.
+        refresh_in_flight = True
+    worker.join(timeout=5)
+
+    assert not worker.is_alive()
+    assert "error" in outcome, outcome
+    assert outcome["error"].status_code == 409
+    assert tidal.calls == []
+
+
+def test_login_state_machine_transition_table():
+    from tidal_dl.gui.api import settings as settings_api
+
+    S = settings_api.LoginState
+    assert S.TIMEOUT.value == "timeout"
+    assert settings_api._login_transition_allowed("idle", S.PENDING)
+    assert settings_api._login_transition_allowed("pending", S.SUCCESS)
+    assert settings_api._login_transition_allowed("pending", S.FAILED)
+    assert settings_api._login_transition_allowed("pending", S.TIMEOUT)
+    assert settings_api._login_transition_allowed("pending", S.IDLE)
+    assert settings_api._login_transition_allowed("timeout", S.IDLE)
+    assert settings_api._login_transition_allowed("timeout", S.FAILED)
+    assert settings_api._login_transition_allowed("success", S.FAILED)
+    assert not settings_api._login_transition_allowed("idle", S.TIMEOUT)
+    assert not settings_api._login_transition_allowed("success", S.TIMEOUT)
+    assert not settings_api._login_transition_allowed("unknown", S.IDLE)
+
+
+def test_set_login_state_rejects_illegal_transition_and_stale_generation():
+    from tidal_dl.gui.api import settings as settings_api
+
+    settings_api._login_generation = 3
+    settings_api._login_state.clear()
+    settings_api._login_state.update({"status": "idle"})
+
+    assert settings_api._set_login_state("timeout") is False
+    assert settings_api._login_state == {"status": "idle"}
+    assert settings_api._login_generation == 3
+
+    assert settings_api._set_login_state("pending", generation=2, user_code="ABCD") is False
+    assert settings_api._login_state == {"status": "idle"}
+
+    assert settings_api._set_login_state("pending", generation=3, user_code="ABCD") is True
+    assert settings_api._login_state == {"status": "pending", "user_code": "ABCD"}
+    assert settings_api._login_generation == 3
+
+
+def test_already_logged_in_bumps_generation_and_rejects_stale_completion():
+    from tidal_dl.gui.api import settings as settings_api
+
+    tidal = _ResetTidal()
+    settings_api._login_generation = 5
+    settings_api._login_state.clear()
+    settings_api._login_state.update({"status": "pending", "user_code": "OLD"})
+
+    assert settings_api._mark_already_logged_in(tidal) == {"status": "already_logged_in"}
+    assert settings_api._login_state == {"status": "success"}
+    assert settings_api._login_generation == 6
+
+    # The worker for the superseded pending flow must not overwrite success.
+    settings_api._wait_for_login(tidal, _ImmediateFuture(), generation=5)
+    assert tidal.calls == []
+    assert settings_api._login_state == {"status": "success"}
+    assert settings_api._login_generation == 6
+
+
+def test_wait_for_login_records_timeout_state():
+    from tidal_dl.gui.api import settings as settings_api
+
+    tidal = _ResetTidal()
+    settings_api._login_generation = 2
+    settings_api._login_state.clear()
+    settings_api._login_state.update({"status": "pending", "user_code": "ABCD"})
+
+    settings_api._wait_for_login(tidal, _RaisingFuture(TimeoutError()), generation=2)
+
+    assert settings_api._login_state == {"status": "timeout"}
+    assert tidal.calls == []
+
+
+def test_wait_for_login_records_failed_state_on_error():
+    from tidal_dl.gui.api import settings as settings_api
+
+    tidal = _ResetTidal()
+    settings_api._login_generation = 2
+    settings_api._login_state.clear()
+    settings_api._login_state.update({"status": "pending", "user_code": "ABCD"})
+
+    settings_api._wait_for_login(tidal, _RaisingFuture(RuntimeError("boom")), generation=2)
+
+    assert settings_api._login_state == {"status": "failed"}
+
+
+def test_auth_login_failure_after_timeout_transitions_to_failed():
+    from tidal_dl.gui.api import settings as settings_api
+
+    class Session:
+        def check_login(self):
+            return False
+
+    class Tidal:
+        session = Session()
+
+        def refresh_api_keys(self):
+            raise RuntimeError("key fetch failed")
+
+    settings_api._login_generation = 6
+    settings_api._login_state.clear()
+    settings_api._login_state.update({"status": "timeout"})
+
+    with pytest.raises(HTTPException) as exc_info:
+        settings_api.auth_login(Tidal(), confirm=True)
+
+    assert exc_info.value.status_code == 500
+    assert settings_api._login_state == {"status": "failed"}
+    assert settings_api._login_generation == 7
+
+
 def test_auth_keepalive_uses_local_expiry_guard_without_check_login(monkeypatch):
     from tidal_dl.gui.api import settings as settings_api
 

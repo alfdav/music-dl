@@ -204,7 +204,7 @@ def test_service_cancel_all_while_paused_clears_queued_jobs(tmp_path):
     assert result == {"status": "cancelled", "count": 1, "active_count": 0}
     assert service.queue_state() == {
         "paused": False,
-        "cancelled": True,
+        "cancelled": False,
         "active_count": 0,
     }
     assert service.snapshot() == {
@@ -863,7 +863,8 @@ def test_cancel_all_during_metadata_does_not_emit_downloading_progress(tmp_path,
     assert stored.status.value == "cancelled"
     assert service.snapshot()["active"] == []
     assert not any(event["type"] == "progress" for event in events)
-    assert any(event["type"] == "cancelled" for event in events)
+    assert any(event["type"] == "queue_cancelled" for event in events)
+    assert not any(event["type"] == "cancelled" for event in events)
 
 
 def test_cancel_all_during_retryable_failure_does_not_mark_retrying(tmp_path, monkeypatch):
@@ -935,7 +936,7 @@ def test_mark_retrying_cancels_when_update_job_refuses_active_status(tmp_path):
     stored = service.get_job(job.id)
     assert scheduled is False
     assert stored.status.value == "cancelled"
-    assert any(event["type"] == "cancelled" for event in events)
+    assert not any(event["type"] == "cancelled" for event in events)
     assert not any(event["type"] == "progress" for event in events)
 
 
@@ -1079,7 +1080,8 @@ def test_cancel_all_stays_set_while_peer_worker_is_in_flight(tmp_path, monkeypat
     stored = service.get_job(1)
     assert stored.status.value == "cancelled"
     assert not any(event["type"] == "complete" for event in events)
-    assert any(event["type"] == "cancelled" for event in events)
+    assert any(event["type"] == "queue_cancelled" for event in events)
+    assert not any(event["type"] == "cancelled" for event in events)
 
 
 def test_cancel_all_clears_only_after_all_workers_acknowledge(tmp_path, monkeypatch):
@@ -4141,9 +4143,11 @@ def test_race_upgrade_before_and_after_irrevocable_indexing(tmp_path):
         assert svc_b._cancelled_job_ids == set()
 
         # Reset status to running for normal execution through INDEXING -> DONE and verify no cancelled event.
+        # This is a test-only state rollback (indexing -> running is not a legal
+        # lifecycle transition), so it bypasses the guarded transition helper.
         db_r = svc_b._open_db()
         try:
-            db_r.update_download_job_if_active(job_b.id, status="running", progress=0)
+            db_r.update_download_job(job_b.id, status="running", progress=0)
         finally:
             db_r.close()
         retry_entered_b.set()  # already done for on_register_b
@@ -4777,10 +4781,9 @@ def test_race_overlapping_cutoff_reads_cannot_reverse_cancel_order(tmp_path):
         assert svc_a._running.is_set() is False
         assert svc_a._cancel_all_pending is False
         assert svc_a._cancel_all_cutoffs == {}
-        with svc_a._cancel_lock:
-            svc_a._release_cancel_all_if_quiesced_locked()
         assert svc_a._cancel_all is False
         assert svc_a._cancel_all_cutoff is None
+        assert svc_a.queue_state()["cancelled"] is False
     finally:
         allow_a_resume.set()
         allow_retry_b.set()
@@ -4995,3 +4998,215 @@ def test_race_early_ack_during_initial_db_call_blocks_covered_job_provider_call(
     finally:
         allow_sql.set()
         assert svc.stop_worker(join_timeout=2.0) is True
+
+
+def test_worker_error_handler_ignores_stale_snapshot_when_refresh_fails(tmp_path):
+    """J1: an unreadable DB status must not drive the cancel decision; error marking must run."""
+    from tidal_dl.gui.services.download_job_service import DownloadJobService
+    from tidal_dl.gui.services.job_models import UpgradeJobInput
+
+    class StaleSnapshotService(DownloadJobService):
+        def _safe_get_job(self, job_id):
+            return None
+
+        def _execute_job(self, job):
+            db = self._open_db()
+            try:
+                assert db.update_download_job_if_active(
+                    job.id, status="indexing", progress=100
+                )
+            finally:
+                db.close()
+            with self._cancel_lock:
+                self._in_flight_cancelled_job_ids.add(job.id)
+            raise RuntimeError("boom after indexing")
+
+    svc = StaleSnapshotService(db_path=tmp_path / "stale.db", autostart=False)
+    try:
+        svc.enqueue_upgrade(
+            [
+                UpgradeJobInput(
+                    track_id=9,
+                    old_path=str(tmp_path / "x.flac"),
+                    quality="HI_RES_LOSSLESS",
+                )
+            ]
+        )
+        svc.start_worker()
+        deadline = time.monotonic() + 5.0
+        stored = None
+        while time.monotonic() < deadline:
+            stored = svc.get_job(1)
+            if stored is not None and stored.status.value == "error":
+                break
+            time.sleep(0.02)
+        assert stored is not None
+        assert stored.status.value == "error"
+        assert stored.error == "boom after indexing"
+    finally:
+        assert svc.stop_worker(join_timeout=2.0) is True
+
+
+@pytest.mark.parametrize("mode", ["refused", "raises"])
+def test_worker_error_handler_falls_through_when_cancel_fails(tmp_path, mode):
+    """J1: a refused or raising cancel must still mark the job error."""
+    from tidal_dl.gui.services.download_job_service import DownloadJobService
+
+    class CancelFailsService(DownloadJobService):
+        def _execute_job(self, job):
+            with self._cancel_lock:
+                self._in_flight_cancelled_job_ids.add(job.id)
+            raise RuntimeError("boom")
+
+        def _mark_cancelled(self, job):
+            if mode == "raises":
+                raise RuntimeError("cancel write failed")
+            return False
+
+    svc = CancelFailsService(db_path=tmp_path / f"{mode}.db", autostart=False)
+    try:
+        svc.enqueue_download([11], quality="LOSSLESS")
+        svc.start_worker()
+        deadline = time.monotonic() + 5.0
+        stored = None
+        while time.monotonic() < deadline:
+            stored = svc.get_job(1)
+            if stored is not None and stored.status.value == "error":
+                break
+            time.sleep(0.02)
+        assert stored is not None
+        assert stored.status.value == "error"
+    finally:
+        assert svc.stop_worker(join_timeout=2.0) is True
+
+
+def test_cancel_all_with_no_live_workers_releases_cancel_all(tmp_path):
+    """J3: cancel-all on an autostart=False service leaves no CANCELLING state."""
+    from tidal_dl.gui.services.download_job_service import CancelAllState, DownloadJobService
+
+    svc = DownloadJobService(db_path=tmp_path / "no_workers.db", autostart=False)
+    svc.enqueue_download([21], quality="LOSSLESS")
+    result = svc.cancel()
+    assert result["status"] == "cancelled"
+    with svc._cancel_lock:
+        assert svc._cancel_all_state_locked() is CancelAllState.IDLE
+    assert svc._cancel_all is False
+    assert svc._cancel_all_cutoff is None
+    assert svc.queue_state()["cancelled"] is False
+
+
+def test_pause_releases_cancel_all_when_queue_quiesces(tmp_path):
+    """J2: pausing during cancel-all must not leave CANCELLING with cutoff retained."""
+    from tidal_dl.gui.services.download_job_service import CancelAllState, DownloadJobService
+    from tidal_dl.helper.library_db import LibraryDB
+
+    class IdleSettings:
+        data = type(
+            "Data",
+            (),
+            {
+                "download_base_path": str(tmp_path / "m"),
+                "skip_existing": False,
+                "format_track": "{track_title}",
+                "quality_audio": "LOSSLESS",
+                "download_delay": False,
+                "downloads_concurrent_max": 1,
+            },
+        )()
+
+    gate_entered = threading.Event()
+    allow_sql = threading.Event()
+    first_call = {"seen": False}
+
+    class GatedDB(LibraryDB):
+        def cancel_all_queued_download_jobs(self, *, max_job_id=None):
+            if not first_call["seen"]:
+                first_call["seen"] = True
+                gate_entered.set()
+                assert allow_sql.wait(timeout=5.0)
+            return super().cancel_all_queued_download_jobs(max_job_id=max_job_id)
+
+    class GatedService(DownloadJobService):
+        def _open_db(self):
+            db = GatedDB(self._db_path)
+            db.open()
+            return db
+
+    svc = GatedService(
+        db_path=tmp_path / "pause_release.db",
+        autostart=False,
+        dependency_provider=lambda: (IdleSettings, object, object),
+    )
+    svc.recover_on_startup()
+    svc.start_worker()
+    try:
+        svc.pause()
+        svc.enqueue_download([31], quality="LOSSLESS")
+        box: dict[str, dict] = {}
+        cancel_thread = threading.Thread(
+            target=lambda: box.setdefault("result", svc.cancel()), daemon=True
+        )
+        cancel_thread.start()
+        assert gate_entered.wait(timeout=5.0)
+        svc.pause()
+        allow_sql.set()
+        cancel_thread.join(timeout=5.0)
+
+        assert box["result"]["status"] == "cancelled"
+        assert svc._running.is_set() is False
+        with svc._cancel_lock:
+            assert svc._cancel_all_state_locked() is CancelAllState.IDLE
+        assert svc._cancel_all is False
+        assert svc._cancel_all_cutoff is None
+        assert svc.queue_state()["cancelled"] is False
+        assert svc.job_status_for_track(31)["status"] == "cancelled"
+    finally:
+        allow_sql.set()
+        assert svc.stop_worker(join_timeout=2.0) is True
+
+
+def test_deferred_targeted_cancel_retry_honors_max_attempts(tmp_path):
+    """Minor: deferred targeted cancel retries use _cancel_retry_max_attempts, not a literal."""
+    import sqlite3
+
+    from tidal_dl.gui.services.download_job_service import DownloadJobService
+
+    calls: list[list[int]] = []
+
+    class CountingService(DownloadJobService):
+        _cancel_retry_base_delay = 0.001
+        _cancel_retry_max_delay = 0.002
+        _cancel_retry_max_attempts = 2
+
+        def _cancel_job_ids_in_database(self, target_job_ids, *, req_id=None):
+            calls.append(list(target_job_ids))
+            raise sqlite3.OperationalError("database is locked")
+
+    svc = CountingService(db_path=tmp_path / "retry_cap.db", autostart=False)
+    with svc._cancel_lock:
+        req_id = svc._record_pending_request_locked([(1, 42)])
+    svc._retry_deferred_cancel_targets(req_id, [1])
+    assert len(calls) == 2
+    with svc._cancel_lock:
+        assert req_id not in svc._pending_cancel_requests
+
+
+def test_mark_cancelled_does_not_rebroadcast_already_cancelled(tmp_path):
+    """Minor: _mark_cancelled broadcasts a cancelled event only when it commits the cancel."""
+    service = _service(tmp_path)
+    service.enqueue_download([1])
+    job = service.claim_next_for_test()
+    service.cancel()
+    events: list[dict] = []
+    service.events.broadcast = events.append
+
+    assert service._mark_cancelled(job) is True
+    assert events == []
+
+    service.enqueue_download([2])
+    active_job = service.claim_next_for_test()
+    events.clear()
+    assert service._mark_cancelled(active_job) is True
+    assert [event["type"] for event in events] == ["cancelled"]
+    assert service._mark_cancelled(active_job) is True
+    assert [event["type"] for event in events] == ["cancelled"]

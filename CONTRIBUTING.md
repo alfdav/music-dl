@@ -65,7 +65,7 @@ not a hard fail. The owner should make `qa / qa` a required status check on
 
 - **bun** over npm — always
 - **No build step** — split JavaScript, `style.css`, and `index.html` are served directly
-- **No Web Audio API** — the `<audio>` element plays files from source, untouched. Quality is non-negotiable.
+- **No Web Audio API** — the `<audio>` element plays files from source, untouched. Quality is non-negotiable. Enforced by `find_webaudio` in [`tests/test_agent_rules_static.py`](tests/test_agent_rules_static.py).
 - **CSS variables** for theming — keep the tracked [design system](tidaldl-py/docs/design-system.md) and `style.css` aligned
 
 ### Packaging
@@ -148,9 +148,10 @@ Use `bump minor`, `bump major`, or `set X.Y.Z` when needed. The helper updates P
 
 ## Security
 
-- Server binds `127.0.0.1` by default. `0.0.0.0` only via `MUSIC_DL_BIND_ALL=1` plus `MUSIC_DL_UI_SECRET`.
-- Per-launch UI secret required as `X-Music-DL-UI` on mutating endpoints and every `/api/auth` route. Host must be the exact `localhost:port` or `127.0.0.1:port`.
-- Path traversal is blocked: `resolve(strict=True)` + `is_relative_to()` + extension whitelist.
+The security model — localhost bind, per-launch UI secret, Host/CORS validation,
+and path validation — lives in
+[backend-guide.md § Security Model](tidaldl-py/docs/backend-guide.md#6-security-model).
+
 - Never hardcode secrets. Never log tokens or refresh tokens.
 - Docker runs as non-root (UID 1000).
 

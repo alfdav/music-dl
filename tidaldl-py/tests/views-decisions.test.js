@@ -184,15 +184,15 @@ function loadRecentStripRenderer(recentlyPlayed) {
   )(h, textEl, recentlyPlayed, () => {}, () => 'gradient', () => {}, () => {}, () => {});
 }
 
-function huelepegaResume(time) {
+function paperlaneResume(time) {
   const track = {
-    id: 'huelepega',
-    name: 'Huelepega / Sandy',
-    artist: 'PAPO — Otra Vez',
+    id: 'paperlane',
+    name: 'Paperlane / Marlo',
+    artist: 'VINCE — Once More',
     duration: 0,
   };
   const store = {
-    playerPosition: JSON.stringify({ key: 'huelepega', time }),
+    playerPosition: JSON.stringify({ key: 'paperlane', time }),
   };
   const continueListening = loadContinueListeningRenderer(
     { queue: [track], queueIndex: 0 },
@@ -242,7 +242,7 @@ describe('Home view decisions', () => {
   });
 
   test('a second Home paint cannot leave two resume tiles or two recent strips', async () => {
-    const { store, continueListening, recentlyPlayed, renderRecentStrip } = huelepegaResume(118);
+    const { store, continueListening, recentlyPlayed, renderRecentStrip } = paperlaneResume(118);
     const renderHome = loadHomeRenderer(async () => offlineHomePayload(), {
       _renderContinueListening: continueListening._renderContinueListening,
       _renderRecentStrip: renderRecentStrip,
@@ -251,7 +251,7 @@ describe('Home view decisions', () => {
     const container = createConnectedContainer();
 
     await renderHome(container);
-    store.playerPosition = JSON.stringify({ key: 'huelepega', time: 119 });
+    store.playerPosition = JSON.stringify({ key: 'paperlane', time: 119 });
     await renderHome(container);
 
     expect(container.querySelectorAll('.home-wrap')).toHaveLength(1);
@@ -272,7 +272,7 @@ describe('Home view decisions', () => {
   });
 
   test('a delayed offline /home cannot stack a second resume tile', async () => {
-    const { store, continueListening, recentlyPlayed, renderRecentStrip } = huelepegaResume(118);
+    const { store, continueListening, recentlyPlayed, renderRecentStrip } = paperlaneResume(118);
     const home = delayedHomeApi();
     const renderHome = loadHomeRenderer(home.api, {
       _renderContinueListening: continueListening._renderContinueListening,
@@ -289,7 +289,7 @@ describe('Home view decisions', () => {
     await firstPaint;
     expect(container.querySelectorAll('.continue-card')).toHaveLength(0);
 
-    store.playerPosition = JSON.stringify({ key: 'huelepega', time: 119 });
+    store.playerPosition = JSON.stringify({ key: 'paperlane', time: 119 });
     home.resolveNext(offlineHomePayload());
     await secondPaint;
 
@@ -490,16 +490,16 @@ function historyPaintContainer() {
   };
 }
 
-function zeratoolHistoryPayload() {
+function downloadHistoryPayload() {
   return {
     downloads: [
       {
         id: 2083,
-        track_id: 330865538,
+        track_id: 100000001,
         status: 'done',
-        name: 'La gota fría (Remastered 30 años)',
-        artist: 'Carlos Vives',
-        album: 'Clásicos de la Provincia 30 Años (Remastered & Expanded)',
+        name: 'La brisa fría (Remastered 30 años)',
+        artist: 'Mateo Rios',
+        album: 'Clásicos de la Comarca 30 Años (Remastered & Expanded)',
         finished_at: 1788220450,
         quality: 'HI_RES_LOSSLESS',
       },
@@ -507,9 +507,9 @@ function zeratoolHistoryPayload() {
         id: 2082,
         track_id: 118,
         status: 'done',
-        name: 'The Call',
-        artist: 'Backstreet Boys',
-        album: 'The Hits--Chapter One',
+        name: 'The Signal',
+        artist: 'Harbor Kids',
+        album: 'The Hits--Volume One',
         finished_at: 1787062484,
         quality: 'HI_RES_LOSSLESS',
       },
@@ -618,7 +618,7 @@ describe('download history decisions', () => {
   });
 
   test('history payload with two done items paints both cards, newest first', async () => {
-    const loadDownloadHistory = loadDownloadHistoryRenderer(async () => zeratoolHistoryPayload());
+    const loadDownloadHistory = loadDownloadHistoryRenderer(async () => downloadHistoryPayload());
     const container = historyPaintContainer();
 
     await loadDownloadHistory(container);
@@ -627,10 +627,10 @@ describe('download history decisions', () => {
       String(child.className || '').includes('dl-history-card'),
     );
     expect(cards).toHaveLength(2);
-    expect(cards[0].textContent).toContain('La gota fría (Remastered 30 años)');
-    expect(cards[0].textContent).toContain('Carlos Vives');
-    expect(cards[1].textContent).toContain('The Call');
-    expect(cards[1].textContent).toContain('Backstreet Boys');
+    expect(cards[0].textContent).toContain('La brisa fría (Remastered 30 años)');
+    expect(cards[0].textContent).toContain('Mateo Rios');
+    expect(cards[1].textContent).toContain('The Signal');
+    expect(cards[1].textContent).toContain('Harbor Kids');
   });
 
   test('finished downloads schedule a history reload so a new done row can paint', () => {
@@ -660,28 +660,26 @@ function loadTidalResetHelpers(deps = {}) {
 
   if (!helperSource) throw new Error('Tidal reset helpers not found');
 
-  return new Function(
+  const cancelCalls = [];
+  const helpers = new Function(
     'api',
-    'clearInterval',
-    '_dismissDeviceCodeModal',
+    '_cancelPendingLogin',
     'loadAuthStatus',
     'refreshStatusLights',
     'toast',
     '_setRemotePlaybackUnavailable',
-    'initialPoll',
-    `let _loginPoll = initialPoll;
-${helperSource[0]}
-return { _authStateCanReset, _resetTidalConnection, getLoginPoll: () => _loginPoll };`,
+    `${helperSource[0]}
+return { _authStateCanReset, _resetTidalConnection };`,
   )(
     deps.api || (async () => ({})),
-    deps.clearInterval || (() => {}),
-    deps.dismiss || (() => {}),
+    deps.cancelPendingLogin || (() => { cancelCalls.push('cancelPendingLogin'); }),
     deps.loadAuthStatus || (async () => {}),
     deps.refreshStatusLights || (async () => {}),
     deps.toast || (() => {}),
     deps.clearRemote || (() => {}),
-    deps.initialPoll === undefined ? 42 : deps.initialPoll,
   );
+
+  return { ...helpers, cancelCalls };
 }
 
 function wireTidalResetButton(deps = {}) {
@@ -838,8 +836,6 @@ describe('Tidal connection reset decisions', () => {
     const container = { marker: 'connected' };
     const helpers = loadTidalResetHelpers({
       api: async (path, options) => { calls.push(['api', path, options]); },
-      clearInterval: value => calls.push(['clearInterval', value]),
-      dismiss: () => calls.push(['dismiss']),
       loadAuthStatus: async value => calls.push(['loadAuthStatus', value]),
       refreshStatusLights: async () => calls.push(['refreshStatusLights']),
       toast: (message, kind) => calls.push(['toast', message, kind]),
@@ -852,13 +848,11 @@ describe('Tidal connection reset decisions', () => {
     expect(calls.filter(call => call[0] === 'api')).toEqual([
       ['api', '/auth/reset', { method: 'POST' }],
     ]);
-    expect(calls).toContainEqual(['clearInterval', 42]);
-    expect(calls).toContainEqual(['dismiss']);
+    expect(helpers.cancelCalls).toEqual(['cancelPendingLogin']);
     expect(calls).toContainEqual(['clearRemote', false]);
     expect(calls).toContainEqual(['loadAuthStatus', container]);
     expect(calls).toContainEqual(['refreshStatusLights']);
     expect(calls).toContainEqual(['toast', 'Tidal connection reset', 'success']);
-    expect(helpers.getLoginPoll()).toBe(null);
   });
 
   test('failure keeps rendered status and reports error', async () => {
@@ -876,7 +870,7 @@ describe('Tidal connection reset decisions', () => {
     expect(result).toBe(false);
     expect(container.marker).toBe('connected');
     expect(calls).toEqual([['toast', 'Could not reset Tidal connection', 'error']]);
-    expect(helpers.getLoginPoll()).toBe(42);
+    expect(helpers.cancelCalls).toEqual([]);
   });
 });
 
@@ -1801,7 +1795,7 @@ function loadArtistTile() {
 
 describe('artist album count copy', () => {
   test('hero tile singularizes one album', () => {
-    const tile = loadArtistTile()({ name: 'Sandy, PAPO', play_count: 4, album_count: 1, track_count: 9 }, true);
+    const tile = loadArtistTile()({ name: 'Marlo, VINCE', play_count: 4, album_count: 1, track_count: 9 }, true);
     const text = JSON.stringify(tile);
     expect(text).toContain('1 album');
     expect(text).not.toContain('1 albums');
@@ -1989,10 +1983,10 @@ describe('recently added loading state', () => {
     expect(resultsArea.textContent).toContain('Loading albums');
     expect(resultsArea.children.some(child => child.className === 'home-loading-hint')).toBe(true);
 
-    resolvePage({ albums: [{ name: 'Otra Vez', artist: 'Sandy, PAPO', track_count: 9, recent_at: 1 }], total: 1 });
+    resolvePage({ albums: [{ name: 'Once More', artist: 'Marlo, VINCE', track_count: 9, recent_at: 1 }], total: 1 });
     await pending;
     expect(resultsArea.textContent).not.toContain('Loading albums');
-    expect(resultsArea.textContent).toContain('Otra Vez');
+    expect(resultsArea.textContent).toContain('Once More');
   });
 
   test('replaces the hint with an error state when recent albums fail', async () => {
@@ -2131,7 +2125,7 @@ describe('artist search card captions', () => {
   test('Tidal artist tiles show the name as visible title text and img alt', () => {
     const renderSearchResults = loadSearchResultsRenderer('artists');
     const container = renderSearchContainer();
-    const name = 'Tetrarch (David Diaz)';
+    const name = 'Example Artist (Jane Doe)';
 
     renderSearchResults(container, {
       artists: [{ id: 1, name, cover_url: 'https://example.test/tetrarch.jpg', roles: 'Artist' }],
@@ -2147,7 +2141,7 @@ describe('artist search card captions', () => {
   test('local artist tiles show the name as visible title text', () => {
     const renderLocalArtists = loadLocalArtistSearchRenderer();
     const container = renderSearchContainer();
-    const name = 'Tetrarch (David Diaz)';
+    const name = 'Example Artist (Jane Doe)';
 
     renderLocalArtists(
       searchCardH,
@@ -2176,7 +2170,7 @@ describe('artist search card captions', () => {
       albums: [{
         id: 9,
         name: 'Unstable',
-        artist: 'Tetrarch',
+        artist: 'Ironvale',
         cover_url: 'https://example.test/u.jpg',
         quality: 'LOSSLESS',
       }],
@@ -2498,7 +2492,7 @@ describe('navigation stack', () => {
 
   test('drill-in with a non-empty stack shows the back control', () => {
     const nav = loadNavStackHelpers();
-    ['artist:Tetrarch', 'localalbum:Tetrarch:Unstable', 'localrelease:abc123', 'album:99', 'playlist:pl-80'].forEach(view => {
+    ['artist:Ironvale', 'localalbum:Ironvale:Unstable', 'localrelease:abc123', 'album:99', 'playlist:pl-80'].forEach(view => {
       expect(nav._isDrillInView(view)).toBe(true);
       expect(nav._isTopLevelView(view)).toBe(false);
       expect(nav._shouldShowNavBack(view, 1)).toBe(true);
@@ -2515,8 +2509,8 @@ describe('navigation stack', () => {
     const nav = loadNavStackHelpers();
     const stack = [];
     nav._pushNav(stack, nav._snapshotOutgoing('home', 'artist', '', 0));
-    nav._pushNav(stack, nav._snapshotOutgoing('artist:Tetrarch', 'artist', '', 0));
-    expect(stack.map(entry => entry.view)).toEqual(['home', 'artist:Tetrarch']);
+    nav._pushNav(stack, nav._snapshotOutgoing('artist:Ironvale', 'artist', '', 0));
+    expect(stack.map(entry => entry.view)).toEqual(['home', 'artist:Ironvale']);
 
     expect(nav._navMode({ jump: true })).toBe('jump');
     expect(nav._navMode({ replace: true })).toBe('jump');
@@ -2533,10 +2527,10 @@ describe('navigation stack', () => {
     const nav = loadNavStackHelpers();
     const stack = [];
     nav._pushNav(stack, nav._snapshotOutgoing('home', 'artist', '', 0));
-    nav._pushNav(stack, nav._snapshotOutgoing('artist:Tetrarch', 'artist', '', 12));
+    nav._pushNav(stack, nav._snapshotOutgoing('artist:Ironvale', 'artist', '', 12));
 
     const fromAlbum = nav._popNav(stack);
-    expect(fromAlbum.view).toBe('artist:Tetrarch');
+    expect(fromAlbum.view).toBe('artist:Ironvale');
     expect(nav._shouldShowNavBack(fromAlbum.view, stack.length)).toBe(true);
 
     const fromArtist = nav._popNav(stack);
@@ -2733,7 +2727,7 @@ function richHomePayload() {
     listening_time_hours: 11.4,
     streak: 6,
     top_artist: {
-      name: 'Tetrarch',
+      name: 'Ironvale',
       play_count: 40,
       genre: 'Metal',
       album_count: 2,
@@ -2741,7 +2735,7 @@ function richHomePayload() {
     },
     top_artists: [
       {
-        name: 'Tetrarch',
+        name: 'Ironvale',
         play_count: 40,
         genre: 'Metal',
         album_count: 2,
@@ -2756,8 +2750,8 @@ function richHomePayload() {
       },
     ],
     most_replayed: { name: 'Unstable', play_count: 18 },
-    track_count: 11974,
-    album_count: 1565,
+    track_count: 12345,
+    album_count: 1234,
     genre_breakdown: [
       { genre: 'Metal', count: 40 },
       { genre: 'Alt Rock', count: 12 },
@@ -2769,7 +2763,7 @@ function richHomePayload() {
       most_replayed: { name: 'Change', play_count: 8 },
       genre_breakdown: [{ genre: 'Alt Rock', count: 8 }],
     },
-    recent_albums: [{ album: 'Unstable' }, { album: 'Otra Vez' }],
+    recent_albums: [{ album: 'Unstable' }, { album: 'Once More' }],
   };
 }
 
@@ -2800,7 +2794,7 @@ describe('Home insight fan decisions', () => {
     expect(byId.total_plays.facts).toEqual([
       '6-day streak',
       'Unstable on repeat — 18 plays',
-      '11,974 tracks · 1,565 albums',
+      '12,345 tracks · 1,234 albums',
     ]);
     expect(byId.top_artist.facts).toEqual([
       'Metal',
@@ -2828,7 +2822,7 @@ describe('Home insight fan decisions', () => {
     expect(center.querySelectorAll('.home-fan-fact').map(node => node.textContent)).toEqual([
       '6-day streak',
       'Unstable on repeat — 18 plays',
-      '11,974 tracks · 1,565 albums',
+      '12,345 tracks · 1,234 albums',
     ]);
     expect(center.textContent).toContain('Total plays');
   });
@@ -2849,7 +2843,7 @@ describe('Home insight fan decisions', () => {
     });
     expect(empty).toEqual([]);
 
-    const playsOnly = loadHomeInsightCards()({ total_plays: 859 });
+    const playsOnly = loadHomeInsightCards()({ total_plays: 500 });
     expect(playsOnly).toHaveLength(1);
     expect(playsOnly[0].id).toBe('total_plays');
     expect(playsOnly[0].facts).toEqual([]);
@@ -2910,8 +2904,8 @@ describe('Home insight fan decisions', () => {
     expect(ids).toContain('weekly_activity');
     expect(ids).toContain('this_week');
     expect(ids).toContain('recent_albums');
-    expect(ids.filter(id => id === 'top_artist' || id === 'top_artists:Tetrarch')).toHaveLength(1);
-    expect(cards.find(card => card.id === 'recent_albums').names).toEqual(['Unstable', 'Otra Vez']);
+    expect(ids.filter(id => id === 'top_artist' || id === 'top_artists:Ironvale')).toHaveLength(1);
+    expect(cards.find(card => card.id === 'recent_albums').names).toEqual(['Unstable', 'Once More']);
     expect(viewsSource).not.toMatch(/api\('\/home\/insights/);
     expect(viewsSource).not.toContain('unsplash');
   });
@@ -2932,7 +2926,7 @@ describe('Home insight fan decisions', () => {
     expect(navigated).toEqual([]);
 
     artistTile.click();
-    expect(navigated).toEqual(['artist:' + encodeURIComponent('Tetrarch')]);
+    expect(navigated).toEqual(['artist:' + encodeURIComponent('Ironvale')]);
     expect(host.querySelectorAll('.home-fan-overlay')).toHaveLength(1);
     expect(viewsSource).toContain("navigate('artist:' + encodeURIComponent(artist.name))");
     expect(viewsSource).toContain('_closeHomeInsightFan()');
@@ -3019,7 +3013,7 @@ function loadArtistTileWithClicks(navigate) {
     navigate,
     (el) => { el.setAttribute('tabindex', '0'); el.setAttribute('role', 'button'); },
     () => Promise.resolve({ json: async () => ({}) }),
-  )({ name: 'Tetrarch', play_count: 40, album_count: 2, track_count: 9 }, true);
+  )({ name: 'Ironvale', play_count: 40, album_count: 2, track_count: 9 }, true);
 }
 
 function cssBlock(css, selector) {

@@ -42,6 +42,19 @@ assert_contains "$workflow_contents" "*.app.tar.gz.sig" "stable workflow uploads
 assert_contains "$workflow_contents" "*.dmg" "stable workflow uploads macOS DMG"
 assert_contains "$workflow_contents" "*.msi.sig" "stable workflow preserves Windows updater signature"
 assert_contains "$workflow_contents" "scripts/edge_channel.py manifest" "stable workflow generates multi-platform latest.json"
+# The app announces a release as soon as it is public, so nothing may publish
+# before every platform's files and latest.json are ready.
+build_job="${workflow_contents%%  publish-manifest:*}"
+publish_job="${workflow_contents#*  publish-manifest:}"
+case "$build_job" in
+  *action-gh-release*) fail "build jobs must not publish the release" ;;
+  *) pass "build jobs do not publish the release" ;;
+esac
+assert_contains "$publish_job" "needs: [build]" "release waits for every platform build"
+for asset in "*.AppImage" "*.AppImage.sig" "*.deb" "*.app.tar.gz" "*.app.tar.gz.sig" "*.dmg" "*.msi" "*.msi.sig"; do
+  assert_contains "$publish_job" "artifacts/**/$asset"$'\n' "release publishes $asset"
+done
+assert_contains "$publish_job" "*.msi.sig"$'\n            latest.json' "release publishes latest.json with the binaries"
 assert_contains "$workflow_contents" "python -m pytest tests/test_static_assets.py -q" "stable workflow verifies split static assets"
 assert_contains "$gui_js_source_contents" 'read_text(encoding="utf-8")' "split static asset helper reads JavaScript as UTF-8"
 assert_contains "$pyinstaller_spec_contents" "apps\", \"discord-bot" "PyInstaller spec locates Discord bot sources"

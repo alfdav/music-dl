@@ -1,6 +1,8 @@
 # Performance Audit — Evidence Base (2026-11-29)
 
-Companion to `docs/plans/2026-11-29-performance-release-plan.md`.
+> Status: implemented — archived 2026-12-23. Historical measurements; the live rules derived from this audit are enforced by `tests/test_qa_performance.py` and `scripts/qa_performance.py`. This file is historical reference only.
+
+Companion to `docs/plans/archive/2026-11-29-performance-release-plan.md`.
 
 Provenance is marked per item:
 
@@ -11,9 +13,8 @@ Provenance is marked per item:
 ## Test environment
 
 - macOS 27.0.1, Apple silicon. Python 3.13.13 (`tidaldl-py/.venv`).
-- Real library snapshot: `~/.config/music-dl/library.db` → 8,006 live rows, 1,549 album
-  groups, 1,464 artists, 896 play events, 158 stored assessments.
-- Media: `/Volumes/Music` from `10.0.1.6` over SMB 3.1.1 (guest, read-only mount).
+- Real library snapshot: `~/.config/music-dl/library.db` → about 8,000 rows and 1,500 album groups.
+- Media: a network share over SMB.
 - Method: `sqlite3 -readonly ... ".backup"` into scratch. The live DB was never written.
 
 ---
@@ -25,14 +26,14 @@ Provenance is marked per item:
 inner loop (`left.values(...)`, `_provider_values(left)`, `normalize_text` ×2 per pair).
 
 ```
-real library, 1,549 groups
+real library, ~1,500 groups
   original   21.2354 s   -> 63 pairs
   patched     0.0192 s   -> 63 pairs        1,108x
   pair list identical in content and order: True
 
 GET /api/library/albums, cold regroup (real)
-  original   22.03 s     -> 1,549 cards
-  patched     0.502 s    -> 1,549 cards     44x
+  original   22.03 s     -> ~1,500 cards
+  patched     0.502 s    -> ~1,500 cards     44x
   warm        0.047 s
 
 CI fixture (scripts/qa_performance.build_fixture, 10,000 tracks / 1,000 albums)
@@ -47,7 +48,7 @@ CI fixture (scripts/qa_performance.build_fixture, 10,000 tracks / 1,000 albums)
 
 **Trigger:** the fast `_stamped_album_cards` path only runs when `release_stamps_complete()`.
 Any added or changed scan row leaves `release_id` NULL, so the next gallery read takes the
-quadratic path. Production precedent: `MISTAKES.md:877` (~26 s skeleton).
+quadratic path. Production precedent: `MISTAKES.md:879` (~26 s skeleton).
 
 **Why CI never caught it:** `scripts/qa_performance.py` measures only `pagination`,
 `search`, `artists` (ceilings 150/250/280 ms). The gallery is not measured, so 8.27 s is
@@ -58,7 +59,7 @@ committed baseline, and `main()` exits non-zero only on `"fail"` — never on `"
 `(namespace, provider_album_id)`, `(album_artist, normalised title)`, `(album_artist, base
 title)`, `(album_artist, isrc)`; verify only bucketed pairs). Predicate unchanged.
 281 existing tests pass against the patched file. Patch:
-`~/.hermes/cache/scratch/find_candidates-optimization.patch`.
+`<scratch>/find_candidates-optimization.patch`.
 
 ---
 
@@ -151,7 +152,7 @@ above the root). No-change rescan: 33 ops (shortcut works). One new file in one 
   URLs on every `/` load, invalidating ~493 KB of JS/CSS and defeating StaticFiles ETags.
   `fonts.css` is not busted.
 - **Gallery is unpaginated** — `views.js:3222` fetches `/library/albums` with no limit.
-  Measured payload **[measured]**: 0.76 MiB for 1,549 cards; 0.69 MiB at 2,000.
+  Measured payload **[measured]**: 0.76 MiB for ~1,500 cards; 0.69 MiB at 2,000.
 - **Blocking pre-ready work** — `DownloadJobService` recovery runs on the event loop before
   lifespan `yield` (`__init__.py:64`, `download_job_service.py:191-205`); Tidal/bot/reconcile
   correctly start post-ready.
@@ -170,12 +171,12 @@ above the root). No-change rescan: 33 ops (shortcut works). One new file in one 
 
 ## 4. Environment defect (not a product issue)
 
-`tidaldl-py/.venv` is inside `~/Documents`, which is iCloud-synced. Result on this machine:
+`tidaldl-py/.venv` was inside a cloud-synced folder. Result on this machine:
 
 ```
 venv Python files scanned:      4,120
 unreadable (Errno 11 EDEADLK):  2,070
-iCloud conflict copies:         1,005   ("module 2.py", "module 5.py")
+Sync conflict copies:           1,005   ("module 2.py", "module 5.py")
 tidal_dl/ source conflicts:         0   (112/112 readable)
 ```
 
@@ -187,7 +188,7 @@ Procedure captured in skill `macos-dataless-file-errors`.
 
 ## 5. Reproducing these numbers
 
-Scripts under `~/.hermes/cache/scratch/`:
+Scripts under `<scratch>/`:
 
 | Script | Purpose |
 | --- | --- |

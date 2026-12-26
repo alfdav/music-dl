@@ -304,7 +304,7 @@ padding: 0;
 
 ### Track List
 - Grid: `40px 44px 1fr 1fr 72px 52px 44px 52px 84px 32px 28px` (11th column holds `.track-more-btn` overflow menu trigger; column 9 stays `84px` for `.track-actions`)
-- `.track-actions` is a flex row (`gap: 12px`, same as the track grid) so the source-tag (`tidal` / `local`) does not sit flush against the download icon. The 84px column is label + gap + 40px `.dl-btn`. Do not letter-space the source word.
+- `.track-actions` is a flex row (`gap: 12px`, same as the track grid) so the source-tag (`tidal` / `local`) does not sit flush against the download icon. The 84px column is label + gap + 40px `.dl-btn`. No extra letter-spacing on `.tidal-tag`; the shared `.source-tag` chip keeps its 0.5px tracking.
 - `.track .heart-btn` and `.track-more-btn` use 28×28 circular micro-targets (`.track-more-btn` rests at `opacity: 0.48`, brightening on row hover/`:focus-within` paired with a subtle 2px left accent rule)
 - Track context menu (`.ctx-menu`) begins with `.ctx-menu-header` (`title` + `subtitle`) and scoped `.ctx-menu-section` dividers (`Queue`, `Track`, `File` / `Tidal`), preserving linear `[role="menuitem"]` arrow-key navigation
 - Playing state: `--accent-glow` bg, gold left bar, accent track name
@@ -350,8 +350,8 @@ padding: 0;
 
 ## 8. Security Conventions
 
-- All user data flows through `textContent` / `textEl()` — never `innerHTML`
-- `innerHTML` only for static SVG icon constants
+- All user data flows through `textContent` / `textEl()` — never `innerHTML` (enforced by `find_innerhtml` in [`tests/test_agent_rules_static.py`](../../tests/test_agent_rules_static.py))
+- `innerHTML` only for static SVG icon constants (enforced by `test_innerhtml_allowlist_entries_are_static_and_current` in the same file)
 - CSRF token via `<meta name="csrf-token">`, sent as `X-CSRF-Token` header
 - Global 409 handler for operation-in-progress conflicts
 
@@ -364,6 +364,6 @@ padding: 0;
 3. **No new sections or labels.** Data gets fresher silently — no "This Week" / "All Time" headers.
 4. **Two formats only.** Image tiles (Format A) and stat tiles (Format B). Everything must be one or the other.
 5. **Symmetry is non-negotiable.** Visual balance calms anxiety. Never break it.
-6. **Audio path is sacred.** No Web Audio API, no signal processing — bit-perfect to DAC.
+6. **Audio path is sacred.** No Web Audio API, no signal processing — bit-perfect to DAC. (enforced by `find_webaudio` in [`tests/test_agent_rules_static.py`](../../tests/test_agent_rules_static.py))
 7. **Copy must sound human.** Warm, not mechanical or corporate.
-8. **No emoji as icons.** SVG only.
+8. **No emoji pictographs as icons.** Typographic arrows/geometric glyphs (▶, ↻) are allowed; SVG is preferred for icons. (enforced by `find_emoji_icons` in [`tests/test_agent_rules_static.py`](../../tests/test_agent_rules_static.py))
