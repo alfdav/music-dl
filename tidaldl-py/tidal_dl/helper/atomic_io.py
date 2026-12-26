@@ -89,6 +89,25 @@ def exclusive_file_lock(lock_path: str | Path) -> Iterator[None]:
             _unlock(handle)
 
 
+@contextmanager
+def try_exclusive_file_lock(lock_path: str | Path) -> Iterator[bool]:
+    """Non-blocking exclusive lock. Yields False when another holder has it.
+
+    Unlike ``exclusive_file_lock``, a second acquisition on the same thread is
+    refused instead of re-entering, so callers get true single-flight.
+    """
+    path = Path(lock_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "a+b") as handle:
+        if not _try_lock_exclusive(handle):
+            yield False
+            return
+        try:
+            yield True
+        finally:
+            _unlock(handle)
+
+
 def _lock_exclusive(handle) -> None:
     if os.name == "nt":
         import msvcrt
@@ -103,6 +122,29 @@ def _lock_exclusive(handle) -> None:
     import fcntl
 
     fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+
+
+def _try_lock_exclusive(handle) -> bool:
+    if os.name == "nt":
+        import msvcrt
+
+        handle.seek(0)
+        if handle.read(1) == b"":
+            handle.write(b"0")
+            handle.flush()
+        handle.seek(0)
+        try:
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        except OSError:
+            return False
+        return True
+    import fcntl
+
+    try:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return False
+    return True
 
 
 def _unlock(handle) -> None:
