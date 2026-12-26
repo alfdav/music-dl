@@ -2,7 +2,8 @@ name: tauri-plugin-lockstep
 
 # edge-desktop only runs on master and publishes binaries. This PR check
 # runs the same Tauri CLI package-version gate (`check_mismatched_packages`)
-# that `bunx tauri build` aborts on, on all three desktop OSes.
+# that `bunx tauri build` aborts on. One Linux runner is enough: the check
+# compares manifest versions, it is not platform-specific.
 on:
   pull_request:
     branches: [master]
@@ -18,11 +19,7 @@ concurrency:
 
 jobs:
   check:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-22.04, macos-15, windows-latest]
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-22.04
     timeout-minutes: 10
 
     defaults:

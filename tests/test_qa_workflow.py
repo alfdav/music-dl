@@ -23,7 +23,6 @@ DETERMINISTIC_JOBS = (
 )
 CHECK_STEPS = {
     "python": (
-        "Run GUI and API smoke tests",
         "Run Ruff checks",
         "Run Python test suite",
         "Build Python package",
@@ -37,13 +36,11 @@ CHECK_STEPS = {
     "performance": ("Run LibraryDB performance probe",),
     "supply_chain": (
         "Scan commits with Gitleaks",
-        "Scan explicit PR range with Gitleaks",
         "Review dependency changes",
     ),
     "affected_build": (
         "Check Tauri Rust",
         "Build Docker image",
-        "Check Tauri package metadata",
     ),
 }
 COLLECTORS = {
@@ -86,7 +83,7 @@ SETUP_STEPS = {
         "Detect affected builds",
         "Install Linux system dependencies",
         "Set up Rust",
-        "Set up Bun",
+        "Rust cache",
     ),
 }
 
@@ -144,49 +141,36 @@ def test_changed_path_processing_is_nul_safe():
     assert 'for path in "${changed_paths[@]}"' in affected
 
 
-def test_gitleaks_is_commit_pinned_and_receives_no_secret():
+def test_gitleaks_pins_version_and_receives_no_secret():
     block = job_block(workflow_text(), "supply_chain")
-    action = step_block(block, "Scan commits with Gitleaks")
-    assert "gitleaks/gitleaks-action@ff98106e4c7b2bc287b24eaf42907196329070c7" in action
-    assert "GITHUB_TOKEN: ${{ github.token }}" in action
-    assert 'GITLEAKS_VERSION: "8.24.3"' in action
-    assert "BASE_REF:" not in action
-    assert 'GITLEAKS_ENABLE_COMMENTS: "false"' in action
-    assert 'GITLEAKS_ENABLE_UPLOAD_ARTIFACT: "false"' in action
-    assert "GITLEAKS_LICENSE" not in action
-    assert re.search(
-        r"uses: gitleaks/gitleaks-action@ff98106e4c7b2bc287b24eaf42907196329070c7"
-        r"[\s\S]*?continue-on-error: true",
-        block,
-    )
-
-
-def test_gitleaks_scans_explicit_immutable_pr_range_and_combines_outcomes():
-    block = job_block(workflow_text(), "supply_chain")
-    scan = step_block(block, "Scan explicit PR range with Gitleaks")
-    assert "continue-on-error: true" in scan
-    assert "gitleaks detect --redact --exit-code=2" in scan
+    scan = step_block(block, "Scan commits with Gitleaks")
+    assert 'GITLEAKS_VERSION: "8.24.3"' in scan
     assert (
-        '--log-opts="${{ github.event.pull_request.base.sha }}..'
+        'GITLEAKS_SHA256: '
+        '"9991e0b2903da4c8f6122b5c3186448b927a5da4deef1fe45271c3793f4ee29c"' in scan
+    )
+    assert "releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" in scan
+    assert 'sha256sum -c -' in scan
+    assert "| tar" not in scan
+    assert "continue-on-error: true" in scan
+    assert "GITLEAKS_LICENSE" not in scan
+    assert "${{ secrets." not in scan
+    assert "gitleaks/gitleaks-action" not in block
+
+
+def test_gitleaks_scans_explicit_immutable_range_once_and_reports_outcome():
+    block = job_block(workflow_text(), "supply_chain")
+    scan = step_block(block, "Scan commits with Gitleaks")
+    assert scan.count('"$install_dir/gitleaks" detect') == 1
+    assert (
+        'range="${{ github.event.pull_request.base.sha }}..'
         '${{ github.event.pull_request.head.sha }}"' in scan
     )
-    assert "--first-parent" not in scan
-    assert "--no-merges" not in scan
-
+    assert 'range="${{ github.event.before }}..${{ github.sha }}"' in scan
+    assert "0000000000000000000000000000000000000000*" in scan
+    assert '"$install_dir/gitleaks" detect --redact --exit-code=2 --log-opts="$range"' in scan
     collector = step_block(block, "Collect supply-chain results")
-    assert "steps.gitleaks.outcome" in collector
-    assert "steps.gitleaks_range.outcome" in collector
-    assert (
-        'if [[ "$GITLEAKS_ACTION_OUTCOME" == failure || '
-        '"$GITLEAKS_RANGE_OUTCOME" == failure ]]' in collector
-    )
-    assert (
-        'elif [[ "$GITLEAKS_ACTION_OUTCOME" == success && '
-        '"$GITLEAKS_RANGE_OUTCOME" == success ]]' in collector
-    )
-    assert 'echo "gitleaks=success"' in collector
-    assert 'echo "gitleaks=failure"' in collector
-    assert 'echo "gitleaks=${{ steps.gitleaks.outcome }}"' not in collector
+    assert 'echo "gitleaks=${{ steps.gitleaks.outcome }}"' in collector
 
 
 def test_dependency_review_is_high_severity_and_independently_collected():
@@ -259,25 +243,14 @@ def test_all_jobs_have_ten_minute_timeouts():
         assert "timeout-minutes: 10" in job_block(text, name)
 
 
-def test_python_smoke_preserves_original_gui_and_api_selection():
-    smoke = step_block(
-        job_block(workflow_text(), "python"), "Run GUI and API smoke tests"
-    )
-    for selector in (
-        "tests/test_gui_command.py::TestGuiCommandHelp::test_gui_help_exits_zero",
-        "tests/test_gui_command.py::TestGuiCommandHelp::test_gui_help_mentions_port",
-        "tests/test_gui_command.py::TestGuiCommandHelp::test_gui_appears_in_root_help",
-        "tests/test_gui_command.py::TestGuiCommandInvocation::test_default_port_and_browser",
-        "tests/test_gui_command.py::TestGuiCommandInvocation::test_custom_port",
-        "tests/test_gui_command.py::TestGuiCommandInvocation::test_no_browser_flag",
-        "tests/test_gui_command.py::TestGuiCommandInvocation::test_custom_port_and_no_browser",
-        "tests/test_gui_api.py",
-        "tests/test_setup.py",
-        "tests/test_api_endpoints.py",
-        "tests/test_downloads.py",
-        "tests/test_gui_security.py",
-    ):
-        assert f"          {selector}\n" in smoke
+def test_python_smoke_is_derived_from_the_full_suite():
+    block = job_block(workflow_text(), "python")
+    # The smoke selectors are files inside tidaldl-py/tests, which the full suite
+    # already runs; running them again in a separate step doubles the compute.
+    assert "Run GUI and API smoke tests" not in block
+    assert block.count("python -m pytest") == 1
+    collector = step_block(block, "Collect Python results")
+    assert 'echo "python_smoke=${{ steps.security_tests.outcome }}"' in collector
 
 
 def test_deterministic_checks_continue_but_setup_stays_fail_closed():
@@ -328,7 +301,7 @@ def test_python_job_uses_uv_and_keeps_security_contract_hard():
     # runs is a guardrail that never fires.
     assert "          tidaldl-py/tests\n" in block
     assert "          tests\n" in block
-    assert "uv run --extra test python -m pytest" in block
+    assert "uv run --project tidaldl-py --extra test python -m pytest" in block
     assert "ruff check --no-fix --select E9,F63,F7,F82" in block
     assert "origin/${{ github.base_ref }}...HEAD" in block
     assert "uv build --project tidaldl-py" in block
@@ -399,7 +372,7 @@ def test_checkout_and_setup_uv_are_immutably_pinned():
     checkout = "actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6"
     setup_uv = "astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7"
     assert text.count(checkout) == 8
-    assert text.count(setup_uv) == 5
+    assert text.count(setup_uv) == 4
     assert "actions/checkout@v6" not in text
     assert "astral-sh/setup-uv@v7" not in text
 
@@ -411,17 +384,22 @@ def test_affected_build_has_explicit_path_rules_and_commands():
         "docker/",
         "docker-compose.yml",
         "tidaldl-py/pyproject.toml",
-        "tidaldl-py/package.json",
-        "tidaldl-py/package-lock.json",
     ):
         assert path in block
     assert "cargo check --manifest-path tidaldl-py/src-tauri/Cargo.toml" in block
     assert "docker build -f docker/Dockerfile -t music-dl:qa ." in block
-    assert "bun install" in block
-    assert "scripts/check_tauri_cli_plugin_versions.py" in block
+    # The Tauri plugin lockstep gate is owned by tauri-plugin-lockstep.yml; running
+    # it here too would duplicate the bun install and version check.
+    assert "scripts/check_tauri_cli_plugin_versions.py" not in block
     assert "bunx tauri --version" not in block
     assert "bun install --frozen-lockfile" not in block
     assert "affected_build=not_applicable" in block
+    rust_cache = step_block(block, "Rust cache")
+    assert (
+        "swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3"
+        in rust_cache
+    )
+    assert "workspaces: tidaldl-py/src-tauri -> target" in rust_cache
 
 
 def test_final_qa_always_aggregates_all_evidence_in_enforcing_mode():
