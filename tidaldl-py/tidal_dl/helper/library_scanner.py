@@ -14,6 +14,7 @@ Supported formats and tag locations (mirrors the write logic in metadata.py):
 
 from __future__ import annotations
 
+import asyncio
 import os
 import pathlib
 import re
@@ -21,6 +22,7 @@ import threading
 import time
 import unicodedata
 from collections.abc import Callable
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, cast
 
@@ -199,6 +201,101 @@ def music_root_offline(root: str | pathlib.Path, db=None) -> bool:
         return db.count_paths_under_prefix(_music_root_key(path)) > 0
     except Exception:  # noqa: BLE001
         return False
+
+
+# A hung share blocks file calls forever. Probe folder state on dedicated
+# pools so a stuck call never occupies a request thread, and keep one probe
+# per folder in flight so hung checks cannot pile up threads.
+_STORAGE_PROBE_TIMEOUT_SEC = 2.0
+_STORAGE_STATE_TTL_SEC = 5.0
+_STORAGE_REQUEST_TIMEOUT_SEC = 3.0
+_STORAGE_PROBE_WORKERS = 4
+_STORAGE_IO_WORKERS = 4
+
+_storage_probe_pool = ThreadPoolExecutor(
+    max_workers=_STORAGE_PROBE_WORKERS, thread_name_prefix="music-probe"
+)
+_storage_io_pool = ThreadPoolExecutor(
+    max_workers=_STORAGE_IO_WORKERS, thread_name_prefix="music-io"
+)
+_storage_lock = threading.Lock()
+_storage_online: dict[str, tuple[float, bool]] = {}
+_storage_probes: dict[str, tuple[Future[bool], float]] = {}
+
+
+class StorageTimeoutError(Exception):
+    """Music-folder file work did not finish inside the request time limit."""
+
+
+def _probe_root_online(root: str, db_provider: Callable[[], Any] | None) -> bool:
+    try:
+        db = db_provider() if db_provider is not None else None
+    except Exception:  # noqa: BLE001
+        db = None
+    try:
+        return not music_root_offline(root, db)
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _finish_probe(key: str, future: Future[bool]) -> None:
+    try:
+        online = bool(future.result())
+    except Exception:  # noqa: BLE001
+        online = False
+    with _storage_lock:
+        _storage_online[key] = (time.monotonic() + _STORAGE_STATE_TTL_SEC, online)
+        entry = _storage_probes.get(key)
+        if entry is not None and entry[0] is future:
+            _storage_probes.pop(key, None)
+
+
+def music_root_online(root: str | pathlib.Path, db_provider: Callable[[], Any] | None = None) -> bool:
+    """Return cached online state for *root*; probe in the background when stale.
+
+    One probe per folder is in flight at a time; a probe that hangs is not
+    started again until it returns. A probe that outlives the timeout is
+    reported offline and remembered for a few seconds.
+    """
+    key = _music_root_key(root)
+    now = time.monotonic()
+    with _storage_lock:
+        cached = _storage_online.get(key)
+        if cached is not None and cached[0] > now:
+            return cached[1]
+        entry = _storage_probes.get(key)
+        if entry is not None and not entry[0].done():
+            future, started = entry
+        else:
+            future = _storage_probe_pool.submit(_probe_root_online, key, db_provider)
+            started = now
+            _storage_probes[key] = (future, started)
+            future.add_done_callback(lambda done, k=key: _finish_probe(k, done))
+    if now - started >= _STORAGE_PROBE_TIMEOUT_SEC:
+        with _storage_lock:
+            _storage_online[key] = (time.monotonic() + _STORAGE_STATE_TTL_SEC, False)
+        return False
+    try:
+        online = bool(future.result(timeout=_STORAGE_PROBE_TIMEOUT_SEC - (now - started)))
+    except TimeoutError:
+        with _storage_lock:
+            _storage_online[key] = (time.monotonic() + _STORAGE_STATE_TTL_SEC, False)
+        return False
+    except Exception:  # noqa: BLE001
+        return False
+    with _storage_lock:
+        _storage_online[key] = (time.monotonic() + _STORAGE_STATE_TTL_SEC, online)
+    return online
+
+
+async def run_storage_io(fn: Callable[..., Any], *args: Any) -> Any:
+    """Run music-folder file work on its own small pool with a request time limit."""
+    loop = asyncio.get_running_loop()
+    future = loop.run_in_executor(_storage_io_pool, fn, *args)
+    try:
+        return await asyncio.wait_for(future, timeout=_STORAGE_REQUEST_TIMEOUT_SEC)
+    except TimeoutError as exc:
+        raise StorageTimeoutError from exc
 
 
 _MASS_DROP_MIN_KNOWN = 100
