@@ -10,6 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import requests
 
 
 def _legacy_token(access="live-access-1-7-11", refresh="live-refresh-1-7-11", *, expiry=None, pretty=True):
@@ -359,6 +360,139 @@ def test_auth_login_confirm_starts_device_code():
     result = settings_api.auth_login(Tidal(), confirm=True)
     assert result["status"] == "pending"
     assert result["user_code"] == "ABCD"
+
+
+class _StubTokenResponse:
+    def __init__(self, status_code, body):
+        self.status_code = status_code
+        self.ok = status_code == 200
+        self._body = body
+
+    def json(self):
+        return self._body
+
+
+class _NeverCompletes:
+    def result(self, timeout=None):
+        threading.Event().wait(60)
+
+
+def _expired_tidal(tmp_path, monkeypatch):
+    from tidal_dl.config import Tidal, reset_singletons
+
+    reset_singletons()
+    monkeypatch.setenv("MUSIC_DL_CONFIG_DIR", str(tmp_path))
+    token_path = tmp_path / "token.json"
+    token_path.write_text(_legacy_token(expiry=time.time() - 120), encoding="utf-8")
+    tidal = Tidal()
+    tidal.refresh_api_keys = lambda: None
+    return tidal, token_path
+
+
+def _stub_device_code_login(tidal):
+    calls = []
+
+    def login_oauth():
+        calls.append("login_oauth")
+        return (
+            SimpleNamespace(
+                verification_uri_complete="login.tidal.com/device",
+                user_code="ABCD",
+                expires_in=300,
+            ),
+            _NeverCompletes(),
+        )
+
+    tidal.session.login_oauth = login_oauth
+    return calls
+
+
+def _reset_login_state():
+    from tidal_dl.gui.api import settings as settings_api
+
+    settings_api._refresh_backoff_until = 0.0
+    settings_api._login_state.clear()
+    settings_api._login_state.update({"status": "idle"})
+
+
+def test_invalid_grant_refresh_is_rejected_and_confirm_starts_device_code(monkeypatch, tmp_path):
+    """Real tidalapi token_refresh, 400 invalid_grant reply, one press of Connect."""
+    from tidal_dl.gui.api import settings as settings_api
+
+    tidal, token_path = _expired_tidal(tmp_path, monkeypatch)
+    original = token_path.read_text(encoding="utf-8")
+    calls = _stub_device_code_login(tidal)
+    tidal.session.request_session.post = lambda *_args, **_kwargs: _StubTokenResponse(
+        400, {"error": "invalid_grant", "error_description": "refused"}
+    )
+    _reset_login_state()
+
+    result = settings_api.auth_login(tidal, confirm=True)
+
+    assert result["status"] == "pending"
+    assert result["user_code"] == "ABCD"
+    assert tidal._last_refresh_outcome == "rejected"
+    assert calls == ["login_oauth"]
+    assert token_path.read_text(encoding="utf-8") == original
+
+
+def test_invalid_grant_refresh_without_confirm_does_not_start_device_code(monkeypatch, tmp_path):
+    from tidal_dl.gui.api import settings as settings_api
+
+    tidal, token_path = _expired_tidal(tmp_path, monkeypatch)
+    original = token_path.read_text(encoding="utf-8")
+    calls = _stub_device_code_login(tidal)
+    tidal.session.request_session.post = lambda *_args, **_kwargs: _StubTokenResponse(
+        400, {"error": "invalid_grant", "error_description": "refused"}
+    )
+    _reset_login_state()
+
+    result = settings_api.auth_login(tidal, confirm=False)
+
+    assert result == {"status": "needs_attention", "auth_state": "needs_attention"}
+    assert tidal._last_refresh_outcome == "rejected"
+    assert calls == []
+    assert token_path.read_text(encoding="utf-8") == original
+
+
+def test_server_error_refresh_is_failed_and_does_not_start_device_code(monkeypatch, tmp_path):
+    from tidal_dl.gui.api import settings as settings_api
+
+    tidal, token_path = _expired_tidal(tmp_path, monkeypatch)
+    original = token_path.read_text(encoding="utf-8")
+    calls = _stub_device_code_login(tidal)
+    tidal.session.request_session.post = lambda *_args, **_kwargs: _StubTokenResponse(
+        500, {"error": "server_error", "error_description": "upstream failure"}
+    )
+    _reset_login_state()
+
+    result = settings_api.auth_login(tidal, confirm=True)
+
+    assert result == {"status": "expired", "auth_state": "expired"}
+    assert tidal._last_refresh_outcome == "failed"
+    assert calls == []
+    assert token_path.read_text(encoding="utf-8") == original
+
+
+def test_timeout_refresh_is_failed_and_does_not_start_device_code(monkeypatch, tmp_path):
+    from tidal_dl.gui.api import settings as settings_api
+
+    tidal, token_path = _expired_tidal(tmp_path, monkeypatch)
+    original = token_path.read_text(encoding="utf-8")
+    calls = _stub_device_code_login(tidal)
+
+    def timeout(*_args, **_kwargs):
+        raise requests.Timeout("timed out")
+
+    tidal.session.request_session.post = timeout
+    _reset_login_state()
+
+    result = settings_api.auth_login(tidal, confirm=True)
+
+    assert result == {"status": "expired", "auth_state": "expired"}
+    assert tidal._last_refresh_outcome == "failed"
+    assert calls == []
+    assert token_path.read_text(encoding="utf-8") == original
 
 
 def test_rejected_refresh_is_needs_attention_not_oauth(monkeypatch, tmp_path):
