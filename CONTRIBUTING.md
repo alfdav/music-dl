@@ -27,7 +27,8 @@ git config core.hooksPath .githooks
 ```
 
 The commit hook checks staged paths. The push hook checks each outgoing commit,
-including commits created with `git commit --no-verify`. A required CI check
+including commits created with `git commit --no-verify`, then runs the pre-merge
+review (`scripts/pre_merge_review.py`, see `AGENTS.md`). A required CI check
 scans the complete tracked tree before changes can merge into `master`.
 
 Local hooks can still be deliberately bypassed with `git push --no-verify`.
