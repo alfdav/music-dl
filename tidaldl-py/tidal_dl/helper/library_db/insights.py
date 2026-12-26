@@ -108,7 +108,7 @@ def eras_card(db, now: int | None = None) -> dict | None:
     """Your eras: top artist of each of the last 6 months, at least 2 with 20 plays."""
     now = int(now if now is not None else time.time())
     since = db._insights_since_ts() or 0
-    today = datetime.date.fromtimestamp(now)
+    today = datetime.datetime.fromtimestamp(now, tz=datetime.UTC).astimezone().date()
     months = []
     year, month = today.year, today.month
     for _ in range(6):
@@ -253,7 +253,7 @@ def never_played_card(db, now: int | None = None) -> dict | None:
     if not pool:
         return None
 
-    day = datetime.date.fromtimestamp(now).toordinal()
+    day = datetime.datetime.fromtimestamp(now, tz=datetime.UTC).astimezone().date().toordinal()
     start = day % len(pool)
     ordered = pool[start:] + pool[:start]
     primary = ordered[0]

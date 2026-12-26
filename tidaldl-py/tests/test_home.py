@@ -21,7 +21,6 @@ def db(tmp_path):
 def api_home_client(tmp_path, monkeypatch, clear_singletons):
     from fastapi.testclient import TestClient
 
-    import tidal_dl.gui.api.home as home_api
     from tidal_dl.gui import create_app
 
     monkeypatch.setenv("MUSIC_DL_CONFIG_DIR", str(tmp_path))
@@ -377,7 +376,7 @@ def test_weekly_activity_uses_same_hours_rule(db):
     """Weekly activity credits the same per-play seconds as listening time."""
     import datetime
 
-    today = datetime.date.today()
+    today = datetime.datetime.now(datetime.UTC).astimezone().date()
     monday = today - datetime.timedelta(days=today.weekday())
     start = int(datetime.datetime.combine(monday, datetime.time.min).timestamp())
     db.log_play_event("a.flac", artist="A", duration=3000, heard_seconds=1800, played_at=start + 60)
@@ -403,7 +402,7 @@ def test_insights_since_applies_to_unplayed_and_completionist(db):
     """Unplayed tracks and completionist albums ignore plays before insights_since."""
     import datetime
 
-    day = datetime.date.today() - datetime.timedelta(days=60)
+    day = datetime.datetime.now(datetime.UTC).astimezone().date() - datetime.timedelta(days=60)
     before = int(datetime.datetime.combine(day - datetime.timedelta(days=1), datetime.time.min).timestamp())
     after = int(datetime.datetime.combine(day, datetime.time.min).timestamp()) + 60
     db.record("old.flac", status="tagged", artist="A", title="Old", album="Album X", duration=180)
@@ -430,7 +429,7 @@ def test_insights_since_ignores_earlier_plays_and_clearing_restores_them(db):
     """insights_since hides earlier plays from listening stats without deleting them."""
     import datetime
 
-    day = datetime.date.today() - datetime.timedelta(days=60)
+    day = datetime.datetime.now(datetime.UTC).astimezone().date() - datetime.timedelta(days=60)
     before = int(datetime.datetime.combine(day - datetime.timedelta(days=1), datetime.time.min).timestamp())
     after = int(datetime.datetime.combine(day, datetime.time.min).timestamp()) + 60
     db.log_play_event("old.flac", artist="Old Artist", duration=1800, heard_seconds=1800, played_at=before)
@@ -485,7 +484,6 @@ def test_api_home_returns_200(api_home_client):
 
 
 def test_api_home_does_not_recompute_album_grouping(api_home_client, tmp_path, monkeypatch):
-    import tidal_dl.gui.api.library as library_api
 
     def fail_if_called(*_args, **_kwargs):
         raise AssertionError("Home must not rebuild every grouped album card")
@@ -950,7 +948,6 @@ def test_volume_available_cache_returns_cached_result_without_probing(monkeypatc
         from pathlib import Path
         return [Path("/virtual/music")]
 
-    import tidal_dl.gui.api.library as library_api
     monkeypatch.setattr("tidal_dl.helper.library_index._scan_directories", fake_scan_directories)
 
     first = home_api._volume_available_cached()
@@ -1013,7 +1010,6 @@ def _seed_home_12k_library(db: LibraryDB, *, tracks: int = 11_974, albums: int =
 def test_api_home_first_payload_is_fast_on_12k_without_nas(api_home_client, tmp_path, monkeypatch):
     """First /api/home tiles must be sub-second on a 12k fixture without a NAS probe."""
     import tidal_dl.gui.api.home as home_api
-    import tidal_dl.gui.api.library as library_api
 
     db = LibraryDB(tmp_path / "library.db")
     db.open()
@@ -1063,7 +1059,6 @@ def test_volume_available_cache_expires_after_ttl(monkeypatch):
         from pathlib import Path
         return [Path("/virtual/music")] if probes["n"] == 1 else []
 
-    import tidal_dl.gui.api.library as library_api
     monkeypatch.setattr("tidal_dl.helper.library_index._scan_directories", fake_scan_directories)
 
     first = home_api._volume_available_cached()
@@ -1092,11 +1087,15 @@ def test_increment_play_counts_a_mixed_nfc_nfd_stored_path(db):
     assert db.get(mixed)["play_count"] == 1
 
 
-_INSIGHTS_NOW = int(datetime.datetime(2026, 12, 15, 12, 0).timestamp())
+_INSIGHTS_NOW = int(datetime.datetime(2026, 12, 15, 12, 0, tzinfo=datetime.UTC).timestamp())
+
+
+def _local_date(ts: int) -> datetime.date:
+    return datetime.datetime.fromtimestamp(ts, tz=datetime.UTC).astimezone().date()
 
 
 def _local_ts(days_ago: int, hour: int = 12, minute: int = 0) -> int:
-    day = datetime.date.fromtimestamp(_INSIGHTS_NOW) - datetime.timedelta(days=days_ago)
+    day = _local_date(_INSIGHTS_NOW) - datetime.timedelta(days=days_ago)
     return int(datetime.datetime.combine(day, datetime.time(hour, minute)).timestamp())
 
 
@@ -1220,7 +1219,7 @@ def test_never_played_card_rotates_owned_unplayed_artists(db):
     pool = list(counts)
     for offset in range(7):
         card = never_played_card(db, _INSIGHTS_NOW + offset * 86400)
-        start = datetime.date.fromtimestamp(_INSIGHTS_NOW + offset * 86400).toordinal() % len(pool)
+        start = _local_date(_INSIGHTS_NOW + offset * 86400).toordinal() % len(pool)
         ordered = pool[start:] + pool[:start]
         assert card["id"] == "never_played"
         assert card["headline"] == f"{counts[ordered[0]]} tracks by {ordered[0]}, zero plays"
