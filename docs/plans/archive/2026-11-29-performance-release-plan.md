@@ -1,10 +1,12 @@
 # Performance Release (1.8.1) Implementation Plan
 
+> Status: implemented — archived 2026-12-23. Live rules are enforced by `tests/test_qa_performance.py` and `scripts/qa_performance.py`. This file is historical reference only.
+
 > **For agentic workers:** Work task-by-task, checkbox by checkbox. Each task is one
 > TDD cycle. Do not batch phases into one PR.
 
 **Goal:** Remove the quadratic album-regroup stall that freezes the library gallery for
-~22 s on a real 1,549-album library, make CI able to catch that class of regression, and
+~22 s on a real 1,500-album library, make CI able to catch that class of regression, and
 take a small set of measured single-site wins into the next tagged binary release.
 
 **Architecture:** The grouping hot path stays a pure helper. `find_candidates` changes
@@ -15,23 +17,23 @@ Nothing changes on-disk schema in this release.
 **Tech Stack:** Python 3.12/3.13 FastAPI + SQLite (`LibraryDB`), vanilla JS GUI, uv,
 PyInstaller sidecar + Tauri shell, GitHub Actions (`qa.yml`, `build-desktop.yml`).
 
-**Spec / evidence:** `docs/plans/2026-11-29-performance-audit-evidence.md` (measured
+**Spec / evidence:** `docs/plans/archive/2026-11-29-performance-audit-evidence.md` (measured
 numbers, subsystem audits, and what was disproven).
 
 ## Evidence this plan is built on
 
 Measured against a consistent snapshot of the real library (`~/.config/music-dl/library.db`:
-8,006 live tracks, 1,549 album groups, 1,464 artists), paths on a live SMB mount.
+about 8,000 tracks and 1,500 album groups), paths on a live SMB mount.
 
 | Measurement | Current | After fix |
 | --- | --- | --- |
-| `find_candidates`, 1,549 real groups | 21.24 s | 0.019 s |
+| `find_candidates`, ~1,500 real groups | 21.24 s | 0.019 s |
 | `GET /api/library/albums` cold regroup | 22.03 s | 0.502 s |
 | `GET /api/library/albums` warm | 0.047 s | 0.047 s |
 | CI fixture (1,000 albums), cold regroup | 8.27 s | 0.386 s |
 
 The CI probe's existing ceilings are 150 / 250 / 280 ms and it does not measure the
-gallery at all, so an 8.27 s cost passes CI today. `MISTAKES.md:877` records the same
+gallery at all, so an 8.27 s cost passes CI today. `MISTAKES.md:879` records the same
 class of stall at ~26 s in production.
 
 ## Release scope decision
@@ -74,25 +76,25 @@ contracts and belong in 1.9.0.
 | Header sniff | `tidaldl-py/tidal_dl/download/items.py` (lines 674, 697) | Modify |
 | Rescan identity reuse | `tidaldl-py/tidal_dl/gui/api/library.py` (line 1960) | Modify |
 | Rescan tests | `tidaldl-py/tests/test_library_path_reconcile.py` | Extend |
-| Ready patch (do not apply blindly) | `~/.hermes/cache/scratch/find_candidates-optimization.patch` | Reference |
+| Ready patch (do not apply blindly) | `<scratch>/find_candidates-optimization.patch` | Reference |
 
 ---
 
 # Phase 0 — Prerequisites (not part of the release)
 
-- [x] **P0.1 Restore a runnable environment.** `tidaldl-py/.venv` is damaged by iCloud
+- [x] **P0.1 Restore a runnable environment.** `tidaldl-py/.venv` is damaged by cloud
       sync: 2,070 of 4,120 Python files unreadable (`Errno 11`), 1,005 conflict copies.
-      Decide and execute one: fresh venv at `~/Projects/music-dl-run`; rebuild `.venv` in
-      place; or move the repo out of `~/Documents`. See skill `macos-dataless-file-errors`.
+      Decide and execute one: fresh venv at `<checkout>`; rebuild `.venv` in
+      place; or move the repo out of the cloud-synced folder. See skill `macos-dataless-file-errors`.
       **Do not** begin Phase 1 without a working `pytest` run in this repo.
       Verify: `cd tidaldl-py && .venv/bin/python -m pytest tests/test_album_grouping.py -q` → all pass.
 
 - [x] **P0.2 Snapshot the real library for benchmarking.**
       ```bash
-      mkdir -p ~/.hermes/cache/scratch/reallib
+      mkdir -p <scratch>/reallib
       sqlite3 -readonly ~/.config/music-dl/library.db \
-        ".backup '${HOME}/.hermes/cache/scratch/reallib/real.db'"
-      sqlite3 ~/.hermes/cache/scratch/reallib/real.db "PRAGMA integrity_check;"
+        ".backup '<scratch>/reallib/real.db'"
+      sqlite3 <scratch>/reallib/real.db "PRAGMA integrity_check;"
       ```
       Verify: `ok` and `SELECT COUNT(*) FROM scanned;` → 8012.
 
@@ -116,8 +118,8 @@ Branch: `perf/grouping-candidates`
 
 - [x] Apply the prepared patch:
       ```bash
-      cd /Users/hackbook/Documents/opt/music-dl
-      git apply -p1 ~/.hermes/cache/scratch/find_candidates-optimization.patch
+      cd <repo>
+      git apply -p1 <scratch>/find_candidates-optimization.patch
       ```
       It has already passed `git apply --check -p1` against this tree. Review the diff
       before committing; it is 3,941 bytes and touches only the function body at
@@ -128,11 +130,11 @@ Branch: `perf/grouping-candidates`
 ### Task 1.3 — Prove equivalence on real data, not just tests
 
 - [x] Dump candidate signatures from both trees and diff them (script pattern in
-      `~/.hermes/cache/scratch/dump_pairs.py`). Use absolute paths — the tree changes under
+      `<scratch>/dump_pairs.py`). Use absolute paths — the tree changes under
       you when you stash:
       ```bash
-      REPO=/Users/hackbook/Documents/opt/music-dl
-      S=$HOME/.hermes/cache/scratch
+      REPO=<repo>
+      S=<scratch>
       PY=$REPO/tidaldl-py/.venv/bin/python
 
       cd "$REPO" && git stash push -- tidaldl-py/tidal_dl/helper/album_grouping.py
@@ -142,7 +144,7 @@ Branch: `perf/grouping-candidates`
       ```
 - [x] Verify: `original 63 pairs`, `patched 63 pairs`, `identical order and content: True`.
       Record both wall-clock numbers in the PR description.
-- [x] Expected speedup: ~1,100x on 1,549 groups. **If the pair count differs, stop.**
+- [x] Expected speedup: ~1,100x on ~1,500 groups. **If the pair count differs, stop.**
 
 ### Task 1.4 — Full suite
 
@@ -293,10 +295,10 @@ Recorded so they are not lost, with the evidence that justifies deferring them.
 | Retry loop driven by Rich progress | Failure-path only | `segments.py:60-145` |
 | PyInstaller onefile → onedir | Packaging change, affects Tauri layout | `music-dl-server.spec:192` |
 
-## Open decisions for the Tetrarch
+## Open decisions for the maintainer
 
-1. **Phase 0 path** — fresh venv at `~/Projects/music-dl-run`, rebuild `.venv` in place, or
-   move the repo out of `~/Documents`. Phase 1 cannot be verified without one.
+1. **Phase 0 path** — fresh venv at `<checkout>`, rebuild `.venv` in place, or
+   move the repo out of the cloud-synced folder. Phase 1 cannot be verified without one.
 2. **Gate strictness** — make the probe hard-blocking now (Task 2.2), or run one release
    with it advisory-and-reported to calibrate CI variance first.
 3. **Release number** — 1.8.1 as planned, or fold Phase 3 pagination into 1.9.0 next cycle.
@@ -307,11 +309,11 @@ Recorded so they are not lost, with the evidence that justifies deferring them.
 
 | Item | Result |
 | --- | --- |
-| Phase 0.1 | Fresh uv venv at `~/Projects/music-dl-run/.venv` (outside iCloud), 1,410 `.py` files, 0 unreadable. The damaged in-repo venv still ran the unit tests, so TDD was not blocked; only the GUI server could not boot from it. |
-| Phase 0.2 | Snapshot `~/.config/music-dl/library.db` -> `~/.hermes/cache/scratch/reallib/real.db`, `integrity_check: ok`, 8,012 rows. |
+| Phase 0.1 | Fresh uv venv at `<checkout>/.venv` (outside the synced folder), 1,410 `.py` files, 0 unreadable. The damaged in-repo venv still ran the unit tests, so TDD was not blocked; only the GUI server could not boot from it. |
+| Phase 0.2 | Snapshot `~/.config/music-dl/library.db` -> `<scratch>/reallib/real.db`, `integrity_check: ok`, about 8,000 rows. |
 | Task 1.1 | Six freeze tests (four rule branches, one negative, one pair-order). 23 pass on the old code. |
 | Task 1.2 | Prepared scratch patch was gone (scratch pruned 2026-11-30); enumeration re-derived from the bucketing design in the evidence doc. |
-| Task 1.3 | `find_candidates` 20.6735 s -> 0.0190 s on 1,549 real groups, 63 pairs both ways, identical order and content, 1,087x. `_album_cards` cold regroup 0.557 s for 1,549 cards. |
+| Task 1.3 | `find_candidates` 20.6735 s -> 0.0190 s on ~1,500 real groups, 63 pairs both ways, identical order and content, 1,087x. `_album_cards` cold regroup 0.557 s for ~1,500 cards. |
 | Task 1.4 | Full suite 6 failed / 1,557 passed; unmodified `master` fails the same six Unicode NFC/NFD tests (6 failed / 1,551 passed). No new failures. |
 | Tasks 2.1-2.2 | `grouping` metric + 2,000 ms ceiling + non-zero exit on regression + blocking step. Local probe `status: pass`, grouping 11.694 ms. Original implementation on the same fixture: 8,737 ms, so the gate fails it by 4x. |
 | Tasks 3.1-3.3 | Bounded header read; asset token = version + newest mtime; rescan re-reads only changed / missing / legacy rows, with `force=true` for the old behaviour. Full suite 6 failed / 1,558 passed. |

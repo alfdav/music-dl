@@ -5,12 +5,15 @@ from __future__ import annotations
 import logging
 import os
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import ExitStack
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from functools import cached_property
+from pathlib import Path
 from typing import Any
 
 from tidal_dl.download.api_pacing import TidalApiPacer
+from tidal_dl.helper.atomic_io import try_exclusive_file_lock
 from tidal_dl.playlist_sync.config import PlaylistSyncConfig, load_config, name_allowed
 from tidal_dl.playlist_sync.downloads import DownloadClient, existing_library_file, service_downloader
 from tidal_dl.playlist_sync.governor import Governor, is_halt_status, status_code_of
@@ -139,6 +142,12 @@ def local_day(now: datetime) -> str:
     return now.date().isoformat()
 
 
+def cycle_lock_path(ledger_path: str | Path) -> Path:
+    """Single-flight lockfile shared by every cycle on the same ledger."""
+    path = Path(ledger_path)
+    return path.with_name(f"{path.name}.lock")
+
+
 def run_cycle(
     now: datetime | None = None,
     *,
@@ -176,12 +185,16 @@ def run_cycle(
     store: Ledger | None = None
     handle: _LibraryHandle | None = None
     work: _Work | None = None
+    locks = ExitStack()
     try:
         moment = now or datetime.now(UTC).astimezone()
         day = local_day(moment)
         if auth_state is None:
             auth_state = (lambda: read_auth_state(tidal)) if tidal is not None else (lambda: "not_configured")
-        store = ledger or Ledger(default_ledger_path())
+        ledger_path = ledger.path if ledger is not None else default_ledger_path()
+        if not locks.enter_context(try_exclusive_file_lock(cycle_lock_path(ledger_path))):
+            return CycleReport(halted_reason="already_running")
+        store = ledger or Ledger(ledger_path)
         governor = Governor(
             ledger=store,
             day=day,
@@ -252,6 +265,7 @@ def run_cycle(
         report.halted_reason = "internal_error"
         return report
     finally:
+        locks.close()
         if handle is not None:
             handle.close()
         if owned_ledger and store is not None:
@@ -821,6 +835,7 @@ def _stage_download(ctx: _TrackContext) -> bool:
         _run_download(
             ctx.work, ctx.group, ctx.report, ctx.progress, ctx.track, download_id,
             candidate, result, notes=ctx.notes, candidate_source=source,
+            expected_status=(ctx.ledger_row or {}).get("status"),
         )
     return True
 
@@ -943,12 +958,24 @@ def _run_download(
     notes: tuple[str, ...] = (),
     *,
     candidate_source: str | None = None,
+    expected_status: str | None = None,
 ) -> None:
     if _skip_duplicate_download(
         work, report, progress, track, candidate, result, notes, candidate_source=candidate_source
     ):
         return
-    work.deps.ledger.set_status(track, normalize_playlist_name(report.name), LedgerStatus.QUEUED, seen_at=work.deps.seen_at)
+    planned = Verdict(
+        track=track, action=Action.DOWNLOAD, outcome=Outcome.PLANNED, confidence="confirmed",
+        candidate=candidate, result=result, notes=notes, candidate_source=candidate_source,
+    )
+    name_norm = normalize_playlist_name(report.name)
+    if not work.deps.ledger.claim_queued(
+        track, name_norm, seen_at=work.deps.seen_at, expected_status=expected_status
+    ):
+        _record(work, report, progress, replace(
+            planned, outcome=Outcome.SKIPPED, notes=(*notes, "already_claimed"),
+        ))
+        return
 
     def once() -> DownloadResult:
         client = work.client()
@@ -958,10 +985,6 @@ def _run_download(
         client.enqueue_download([download_id])
         return client.wait_for(download_id)
 
-    planned = Verdict(
-        track=track, action=Action.DOWNLOAD, outcome=Outcome.PLANNED, confidence="confirmed",
-        candidate=candidate, result=result, notes=notes, candidate_source=candidate_source,
-    )
     outcome = work.deps.governor.download(once)
     if outcome is None:
         deferred = Outcome.DEFERRED_CAP if _deferred_by_cap(work) else Outcome.SKIPPED

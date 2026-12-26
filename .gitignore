@@ -89,6 +89,7 @@ output/
 !/scripts/playlist_sync_share_recover.sh
 !/scripts/qa_performance.baseline.json
 !/scripts/ci_failures.py
+!/scripts/audit_agent_text.py
 /tidaldl-py/scripts/
 
 # Local MCP config

@@ -166,17 +166,17 @@ class TestFindDuplicateGroups:
         assert groups[0]["keeper"]["path"] == flac
 
     def test_remaster_vs_original_same_isrc_two_keepers(self, db):
-        original = "/music/Carlos Vives/Clasicos de la Provincia/01.flac"
+        original = "/music/Mateo Rios/Clasicos de la Comarca/01.flac"
         remaster = (
-            "/music/Carlos Vives/Clasicos de la Provincia 30 Anos (Remastered)/01.flac"
+            "/music/Mateo Rios/Clasicos de la Comarca 30 Anos (Remastered)/01.flac"
         )
-        db.record(original, status="tagged", isrc="COGOTA",
-                  artist="Carlos Vives", title="La Gota Fria",
-                  album="Clasicos de la Provincia", duration=200,
+        db.record(original, status="tagged", isrc="COBRISA",
+                  artist="Mateo Rios", title="La Brisa Fria",
+                  album="Clasicos de la Comarca", duration=200,
                   quality="44100Hz/16bit", fmt="FLAC", codec="flac")
-        db.record(remaster, status="tagged", isrc="COGOTA",
-                  artist="Carlos Vives", title="La Gota Fria",
-                  album="Clasicos de la Provincia", duration=200,
+        db.record(remaster, status="tagged", isrc="COBRISA",
+                  artist="Mateo Rios", title="La Brisa Fria",
+                  album="Clasicos de la Comarca", duration=200,
                   quality="44100Hz/16bit", fmt="FLAC", codec="flac")
         db.commit()
         groups = _find_duplicate_groups(db)
@@ -441,12 +441,12 @@ class TestPreviewAndCleanRespectUncertain:
         rem_file = remaster / "01.flac"
         orig_file.write_bytes(b"original")
         rem_file.write_bytes(b"remaster")
-        db.record(str(orig_file), status="tagged", isrc="COGOTA",
-                  artist="Carlos Vives", title="La Gota Fria",
+        db.record(str(orig_file), status="tagged", isrc="COBRISA",
+                  artist="Mateo Rios", title="La Brisa Fria",
                   album="Clasicos", duration=200,
                   quality="44100Hz/16bit", fmt="FLAC", codec="flac")
-        db.record(str(rem_file), status="tagged", isrc="COGOTA",
-                  artist="Carlos Vives", title="La Gota Fria",
+        db.record(str(rem_file), status="tagged", isrc="COBRISA",
+                  artist="Mateo Rios", title="La Brisa Fria",
                   album="Clasicos", duration=200,
                   quality="44100Hz/16bit", fmt="FLAC", codec="flac")
         db.commit()

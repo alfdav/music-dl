@@ -13,3 +13,5 @@ Audio Digest verification uses two read-only tiers: Tier 0 captures any non-zero
 - `GET` preview and library browse paths stay strictly read-only and read only cached `audio_digest` and `audio_digest_kind` columns.
 - Schema migration is additive and never triggers a full-library re-read or backfill of existing rows; zero-MD5 FLACs and non-FLAC tracks remain `NULL` until explicitly verified in colliding pairs.
 - Audio files on disk are never modified and their modification timestamps stay untouched; editing tags or cover art preserves `stream_blake2b` while changing audio payload or file stats clears stale cached digests.
+
+Enforced by: [`tidaldl-py/tests/test_adr_invariants.py`](../../tidaldl-py/tests/test_adr_invariants.py) (`TestAdr0006TwoTierLazyAudioDigest`).

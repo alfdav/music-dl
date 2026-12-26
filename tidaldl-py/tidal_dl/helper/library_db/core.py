@@ -98,7 +98,7 @@ def _path_key_or_none(path: object) -> str | None:
 class LibraryDBCore:
     """Thin wrapper around a SQLite scan ledger."""
 
-    _SCHEMA_VERSION = 16
+    _SCHEMA_VERSION = 19
 
     def __init__(self, db_path: pathlib.Path) -> None:
         self._path = db_path
@@ -567,6 +567,14 @@ class LibraryDBCore:
             self._conn.execute(
                 "ALTER TABLE album_grouping_assessments ADD COLUMN coverage REAL"
             )
+        # v16 → v18: which two albums a Grouping Decision is about, and when it was
+        # made, so it survives a folder change. Regrouping keeps album_pair current.
+        # 17 is skipped: unreleased builds used it for different columns.
+        for col, coltype in (("album_pair", "TEXT"), ("decided_at", "REAL")):
+            if col not in cols:
+                self._conn.execute(
+                    f"ALTER TABLE album_grouping_assessments ADD COLUMN {col} {coltype}"
+                )
         self._conn.execute(
             """CREATE TABLE IF NOT EXISTS release_stamps (
                 release_id TEXT PRIMARY KEY,
@@ -639,6 +647,28 @@ class LibraryDBCore:
                    SET audio_digest = NULL, audio_digest_kind = NULL
                    WHERE audio_digest_kind = 'stream_blake2b'"""
             )
+
+        # v16 → v18: older signatures ignore folders and need no album_pair.
+        if prior_version in (16, 17):
+            self._backfill_album_pairs()
+
+        # v18 → v19: folders of one album now share a card, so regroup once.
+        if prior_version < 19:
+            self._conn.execute("DELETE FROM release_stamps")
+            self._conn.execute("UPDATE scanned SET release_id = NULL")
+
+    def _backfill_album_pairs(self) -> None:
+        """Name the albums of saved Grouping Decisions while their signatures still match."""
+        decided = [row for row in self.list_grouping_assessments() if row["user_decision"]]
+        if not decided:
+            return
+        from tidal_dl.helper import album_grouping
+
+        pairs = album_grouping.AlbumPairs(album_grouping.build_local_album_groups(self.all_tracks()))
+        for row in decided:
+            left, right = row["left_signature"], row["right_signature"]
+            if album_pair := pairs.key(left, right):
+                self.set_grouping_album_pair(left, right, album_pair)
 
     def check_alive(self) -> bool:
         """Probe the connection without raising; False means reopen."""

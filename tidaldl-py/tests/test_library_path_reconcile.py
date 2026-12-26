@@ -47,8 +47,8 @@ def _seed(
     db: LibraryDB,
     path: Path,
     *,
-    artist: str = "Billy Idol",
-    title: str = "Flesh For Fantasy",
+    artist: str = "Danny Frost",
+    title: str = "Paper For Lanterns",
     album: str = "Greatest Hits",
     duration: int = 278,
     codec: str = "pcm",
@@ -83,7 +83,7 @@ def _seed(
 def _metadata_for(path: Path, **overrides) -> dict:
     meta = {
         "name": path.stem,
-        "artist": "Billy Idol",
+        "artist": "Danny Frost",
         "album": "Greatest Hits",
         "duration": 278,
         "codec": "pcm",
@@ -91,7 +91,7 @@ def _metadata_for(path: Path, **overrides) -> dict:
         "genre": None,
         "quality": "WAV",
         "format": "WAV",
-        "album_artist": "Billy Idol",
+        "album_artist": "Danny Frost",
     }
     meta.update(overrides)
     return meta
@@ -123,17 +123,17 @@ def _reconciler(db: LibraryDB, roots: list[Path], metadata: dict[str, dict] | No
 class TestMovedFileResolvesInBrowseAndPlayback:
     def test_indexed_file_moved_within_root_is_visible_at_new_path(self, tmp_path):
         root = tmp_path / "Music"
-        src = root / "Billy Idol" / "Greatest Hits" / "01 Flesh For Fantasy.wav"
-        dest = root / "Billy Idol" / "Hits" / "01 Flesh For Fantasy.wav"
+        src = root / "Danny Frost" / "Greatest Hits" / "01 Paper For Lanterns.wav"
+        dest = root / "Danny Frost" / "Hits" / "01 Paper For Lanterns.wav"
         _write_wav(src)
         db = _open_db(tmp_path)
         _seed(db, src, play_count=20)
-        db.log_play_event(str(src), artist="Billy Idol", duration=278, played_at=1700000000)
+        db.log_play_event(str(src), artist="Danny Frost", duration=278, played_at=1700000000)
         db.commit()
 
         rec = _reconciler(db, [root], metadata={
-            str(src): _metadata_for(src, name="Flesh For Fantasy"),
-            str(dest): _metadata_for(dest, name="Flesh For Fantasy"),
+            str(src): _metadata_for(src, name="Paper For Lanterns"),
+            str(dest): _metadata_for(dest, name="Paper For Lanterns"),
         })
         rec.reconcile(force=True)
         dest.parent.mkdir(parents=True, exist_ok=True)
@@ -141,7 +141,7 @@ class TestMovedFileResolvesInBrowseAndPlayback:
 
         rec.reconcile(force=True)
 
-        tracks = db.album_tracks("Billy Idol", "Greatest Hits")
+        tracks = db.album_tracks("Danny Frost", "Greatest Hits")
         paths = {row["path"] for row in tracks}
         assert str(dest) in paths
         assert str(src) not in paths
@@ -184,19 +184,19 @@ class TestIdentityMigration:
 
     def test_move_between_album_dirs_preserves_history_and_favorites(self, tmp_path):
         root = tmp_path / "Music"
-        src = root / "Billy Idol" / "Greatest Hits" / "07 Flesh For Fantasy.wav"
-        dest = root / "Billy Idol" / "Vital Idol" / "07 Flesh For Fantasy.wav"
+        src = root / "Danny Frost" / "Greatest Hits" / "07 Paper For Lanterns.wav"
+        dest = root / "Danny Frost" / "Vital Frost" / "07 Paper For Lanterns.wav"
         _write_wav(src)
         db = _open_db(tmp_path)
         _seed(db, src, play_count=20)
-        db.add_favorite(path=str(src), artist="Billy Idol", title="Flesh For Fantasy", album="Greatest Hits")
-        db.log_play_event(str(src), artist="Billy Idol", duration=278, played_at=1700000010)
-        db.log_play_event(str(src), artist="Billy Idol", duration=278, played_at=1700000020)
+        db.add_favorite(path=str(src), artist="Danny Frost", title="Paper For Lanterns", album="Greatest Hits")
+        db.log_play_event(str(src), artist="Danny Frost", duration=278, played_at=1700000010)
+        db.log_play_event(str(src), artist="Danny Frost", duration=278, played_at=1700000020)
         db.commit()
 
         rec = _reconciler(db, [root], metadata={
-            str(src): _metadata_for(src, name="Flesh For Fantasy"),
-            str(dest): _metadata_for(dest, name="Flesh For Fantasy"),
+            str(src): _metadata_for(src, name="Paper For Lanterns"),
+            str(dest): _metadata_for(dest, name="Paper For Lanterns"),
         })
         rec.reconcile(force=True)
         dest.parent.mkdir(parents=True)
@@ -265,22 +265,22 @@ class TestMatchGuards:
         from tidal_dl.helper.library_reconcile import FileIdentity, plan_path_reconcile
 
         vanished = FileIdentity(
-            path="/Music/Billy Idol/Greatest Hits/07 Billy Idol - Flesh For Fantasy.flac",
+            path="/Music/Danny Frost/Greatest Hits/07 Danny Frost - Paper For Lanterns.flac",
             size=8_000_000,
             duration=278,
             codec="flac",
-            title="Flesh For Fantasy",
-            artist="Billy Idol",
+            title="Paper For Lanterns",
+            artist="Danny Frost",
             album="Greatest Hits",
             isrc="USCH39900058",
         )
         appeared = FileIdentity(
-            path="/Music/Billy Idol/Greatest Hits/Flesh For Fantasy (Remastered 1999).flac",
+            path="/Music/Danny Frost/Greatest Hits/Paper For Lanterns (Remastered 1999).flac",
             size=9_500_000,
             duration=278,
             codec="flac",
-            title="Flesh For Fantasy (Remastered 1999)",
-            artist="Billy Idol",
+            title="Paper For Lanterns (Remastered 1999)",
+            artist="Danny Frost",
             album="Greatest Hits",
             isrc="USCH39900058",
         )
@@ -293,22 +293,22 @@ class TestMatchGuards:
         from tidal_dl.helper.library_reconcile import FileIdentity, plan_path_reconcile
 
         vanished = FileIdentity(
-            path="/Music/old/Flesh For Fantasy.flac",
+            path="/Music/old/Paper For Lanterns.flac",
             size=1_000,
             duration=278,
             codec="flac",
-            title="Flesh For Fantasy",
-            artist="Billy Idol",
-            album="Vital Idol",
+            title="Paper For Lanterns",
+            artist="Danny Frost",
+            album="Vital Frost",
         )
         appeared = FileIdentity(
-            path="/Music/new/Flesh For Fantasy.flac",
+            path="/Music/new/Paper For Lanterns.flac",
             size=2_000,
             duration=278,
             codec="flac",
-            title="Flesh For Fantasy (Remastered 1999)",
-            artist="Billy Idol",
-            album="Vital Idol",
+            title="Paper For Lanterns (Remastered 1999)",
+            artist="Danny Frost",
+            album="Vital Frost",
         )
         plan = plan_path_reconcile([vanished], [appeared])
         assert plan.migrations == []
@@ -411,15 +411,15 @@ class TestCheapChangeDetection:
 class TestLegacyAndInodeFallback:
     def test_legacy_null_size_inode_relocates_via_tags_and_basename(self, tmp_path):
         root = tmp_path / "Music"
-        src = root / "A" / "Flesh For Fantasy.wav"
-        dest = root / "B" / "Flesh For Fantasy.wav"
+        src = root / "A" / "Paper For Lanterns.wav"
+        dest = root / "B" / "Paper For Lanterns.wav"
         _write_wav(src, frames=44100)
         db = _open_db(tmp_path)
         db.record(
             str(src),
             status="tagged",
-            artist="Billy Idol",
-            title="Flesh For Fantasy",
+            artist="Danny Frost",
+            title="Paper For Lanterns",
             album="Greatest Hits",
             duration=1,
             codec="pcm",
@@ -431,8 +431,8 @@ class TestLegacyAndInodeFallback:
         assert row["file_inode"] is None
 
         rec = _reconciler(db, [root], metadata={
-            str(src): _metadata_for(src, name="Flesh For Fantasy", duration=1),
-            str(dest): _metadata_for(dest, name="Flesh For Fantasy", duration=1),
+            str(src): _metadata_for(src, name="Paper For Lanterns", duration=1),
+            str(dest): _metadata_for(dest, name="Paper For Lanterns", duration=1),
         })
         rec.reconcile(force=True)
         dest.parent.mkdir(parents=True)
@@ -939,8 +939,8 @@ def _album_identities(old_dir: str, new_dir: str, names: list[str], *, size: int
             duration=200 + index,
             codec="flac",
             title=f"Track {index + 1}",
-            artist="Linkin Park",
-            album="Hybrid Theory",
+            artist="Harbor Lane",
+            album="Signal Garden",
         )
         for index, name in enumerate(names)
     ]
@@ -951,8 +951,8 @@ def _album_identities(old_dir: str, new_dir: str, names: list[str], *, size: int
             duration=200 + index,
             codec="flac",
             title=f"Track {index + 1}",
-            artist="Linkin Park",
-            album="Hybrid Theory",
+            artist="Harbor Lane",
+            album="Signal Garden",
         )
         for index, name in enumerate(names)
     ]
@@ -964,8 +964,8 @@ class TestDirectoryMoveFastPath:
         from tidal_dl.helper.library_reconcile import plan_path_reconcile
 
         names = [f"{i:02d} Track {i}.flac" for i in range(1, 9)]
-        old_dir = "/Volumes/Music/Linkin Park/Linkin Park - Hybrid Theory (20th Anniversary Edition)"
-        new_dir = "/Volumes/Music/Linkin Park/Hybrid Theory (20th Anniversary Edition)"
+        old_dir = "/Volumes/Music/Harbor Lane/Harbor Lane - Signal Garden (20th Anniversary Edition)"
+        new_dir = "/Volumes/Music/Harbor Lane/Signal Garden (20th Anniversary Edition)"
         vanished, appeared = _album_identities(old_dir, new_dir, names)
 
         plan = plan_path_reconcile(vanished, appeared)
@@ -983,8 +983,8 @@ class TestDirectoryMoveFastPath:
         from tidal_dl.helper.library_reconcile import FileIdentity, plan_path_reconcile
 
         names = [f"{i:02d} Hit {i}.flac" for i in range(1, 5)]
-        old_dir = "/Volumes/Music/Billy Idol/Greatest Hits"
-        new_dir = "/Volumes/Music/Billy Idol/Greatest Hits (Remastered)"
+        old_dir = "/Volumes/Music/Danny Frost/Greatest Hits"
+        new_dir = "/Volumes/Music/Danny Frost/Greatest Hits (Remastered)"
         vanished = [
             FileIdentity(
                 path=f"{old_dir}/{name}",
@@ -992,7 +992,7 @@ class TestDirectoryMoveFastPath:
                 duration=180 + index,
                 codec="flac",
                 title=f"Hit {index + 1}",
-                artist="Billy Idol",
+                artist="Danny Frost",
                 album="Greatest Hits",
             )
             for index, name in enumerate(names)
@@ -1004,7 +1004,7 @@ class TestDirectoryMoveFastPath:
                 duration=180 + index,
                 codec="flac",
                 title=f"Hit {index + 1}",
-                artist="Billy Idol",
+                artist="Danny Frost",
                 album="Greatest Hits (Remastered)",
             )
             for index, name in enumerate(names)
@@ -1019,8 +1019,8 @@ class TestDirectoryMoveFastPath:
 
     def test_whole_album_directory_rename_migrates_history(self, tmp_path):
         root = tmp_path / "Music"
-        old_dir = root / "Linkin Park" / "Linkin Park - Hybrid Theory (20th Anniversary Edition)"
-        new_dir = root / "Linkin Park" / "Hybrid Theory (20th Anniversary Edition)"
+        old_dir = root / "Harbor Lane" / "Harbor Lane - Signal Garden (20th Anniversary Edition)"
+        new_dir = root / "Harbor Lane" / "Signal Garden (20th Anniversary Edition)"
         names = [f"{i:02d} Track {i}.wav" for i in range(1, 7)]
         files = [_write_wav(old_dir / name, frames=8000 + i * 100) for i, name in enumerate(names)]
         db = _open_db(tmp_path)
@@ -1029,20 +1029,20 @@ class TestDirectoryMoveFastPath:
             metadata[str(path)] = _metadata_for(
                 path,
                 name=f"Track {index + 1}",
-                artist="Linkin Park",
-                album="Hybrid Theory",
+                artist="Harbor Lane",
+                album="Signal Garden",
                 duration=1,
             )
             _seed(
                 db,
                 path,
-                artist="Linkin Park",
+                artist="Harbor Lane",
                 title=f"Track {index + 1}",
-                album="Hybrid Theory",
+                album="Signal Garden",
                 duration=1,
                 play_count=10 + index,
             )
-            db.log_play_event(str(path), artist="Linkin Park", duration=1, played_at=1700000000 + index)
+            db.log_play_event(str(path), artist="Harbor Lane", duration=1, played_at=1700000000 + index)
         db.commit()
 
         rec = _reconciler(db, [root], metadata=metadata)
@@ -1053,8 +1053,8 @@ class TestDirectoryMoveFastPath:
             metadata[str(dest)] = _metadata_for(
                 dest,
                 name=f"Track {index + 1}",
-                artist="Linkin Park",
-                album="Hybrid Theory",
+                artist="Harbor Lane",
+                album="Signal Garden",
                 duration=1,
             )
 
@@ -1125,8 +1125,8 @@ class TestDirectoryMoveFastPath:
 
     def test_copied_remaster_directory_is_not_merged(self, tmp_path):
         root = tmp_path / "Music"
-        old_dir = root / "Billy Idol" / "Greatest Hits"
-        new_dir = root / "Billy Idol" / "Greatest Hits (Remastered)"
+        old_dir = root / "Danny Frost" / "Greatest Hits"
+        new_dir = root / "Danny Frost" / "Greatest Hits (Remastered)"
         names = [f"{i:02d} Hit {i}.wav" for i in range(1, 5)]
         files = [
             _write_wav(old_dir / name, frames=8000 + i * 400, extra=bytes([i + 1]))
@@ -1136,12 +1136,12 @@ class TestDirectoryMoveFastPath:
         metadata = {}
         for index, path in enumerate(files):
             metadata[str(path)] = _metadata_for(
-                path, name=f"Hit {index + 1}", artist="Billy Idol", album="Greatest Hits", duration=1,
+                path, name=f"Hit {index + 1}", artist="Danny Frost", album="Greatest Hits", duration=1,
             )
             _seed(
                 db,
                 path,
-                artist="Billy Idol",
+                artist="Danny Frost",
                 title=f"Hit {index + 1}",
                 album="Greatest Hits",
                 duration=1,
@@ -1157,7 +1157,7 @@ class TestDirectoryMoveFastPath:
             metadata[str(dest)] = _metadata_for(
                 dest,
                 name=f"Hit {names.index(path.name) + 1}",
-                artist="Billy Idol",
+                artist="Danny Frost",
                 album="Greatest Hits (Remastered)",
                 duration=1,
             )
@@ -1477,17 +1477,17 @@ class TestArtistAlbumLayoutHeal:
     def test_unchanged_signatures_still_heal_artist_album_layout(self, tmp_path):
         """Scan/signature refresh of the new tree must not strand old index paths."""
         root = tmp_path / "Music"
-        old_dir = root / "Maren Ortega" / "Maren Ortega - Night Watch"
-        new_dir = root / "Maren Ortega" / "Night Watch"
+        old_dir = root / "Maren Ortega" / "Maren Ortega - Night Harbor"
+        new_dir = root / "Maren Ortega" / "Night Harbor"
         name = "01 - Beacon.wav"
         src = _write_wav(old_dir / name, frames=7000)
         dest = new_dir / name
         db = _open_db(tmp_path)
         metadata = {
-            str(src): _metadata_for(src, name="Beacon", artist="Maren Ortega", album="Night Watch", duration=1),
-            str(dest): _metadata_for(dest, name="Beacon", artist="Maren Ortega", album="Night Watch", duration=1),
+            str(src): _metadata_for(src, name="Beacon", artist="Maren Ortega", album="Night Harbor", duration=1),
+            str(dest): _metadata_for(dest, name="Beacon", artist="Maren Ortega", album="Night Harbor", duration=1),
         }
-        _seed(db, src, artist="Maren Ortega", title="Beacon", album="Night Watch", duration=1, play_count=12)
+        _seed(db, src, artist="Maren Ortega", title="Beacon", album="Night Harbor", duration=1, play_count=12)
         db.log_play_event(str(src), artist="Maren Ortega", duration=1, played_at=1700000400)
         db.commit()
 
@@ -1958,7 +1958,7 @@ class TestUnicodePathIdentity:
 
         from tidal_dl.helper.library_reconcile import canon_path
 
-        artist_nfc = "Alizée"
+        artist_nfc = "Marée"
         artist_nfd = unicodedata.normalize("NFD", artist_nfc)
         album_nfc = "Mes Courants Électriques"
         album_nfd = unicodedata.normalize("NFD", album_nfc)

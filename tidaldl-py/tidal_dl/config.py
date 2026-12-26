@@ -10,6 +10,7 @@ import json
 import os
 import time
 from datetime import UTC, datetime
+from enum import Enum, auto
 from json import JSONDecodeError
 from pathlib import Path
 from threading import Event, Lock, RLock
@@ -283,6 +284,27 @@ class Settings(BaseConfig[ModelSettings]):
         self.save()
 
 
+class SessionMode(Enum):
+    """Explicit lifecycle state for the Tidal session credential context."""
+
+    NORMAL = auto()
+    ATMOS = auto()
+    POISONED = auto()
+
+
+class IllegalSessionTransitionError(RuntimeError):
+    """A session-mode transition was attempted that the state machine forbids."""
+
+
+# Legal session-mode transitions. POISONED means the last restore could not log
+# in. That can be a network blip, so the next track retries the restore.
+_SESSION_TRANSITIONS: dict[SessionMode, frozenset[SessionMode]] = {
+    SessionMode.NORMAL: frozenset({SessionMode.ATMOS, SessionMode.POISONED}),
+    SessionMode.ATMOS: frozenset({SessionMode.NORMAL, SessionMode.POISONED}),
+    SessionMode.POISONED: frozenset({SessionMode.NORMAL}),
+}
+
+
 class Tidal(BaseConfig[ModelToken]):
     """Singleton wrapping a tidalapi Session with OAuth and Dolby Atmos support."""
 
@@ -321,7 +343,7 @@ class Tidal(BaseConfig[ModelToken]):
         # Serialize all stream-fetch operations to prevent race conditions
         # when switching between Atmos and normal session credentials.
         self.stream_lock = Lock()
-        self.is_atmos_session = False
+        self._session_mode = SessionMode.NORMAL
         self.is_pkce = False  # default; updated by login_token()
         self.active_source = DownloadSource.OAUTH
         self.hifi_client: HiFiApiClient | None = None
@@ -411,6 +433,59 @@ class Tidal(BaseConfig[ModelToken]):
         except (JSONDecodeError, TypeError, ValueError):
             return
 
+    @property
+    def session_mode(self) -> SessionMode:
+        """Current session-credential mode (defaults to NORMAL before init)."""
+        return getattr(self, "_session_mode", SessionMode.NORMAL)
+
+    @property
+    def is_atmos_session(self) -> bool:
+        return self.session_mode is SessionMode.ATMOS
+
+    @is_atmos_session.setter
+    def is_atmos_session(self, value: bool) -> None:
+        target = SessionMode.ATMOS if value else SessionMode.NORMAL
+        if target is not self.session_mode:
+            self._transition_session_mode(target)
+
+    def _apply_atmos_credentials(self) -> None:
+        self.session.config.client_id = ATMOS_CLIENT_ID
+        self.session.config.client_secret = ATMOS_CLIENT_SECRET
+        self.session.audio_quality = ATMOS_REQUEST_QUALITY
+
+    def _apply_normal_credentials(self) -> None:
+        # Restore the active managed key (not the raw tidalapi default),
+        # so the session stays consistent with the key that succeeded at login.
+        if not self._apply_api_key(self._active_key_index):
+            self.session.config.client_id = self.original_client_id
+            self.session.config.client_secret = self.original_client_secret
+        self.session.audio_quality = Quality(self.settings.data.quality_audio)
+
+    def _transition_session_mode(self, target: SessionMode) -> None:
+        """Validate a mode transition and keep session.config in sync with it.
+
+        Known limitation (issue #268 F12): this is check-then-act and does not
+        acquire ``stream_lock`` itself. It relies on every caller holding
+        ``stream_lock`` across the whole transition (mode check, credential
+        swap, mode write).
+
+        Raises:
+            IllegalSessionTransitionError: If the transition is not in the table.
+        """
+        current = self.session_mode
+        if current is target:
+            return
+        if target not in _SESSION_TRANSITIONS[current]:
+            raise IllegalSessionTransitionError(
+                f"Illegal session-mode transition {current.name} -> {target.name}"
+            )
+        if target is SessionMode.ATMOS:
+            self._apply_atmos_credentials()
+        elif target is SessionMode.NORMAL:
+            self._apply_normal_credentials()
+        # POISONED leaves the credentials untouched until a restore succeeds.
+        self._session_mode = target
+
     def settings_apply(self, settings: Settings | None = None) -> bool:
         """Apply quality settings from the Settings singleton to the session.
 
@@ -423,10 +498,13 @@ class Tidal(BaseConfig[ModelToken]):
         if settings:
             self.settings = settings
 
-        if not self.is_atmos_session:
-            self.session.audio_quality = Quality(self.settings.data.quality_audio)
+        # Serialize the ATMOS check and the quality write against a concurrent
+        # ATMOS transition (issue #268 F11), which also runs under stream_lock.
+        with self.stream_lock:
+            if not self.is_atmos_session:
+                self.session.audio_quality = Quality(self.settings.data.quality_audio)
 
-        self.session.video_quality = VideoQuality.high
+            self.session.video_quality = VideoQuality.high
 
         return True
 
@@ -852,18 +930,17 @@ class Tidal(BaseConfig[ModelToken]):
         """
         if self.is_atmos_session:
             return True
+        if self.session_mode is SessionMode.POISONED and not self.restore_normal_session():
+            return False
 
         _console.print("[cyan]Switching session context to Dolby Atmos...[/cyan]")
-        self.session.config.client_id = ATMOS_CLIENT_ID
-        self.session.config.client_secret = ATMOS_CLIENT_SECRET
-        self.session.audio_quality = ATMOS_REQUEST_QUALITY
+        self._transition_session_mode(SessionMode.ATMOS)
 
         if not self.login_token(do_pkce=self.is_pkce):
             _console.print("[yellow]Warning:[/yellow] Atmos session authentication failed.")
             self.restore_normal_session(force=True)
             return False
 
-        self.is_atmos_session = True
         _console.print("[cyan]Session is now in Atmos mode.[/cyan]")
         return True
 
@@ -876,24 +953,23 @@ class Tidal(BaseConfig[ModelToken]):
         Returns:
             bool: True if successful or already in normal mode.
         """
-        if not self.is_atmos_session and not force:
+        if self.session_mode is SessionMode.NORMAL and not force:
             return True
 
         _console.print("[cyan]Restoring session context to Normal...[/cyan]")
-        # Restore the active managed key (not the raw tidalapi default),
-        # so the session stays consistent with the key that succeeded at login.
-        if not self._apply_api_key(self._active_key_index):
-            self.session.config.client_id = self.original_client_id
-            self.session.config.client_secret = self.original_client_secret
-        self.session.audio_quality = Quality(self.settings.data.quality_audio)
+        if self.session_mode is SessionMode.NORMAL:
+            # force=True while already Normal: reapply credentials without a transition.
+            self._apply_normal_credentials()
+        else:
+            self._transition_session_mode(SessionMode.NORMAL)
 
         if not self.login_token(do_pkce=self.is_pkce):
             _console.print(
-                "[yellow]Warning:[/yellow] Restoring original session failed. Please restart the application."
+                "[yellow]Warning:[/yellow] Restoring original session failed. The next track will retry."
             )
+            self._transition_session_mode(SessionMode.POISONED)
             return False
 
-        self.is_atmos_session = False
         _console.print("[cyan]Session is now in Normal mode.[/cyan]")
         return True
 
@@ -960,7 +1036,10 @@ class Tidal(BaseConfig[ModelToken]):
         here so ``session_max_quality`` is set before the Hi-Res gate. Unprobed
         stays fail-closed; that is what bit a Lossless-only Tidal Web login.
         """
-        if getattr(self, "session_max_quality", None) is None:
+        # A poisoned session is not logged in, so a probe could only fail.
+        # Duck-typed callers may not carry the state machine.
+        poisoned = getattr(self, "session_mode", SessionMode.NORMAL) is SessionMode.POISONED
+        if getattr(self, "session_max_quality", None) is None and not poisoned:
             self._probe_subscription_quality()
         return getattr(self, "session_max_quality", None)
 
@@ -975,6 +1054,11 @@ class Tidal(BaseConfig[ModelToken]):
         Proposed later (do not implement here): a login-client picker overlapping
         Tidal auth v2 so a Hi-Res-capable client can be chosen. Never wipe
         token.json and never start a new login from this probe.
+
+        Known limitation (issue #268 F13): the worker thread acquires
+        ``stream_lock``. If the probe times out, the caller moves on while the
+        worker stays blocked on the lock until the holder releases it. There is
+        no current production self-deadlock.
         """
         from tidal_dl.download.quality import delivered_quality_label
 
@@ -1079,7 +1163,16 @@ class Tidal(BaseConfig[ModelToken]):
         Returns:
             bool: Always True.
         """
-        with _token_fresh_lock:
+        # Lock order (issue #268 F10): stream_lock -> _token_fresh_lock.
+        # The download path holds stream_lock and then takes _token_fresh_lock
+        # (_ensure_token_fresh, login_token), so taking stream_lock first here
+        # matches that order and cannot deadlock. Callers such as auth_reset
+        # may hold _login_lock outside this: _login_lock -> stream_lock ->
+        # _token_fresh_lock; no path takes stream_lock then _login_lock.
+        # POISONED escape hatch: logout resets the mode directly (no
+        # _transition_session_mode), since the fresh session has no credentials
+        # to restore and a poisoned session must always be resettable.
+        with self.stream_lock, _token_fresh_lock:
             session = self._new_session()
             original_client_id = session.config.client_id
             original_client_secret = session.config.client_secret
@@ -1098,7 +1191,8 @@ class Tidal(BaseConfig[ModelToken]):
             self.original_client_secret = original_client_secret
             self.data = ModelToken()
             self.token_from_storage = False
-            self.is_atmos_session = False
+            # Fresh session object, so any earlier mode no longer applies.
+            self._session_mode = SessionMode.NORMAL
             self._active_key_index = 0
             self.api_cache.clear()
             self.session_max_quality = None

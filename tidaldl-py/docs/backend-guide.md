@@ -60,6 +60,7 @@ The optional Discord bot calls the GUI API instead of importing backend state.
 | `helper/cli.py` | Helper functions for CLI operations (formatting, dates) |
 | `helper/decryption.py` | AES decryption for encrypted TIDAL streams |
 | `helper/exceptions.py` | Custom exception classes (`LoginError`, etc.) |
+| `helper/job_status.py` | Pure download/upgrade job status model: `JobStatus`, `JOB_STATUS_TRANSITIONS`, active/terminal sets, cancellation SQL. `gui/services/job_models.py` re-exports it |
 | `helper/playlist_import.py` | Cross-platform playlist import (CSV/JSON) |
 | `model/cfg.py` | `ModelSettings`, `ModelToken` dataclasses |
 | `model/downloader.py` | Download-related data models and state |
@@ -94,7 +95,8 @@ s.save()
 from tidal_dl.config import Tidal
 t = Tidal()
 t.session              # tidalapi.Session
-t.is_atmos_session     # bool
+t.is_atmos_session     # bool (SessionMode.ATMOS)
+t.session_mode         # SessionMode: NORMAL | ATMOS | POISONED
 t.active_source        # DownloadSource.HIFI_API or .OAUTH
 t.api_cache            # TTLCache
 t.stream_lock          # Lock — serializes stream ops during Atmos switching
@@ -108,6 +110,7 @@ t.stream_lock          # Lock — serializes stream ops during Atmos switching
 - Token expiry handles both `float` (timestamp) and `datetime` from tidalapi
 - GUI startup marks the sidecar ready after `LibraryDB.open` + migrate and `recover_download_jobs`. It then restores Tidal in the background with `resolve_source(..., allow_interactive_login=False)` and starts a configured Discord bot after ready. First-run GUI still becomes ready for the user-initiated Connect Tidal flow instead of opening OAuth during lifespan startup. Hi-Fi, gist, and quality-probe calls used by restore are capped at `SOURCE_RESOLVE_TIMEOUT_SEC` (2s) so a dead network cannot eat the 30s Tauri spinner.
 - `_probe_subscription_quality()` reports account `highestSoundQuality` **and** this login's OAuth `get_stream` delivery. Account HI_RES does not skip the OAuth probe: Tidal Web can report Max while this client only delivers LOSSLESS. The login cap is stored in-memory as `session_max_quality` and never persisted. The probe never mutates configured quality, never wipes `token.json`, and never starts a new login. Proposed later: a login-client picker overlapping Tidal auth v2.
+- Session mode is an explicit state machine (`SessionMode`: `NORMAL` → `ATMOS` ↔ `NORMAL`, either → `POISONED`). A failed Atmos restore marks the session `POISONED`: it is not logged in. The next track retries the restore, so a network blip does not need a restart.
 
 ### HandlingApp()
 
@@ -131,6 +134,11 @@ Tauri never assumes port `8765`; it reuses a ready browser or sidecar daemon
 when the metadata health check passes, otherwise it starts its own sidecar and
 waits for healthy metadata from the spawned process or the PyInstaller worker
 child that publishes daemon readiness.
+
+The Tauri shell models its sidecar lifecycle as `SidecarPhase` (`stopped`,
+`spawning`, `owned_ready`, `adopted_external`) in `src-tauri/src/lib.rs`.
+The `sidecar_status` command returns `{ready, phase, healthy, owned}`, not a
+boolean; `ready` is kept as the health-endpoint readiness flag.
 
 The desktop shell also handles `music-dl://` deep links. It parses the launch
 URL into the same hash-route shapes used by the browser UI, waits for the
@@ -215,7 +223,7 @@ TIDAL_CDN_HOSTS  = {"audio.tidal.com", "sp-ad-cf.audio.tidal.com", ...}
 
 ## 7. Database Schema
 
-SQLite at `~/.config/music-dl/library.db`. Schema version 16, WAL mode, and a
+SQLite at `~/.config/music-dl/library.db`. Schema version 19, WAL mode, and a
 5-second busy timeout.
 
 ### Tables
@@ -267,6 +275,8 @@ Indexes: `idx_scanned_status`, `idx_scanned_isrc`, `idx_scanned_release_id`
 | `score`, `outcome` | INTEGER, TEXT | Current rubric result |
 | `evidence_json`, `vetoes_json`, `contradictions_json` | TEXT | Explainable assessment payloads |
 | `user_decision`, `canonical_title` | TEXT | Optional current local choice |
+| `album_pair` | TEXT | JSON artist and title of both albums, so the choice survives a folder change. `NULL` when the choice was made while either album was in several folders, because it then belongs to one folder |
+| `decided_at` | REAL | Unix timestamp of the choice; `NULL` when made before v18 |
 | `catalog_json` | TEXT | Independent TIDAL/MusicBrainz attempt and result state |
 | `evaluated_at` | REAL | Unix timestamp |
 
@@ -307,7 +317,7 @@ Index: `idx_play_events_at`
 |--------|------|-------|
 | `id` | INTEGER PK | Auto-increment job ID |
 | `kind` | TEXT NOT NULL | `download` or `upgrade` |
-| `status` | TEXT NOT NULL | `queued`, `running`, `indexing`, `retrying`, `paused`, `done`, `error`, `cancelled`, `interrupted` |
+| `status` | TEXT NOT NULL | `queued`, `running`, `indexing`, `retrying`, `done`, `skipped`, `unavailable`, `error`, `cancelled`, `interrupted` (transition table in `helper/job_status.py`) |
 | `track_id` | INTEGER NOT NULL | Tidal track ID |
 | `name` | TEXT | Display title |
 | `artist` | TEXT | Display artist |
@@ -327,9 +337,11 @@ Indexes: `idx_download_jobs_status_created`, `idx_download_jobs_track_id`
 
 Job creation uses an atomic `BEGIN IMMEDIATE` transaction so two requests cannot enqueue active duplicate work for the same `track_id`. Queue claiming also uses `BEGIN IMMEDIATE` and updates only a still-queued row before returning it to the worker. Every `BEGIN IMMEDIATE` site goes through `LibraryDB.write_transaction(immediate=True)`, which holds a per-database process lock for that short SQL burst. A transient lock is retried *outside* that process lock with a 50ms acquire timeout so a foreign reserved writer cannot pin every other writer behind the 5s `busy_timeout`. The download worker treats a remaining lock error as a deferred claim and keeps running; it does not die.
 
-Startup recovery rule: queued jobs stay queued. `running`, `indexing`, `retrying`, and `paused` jobs become `interrupted`. Terminal jobs stay terminal.
+Startup recovery rule: queued jobs stay queued. `running`, `indexing`, and `retrying` jobs become `interrupted`. Terminal jobs stay terminal.
 
-Pause rule: global queue pause does not rewrite queued backlog rows to `paused`; queued jobs remain `queued` so they can resume after restart.
+Job status writes go through `JOB_STATUS_TRANSITIONS` (`helper/job_status.py`); `LibraryDB` refuses any transition not in the table. Terminal statuses are `done`, `skipped`, `unavailable`, `error`, `cancelled`, `interrupted`. Cancelling an upgrade job at `indexing` is refused because the library file is already replaced.
+
+Pause rule: there is no `paused` job status. Global queue pause is a worker-run flag and does not rewrite queued backlog rows; queued jobs remain `queued` so they can resume after restart.
 
 FastAPI lifespan creates `DownloadJobService`, stores it on `app.state.download_jobs`, registers the service event hub with the running event loop, starts the persisted-job worker after recovery commits, and stops that worker during lifespan shutdown. Tests pass `job_db_path` to `create_app()` so API smoke tests use an isolated temporary job database instead of the user's real `library.db`.
 
@@ -364,7 +376,7 @@ Normal downloads, playlist sync, bot download requests, and upgrade requests all
 
 ### Migrations
 
-Additive only. `open()` reads SQLite's native `PRAGMA user_version`: any database below the current `_SCHEMA_VERSION` (currently 16) runs these migrations up to it and records the current version in the same commit; current-schema opens configure their existing pragmas without rerunning migration writes.
+Additive only. `open()` reads SQLite's native `PRAGMA user_version`: any database below the current `_SCHEMA_VERSION` (currently 18) runs these migrations up to it and records the current version in the same commit; current-schema opens configure their existing pragmas without rerunning migration writes.
 
 1. **v1 → v2**: Add `album`, `duration`, `quality`, `format` columns to `scanned`
 2. **v2 → v3**: Add `play_count`, `last_played`, `genre` to `scanned`
@@ -381,8 +393,10 @@ Additive only. `open()` reads SQLite's native `PRAGMA user_version`: any databas
 13. **v13 → v14**: Add `metadata_source` (`embedded`, `inferred`, `unresolved`), `audio_digest`, and `audio_digest_kind` to `scanned`; run a one-time metadata self-heal that stamps complete rows `embedded` and marks `NULL`-identity, `unknown artist`/`unknown album`, `Track N`, and format-less `unreadable` rows for repair. The self-heal also reruns for ticket-249 v14 lineage that shipped digests without `stream_audio_digest`
 14. **v14 → v15**: Add nullable `stream_audio_digest` so verify can keep a tag-stripped BLAKE2b beside a Tier-0 `flac_md5` without clobbering it
 15. **v15 → v16**: Clear `release_stamps` and set `scanned.release_id = NULL` so the version-3 album grouping signature forces one full regroup. Also clear `stream_audio_digest` and legacy `stream_blake2b` primary digests because stream hashing gained a domain separator; `flac_md5` and other primary digest kinds survive unchanged. This resets derived cache and stamp state only; user data, scanned rows, and grouping decisions are untouched
-16. **Late additions**: Add `cover_url` and `quality` to `download_history`
-17. **Download jobs and favorites**: Create their tables and lookup indexes when absent
+16. **v16 → v18**: Add `album_pair` and `decided_at` to `album_grouping_assessments` so a grouping decision survives a folder change. Fill in `album_pair` for decisions whose signatures still match the library. Version 17 is skipped because unreleased builds used it for different columns
+17. **v18 → v19**: Clear `release_stamps` and set `scanned.release_id = NULL` so the same-album grouping rule forces one full regroup. This resets derived card state only; user data, scanned rows, and grouping decisions are untouched
+17. **Late additions**: Add `cover_url` and `quality` to `download_history`
+18. **Download jobs and favorites**: Create their tables and lookup indexes when absent
 
 Pattern: check `PRAGMA table_info()`, `ALTER TABLE ADD COLUMN` if missing. Never destructive.
 
@@ -488,7 +502,8 @@ The failed-history renderer shows the stored terminal reason beside `Failed` and
 - On connect, `DownloadJobService.initial_events()` emits running job `progress` events and one `batch_queued` summary whose `count` is the remaining queued jobs
 - Queue events (`batch_queued`, `queue_paused`, `queue_resumed`, `queue_cancelled`) include `queued_count`, `active_count`, and `paused`
 - Claim/retry `progress` events use the same `_queue_event` envelope so they carry fresh `queued_count` / `active_count` / `paused`. The client applies those counts immediately; it does not wait for a later non-progress event to drop the “Waiting to start…” card
-- `_update_job` and `_mark_retrying` refuse to write `queued` / `running` / `indexing` / `retrying` / `paused` after cancel, so a later metadata or retry update cannot resurrect a Cancel All’d job. After indexing, the worker also refuses terminal `done` if cancel was requested or the row is already `cancelled`.
+- `_update_job` and `_mark_retrying` refuse to write `queued` / `running` / `indexing` / `retrying` after cancel, so a later metadata or retry update cannot resurrect a Cancel All’d job. After indexing, the worker also refuses terminal `done` if cancel was requested or the row is already `cancelled`.
+- Cancel-all is tracked by `CancelAllState` (`idle`, `cancelling`, `deferred`) under `_cancel_lock`. A deferred cancel retries in the background until no cancellable rows remain, so the queue never rests with cancel-all intent and queued rows left over.
 - If `_mark_retrying` cannot write `retrying`, it marks the job cancelled and returns false so the retry loop exits instead of sleeping through backoff
 - The Downloads Active list is a snapshot of `/downloads/active/snapshot` plus `/downloads/queue-state`, not an accumulation of SSE cards
 - Worker/service broadcasts push events through the hub; disconnect unsubscribes the queue
@@ -551,6 +566,8 @@ use FastAPI's `/api/docs` or `gui/api/__init__.py` for the complete current set.
 | `POST` | `/auth/login` | Start OAuth device-code flow |
 | `GET` | `/auth/login/status` | Poll login progress |
 | `POST` | `/auth/reset` | Delete local OAuth credentials and rebuild an unauthenticated session without contacting Tidal |
+
+Login flow state is a `LoginState` machine (`idle`, `pending`, `success`, `failed`, `timeout`) in `gui/api/settings.py`. Writes go through one guarded setter with a generation counter, so a stale worker completion cannot overwrite a newer login or reset. The browser mirrors the same transition table in `player.js`; `triggerLogin()` is single-flight while pending.
 
 ### Library
 
@@ -721,9 +738,11 @@ class BaseConfig(Generic[ConfigModelT]):
 | `playlist_sync_plex_server_prefix` | str | `""` | Path prefix Plex sees for those files |
 | `playlist_sync_plex_scan_timeout_sec` | int | `600` | Seconds to wait for one scanned file to appear |
 
-Nothing schedules a cycle yet, and there is no API route or UI for one. `music-dl playlist-sync --dry-run` runs one cycle by hand. It forces `dry_run` on whatever the settings say, so it never downloads from Tidal and never writes to Plex. The only file it writes is the sync ledger, `playlist_sync.db` in the config folder. It prints one line per planned change (`would download:`, `would add:`, `would remove:`) and exits `0`, or `2` if the cycle halted. Without `--dry-run` the command refuses to run and exits `2`. `music-dl sync` is a different, interactive command and ignores these settings.
+Nothing schedules a cycle yet, and there is no API route or UI for one. `music-dl playlist-sync --dry-run` runs one cycle by hand. It forces `dry_run` on whatever the settings say, so it never downloads from Tidal and never writes to Plex. The files it writes are the sync ledger, `playlist_sync.db` in the config folder, and its lock file. It prints one line per planned change (`would download:`, `would add:`, `would remove:`) and exits `0`, or `2` if the cycle halted. Without `--dry-run` the command refuses to run and exits `2`. `music-dl sync` is a different, interactive command and ignores these settings.
 
 When the same recording shows up twice in one source playlist, the second copy is reported as `duplicate_in_source` and marked for review. It is not planned as a second Plex add or a second download.
+
+A cycle holds an exclusive lock on `playlist_sync.db.lock` beside the ledger. A second cycle that starts while one holds the lock stops with `halted_reason="already_running"` and does no work. The daily cap is reserved in the ledger before a download starts, and the ledger writes `queued` only when the row still has the status the cycle read. Opening a legacy ledger rebuilds `tracks` with the status CHECK constraint.
 
 ### Download share check
 
@@ -755,6 +774,7 @@ A downloaded track whose saved file is missing or empty is not downloaded again.
 | TTLCache | `threading.Lock` | Acquired on get/set/invalidate |
 | DownloadCheckpoint | `threading.Lock` | Acquired on status read/write |
 | Tidal stream ops | `Tidal.stream_lock` | Serializes Atmos session switching |
+| Cancel-all state | `DownloadJobService._cancel_lock` | Guards `CancelAllState`, cancel cutoffs, and the deferred retry |
 
 ---
 
@@ -815,7 +835,7 @@ except (json.JSONDecodeError, KeyError):
 6. **Migrations are additive.** `ALTER TABLE ADD COLUMN`. Never drop, rename, or restructure. Schema grows forward.
 7. **Config corruption is recoverable.** `.bak` fallback, tolerant deserialization, defaults for missing fields.
 8. **NAS mounts are unreliable.** Reconnect on staleness, run I/O off the event loop, use WAL + short write transactions. Do not hold the SQLite writer lock across grouping, scans, or downloads; `busy_timeout` is only a last-resort wait.
-9. **Audio path is sacred.** No Web Audio API, no signal processing. Files stream bit-perfect from disk to browser `<audio>` element.
+9. **Audio path is sacred.** No Web Audio API, no signal processing. Files stream bit-perfect from disk to browser `<audio>` element. (enforced by `find_webaudio` in [`tests/test_agent_rules_static.py`](../../tests/test_agent_rules_static.py))
 10. **Rate limits are respected.** Exponential backoff on 429, recovery on sustained success. Never retry immediately.
 11. **Library cache rows survive until a scan traversal succeeds.** Do not clear, age, or prune `scanned` rows at scan start. Sweep skipped or stale paths only after a complete walk. Interrupted or failed scans leave the previous good cache intact. Do not hold a writer transaction across filesystem walks or tag reads. Scan status must expose a named phase and increment `scanned` during discovery. Do not re-read tags for already-tagged rows with real identity; walk before leftover placeholder repair.
 
@@ -839,11 +859,11 @@ curl -s http://127.0.0.1:8765/api/server/health | jq .diagnostics
 | `workers.expected` | Worker threads captured when the pool started (settings are not reread per probe) |
 | `workers.live` | Threads whose `is_alive()` is true right now |
 | `workers.in_flight` | Jobs currently executing a transfer or indexing step |
-| `workers.paused` / `cancel_all` | Queue paused / cancel-all acknowledgment in progress |
+| `workers.paused` / `cancel_all` | Queue paused / cancel-all intent in progress (`CancelAllState` not idle; a deferred cancel is still retrying) |
 | `workers.last_claim_at` | Wall-clock time a worker last claimed a row |
 | `workers.last_completion_at` | Wall-clock time a terminal state last committed. A failed commit does not move it |
 | `workers.seconds_since_progress` | Monotonic seconds since resume, last claim, or last completion |
-| `queue.queued` / `active` / `running` / `indexing` / `retrying` / `paused` | Job counts by status |
+| `queue.queued` / `active` / `running` / `indexing` / `retrying` / `paused` | Job counts by status; `paused` is always 0 because no row uses a `paused` status |
 | `queue.oldest_queued_age_s` | Age of the oldest queued job, `null` when nothing is queued |
 | `queue.oldest_active_age_s` | How long the oldest active job has been running |
 | `queue.failed_last_24h` / `unavailable_last_24h` / `interrupted_last_24h` | Terminal failure counts by kind; `error` is a failed attempt, `unavailable` a provider or file gap, `interrupted` a restart artifact |
