@@ -582,6 +582,12 @@ class TestHome:
         assert "tracks" in data
         assert isinstance(data["tracks"], list)
 
+    def test_insights_endpoint_returns_cards(self, client):
+        resp = client.get("/api/home/insights", headers=client._host_header)
+        assert resp.status_code == 200
+        data = resp.json()
+        assert isinstance(data["cards"], list)
+
 
 class TestDownloadsSnapshot:
     def test_uses_app_job_service(self, client):
