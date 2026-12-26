@@ -1216,6 +1216,7 @@ function playTrack(track, startAt) {
     });
   }, { once: true });
   state.playing = true;
+  if (localPath) _startStallWatch();
   updatePlayButton();
   updateNowPlaying(track);
   handleLyricsTrackChange(track);
@@ -1357,9 +1358,9 @@ function highlightPlayingTrack() {
 // Transport controls
 function _togglePlayback() {
   if (_storageWait) {
-    const waiting = state.queue[state.queueIndex];
+    const wait = _storageWait;
     _cancelStorageWait();
-    if (waiting) playTrack(waiting, _lastPlaybackTime);
+    if (wait.track) playTrack(wait.track, wait.resumeAt);
     return;
   }
   if (!audio.src || audio.src === location.href) {
@@ -1498,6 +1499,8 @@ audio.addEventListener('ended', () => {
 });
 
 audio.addEventListener('pause', () => {
+  if (_storageWaitInternalPause) _storageWaitInternalPause = false;
+  else _cancelStorageWait();
   state.playing = false;
   updatePlayButton();
   setWaveformPlaying(false);
@@ -1528,14 +1531,23 @@ const _STORAGE_WAIT_MAX_MS = 10 * 60 * 1000;
 const _STALL_CHECK_MS = 10000;
 let _storageWait = null;
 let _storageWaitToken = 0;
+let _storageWaitInternalPause = false;
 let _stallTimer = null;
 let _lastProgressAt = 0;
 let _lastProgressTime = -1;
 
-async function _storageOnline() {
+async function _storageOnline(track) {
   try {
     const data = await api('/library/storage');
     const folders = (data && data.folders) || [];
+    const localPath = track ? _currentTrackLocalPath(track) : '';
+    if (localPath) {
+      const folder = folders.find((f) => {
+        const root = String(f.path || '').replace(/\/+$/, '');
+        return root && (localPath === root || localPath.startsWith(root + '/'));
+      });
+      if (folder) return !!folder.online;
+    }
     return folders.length > 0 && folders.every((folder) => folder.online);
   } catch (_) {
     return false;
@@ -1565,9 +1577,12 @@ function _beginStorageWait(track, resumeAt) {
     toastEl: toastSticky(textEl('div', STORAGE_OFFLINE_MESSAGE, 'toast error')),
   };
   _storageWait = wait;
-  if (typeof audio.pause === 'function') audio.pause();
   state.playing = false;
   updatePlayButton();
+  if (typeof audio.pause === 'function' && !audio.paused) {
+    _storageWaitInternalPause = true;
+    audio.pause();
+  }
   _pollStorageWait(wait);
 }
 
@@ -1580,7 +1595,7 @@ function _pollStorageWait(wait) {
       _cancelStorageWait();
       return;
     }
-    void _storageOnline().then((online) => {
+    void _storageOnline(wait.track).then((online) => {
       if (!_storageWaitActive(wait.token, wait.track)) return;
       if (online) {
         _cancelStorageWait();
@@ -1595,6 +1610,12 @@ function _pollStorageWait(wait) {
 function _armStallWatch() {
   clearTimeout(_stallTimer);
   _stallTimer = setTimeout(_checkStalledPlayback, _STALL_CHECK_MS);
+}
+
+function _startStallWatch() {
+  _lastProgressTime = audio.currentTime || 0;
+  _lastProgressAt = Date.now();
+  _armStallWatch();
 }
 
 function _stopStallWatch() {
@@ -1612,7 +1633,7 @@ function _checkStalledPlayback() {
     return;
   }
   _lastProgressAt = Date.now();
-  void _storageOnline().then((online) => {
+  void _storageOnline(current).then((online) => {
     if (online) {
       if (state.playing && !_storageWait) _armStallWatch();
       return;
@@ -1643,7 +1664,7 @@ async function _probeLocalPlaybackStatus(track) {
   return resp.status;
 }
 
-async function _retryLocalPlaybackAfterHeal(track) {
+async function _retryLocalPlaybackAfterHeal(track, resumeAt) {
   const key = _trackHealKey(track);
   if (!key) return false;
   if (_localHealInFlight) return key === _localHealTrackKey;
@@ -1670,12 +1691,12 @@ async function _retryLocalPlaybackAfterHeal(track) {
     }
     if (token !== _localHealToken || !_sameQueueTrack(track)) return true;
     if (status === 503) {
-      _beginStorageWait(track, _lastPlaybackTime);
+      _beginStorageWait(track, resumeAt);
       return true;
     }
     if (status === 200 || status === 206) {
       _localHealAttempted = key;
-      playTrack(track);
+      playTrack(track, resumeAt);
       return true;
     }
     return false;
@@ -1691,6 +1712,7 @@ audio.addEventListener('error', () => {
   state.playing = false;
   updatePlayButton();
   setWaveformPlaying(false);
+  const resumeAt = _lastPlaybackTime;
   const current = state.queue[state.queueIndex];
   if (_localHealInFlight && current && _trackHealKey(current) !== _localHealTrackKey) {
     _localHealToken++;
@@ -1711,7 +1733,7 @@ audio.addEventListener('error', () => {
     return;
   }
   void (async () => {
-    if (await _retryLocalPlaybackAfterHeal(current)) return;
+    if (await _retryLocalPlaybackAfterHeal(current, resumeAt)) return;
     _consecutiveErrors++;
     const label = current.name || 'Track';
     if (_consecutiveErrors >= 3) {
@@ -1737,9 +1759,7 @@ audio.addEventListener('play', () => {
   state.playing = true;
   updatePlayButton();
   setWaveformPlaying(true);
-  _lastProgressTime = audio.currentTime || 0;
-  _lastProgressAt = Date.now();
-  _armStallWatch();
+  _startStallWatch();
   document.querySelectorAll('.eq-bars').forEach(b => b.classList.remove('paused'));
   // Resume play count accumulation — timeupdate will pick it up automatically
   _playCountLastTime = audio.currentTime;
@@ -3358,7 +3378,7 @@ function _updateMediaSession(track) {
 
 if ('mediaSession' in navigator) {
   navigator.mediaSession.setActionHandler('play', () => { if (!state.playing) btnPlay.click(); });
-  navigator.mediaSession.setActionHandler('pause', () => { if (state.playing) btnPlay.click(); });
+  navigator.mediaSession.setActionHandler('pause', () => { _cancelStorageWait(); if (state.playing) btnPlay.click(); });
   navigator.mediaSession.setActionHandler('previoustrack', () => btnPrev.click());
   navigator.mediaSession.setActionHandler('nexttrack', () => btnNext.click());
   navigator.mediaSession.setActionHandler('seekto', (d) => { if (d.seekTime != null) audio.currentTime = d.seekTime; });
@@ -3547,6 +3567,7 @@ btnSleep.addEventListener('click', () => {
   if (_sleepTimerId) clearTimeout(_sleepTimerId);
   _sleepEnd = Date.now() + mins * 60000;
   _sleepTimerId = setTimeout(() => {
+    _cancelStorageWait();
     audio.pause();
     state.playing = false;
     updatePlayButton();

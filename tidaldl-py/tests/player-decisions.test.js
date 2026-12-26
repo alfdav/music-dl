@@ -78,6 +78,7 @@ function loadPlayTrack(audio, state, opts = {}) {
     '_resetPlayCount',
     '_playCountTrack',
     '_cancelStorageWait',
+    '_startStallWatch',
     '_recordRecentlyPlayed',
     'toast',
     'updatePlayButton',
@@ -89,7 +90,7 @@ function loadPlayTrack(audio, state, opts = {}) {
     'updatePlayerHeart',
     '_saveQueue',
     `let _lastPlaybackTime = 0;\nfunction playTrack(track, startAt) {${functionSource}\nreturn playTrack;`,
-  )(audio, state, track => track?.local_path || track?.path || null, _playableLocalPathForTest, opts.resetPlayCount || noop, opts.playCountTrack || null, opts.cancelStorageWait || noop, noop, noop, opts.updatePlayButton || noop, noop, noop, noop, noop, noop, noop, noop, noop);
+  )(audio, state, track => track?.local_path || track?.path || null, _playableLocalPathForTest, opts.resetPlayCount || noop, opts.playCountTrack || null, opts.cancelStorageWait || noop, opts.startStallWatch || noop, noop, noop, opts.updatePlayButton || noop, noop, noop, noop, noop, noop, noop, noop, noop);
 }
 
 function loadPreloadNext(state) {
@@ -208,8 +209,9 @@ function loadMediaSessionHandlers({ btnPlay, btnPrev, btnNext, audio, state }) {
     'audio',
     'state',
     'handlers',
+    '_cancelStorageWait',
     block[0],
-  )(navigator, btnPlay, btnPrev, btnNext, audio, state, handlers);
+  )(navigator, btnPlay, btnPrev, btnNext, audio, state, handlers, () => {});
 
   return handlers;
 }
@@ -1251,13 +1253,13 @@ describe('local playback decisions', () => {
     const messages = [];
     const playCalls = [];
     const apiCalls = [];
-    let online = extras.online || false;
+    const folders = extras.folders || [{ path: '/music/folder-a', online: extras.online || false }];
     let now = extras.now || 0;
     const loaded = loadPlaybackStatusEvents(state, sessionStorage, () => {}, {
       playTrack: (item, startAt) => playCalls.push([item, startAt]),
       api: async (path) => {
         apiCalls.push(path);
-        return { folders: [{ path: '/music/folder-a', online }] };
+        return { folders };
       },
       fetch: async () => ({ status: 503 }),
       toastSticky: (el) => {
@@ -1277,8 +1279,9 @@ describe('local playback decisions', () => {
     });
     return {
       loaded, state, track, next, timers, messages, playCalls, apiCalls,
-      setOnline: (value) => { online = value; },
+      setOnline: (value) => { folders.forEach((f) => { f.online = value; }); },
       advance: (ms) => { now += ms; },
+      pendingTimers: () => timers.filter((t) => !t.cleared && !t.ran),
       runTimer: async () => {
         const timer = timers.filter((t) => !t.cleared && !t.ran).pop();
         if (!timer) throw new Error('no timer to run');
@@ -1325,14 +1328,56 @@ describe('local playback decisions', () => {
     await flushAsync();
     expect(h.timers).toHaveLength(1);
 
-    h.advance(10 * 60 * 1000);
-    await h.runTimer();
+    let elapsed = 0;
+    while (h.pendingTimers().length > 0 && elapsed < 11 * 60 * 1000) {
+      const timer = h.pendingTimers()[h.pendingTimers().length - 1];
+      h.advance(timer.ms);
+      elapsed += timer.ms;
+      await h.runTimer();
+    }
 
-    expect(h.apiCalls).toEqual([]);
+    expect(h.apiCalls.length).toBeGreaterThan(0);
     expect(h.messages[0].removed).toBe(true);
     expect(h.state.playing).toBe(false);
-    expect(h.timers.filter((t) => !t.cleared && !t.ran)).toHaveLength(0);
+    expect(h.pendingTimers()).toHaveLength(0);
     expect(h.playCalls).toEqual([]);
+  });
+
+  test('storage wait follows only the folder that holds the song', async () => {
+    const h = makeStorageWaitHarness({
+      lastPlaybackTime: 12,
+      folders: [
+        { path: '/music/folder-a', online: false },
+        { path: '/music/folder-b', online: true },
+      ],
+    });
+    h.state.queue[0].local_path = '/music/folder-b/song.wav';
+    h.loaded.events.error();
+    await flushAsync();
+    expect(h.messages).toHaveLength(1);
+
+    await h.runTimer();
+
+    expect(h.messages[0].removed).toBe(true);
+    expect(h.playCalls).toEqual([[h.state.queue[0], 12]]);
+  });
+
+  test('a song on an offline folder waits while another folder is online', async () => {
+    const h = makeStorageWaitHarness({
+      lastPlaybackTime: 9,
+      folders: [
+        { path: '/music/folder-a', online: false },
+        { path: '/music/folder-b', online: true },
+      ],
+    });
+    h.loaded.events.error();
+    await flushAsync();
+
+    await h.runTimer();
+
+    expect(h.playCalls).toEqual([]);
+    expect(h.messages).toHaveLength(1);
+    expect(h.messages[0].removed).toBe(false);
   });
 
   test('play during the storage wait starts at the remembered second', () => {
@@ -1345,8 +1390,8 @@ describe('local playback decisions', () => {
       state,
       (track, startAt) => started.push([track, startAt]),
       {
-        lastPlaybackTime: 58,
-        storageWait: { token: 1 },
+        lastPlaybackTime: 0,
+        storageWait: { token: 1, track: current, resumeAt: 58 },
         cancelStorageWait: () => { cancelled++; },
       },
     );
@@ -1355,6 +1400,30 @@ describe('local playback decisions', () => {
 
     expect(cancelled).toBe(1);
     expect(started).toEqual([[current, 58]]);
+  });
+
+  test('explicit pause cancels the storage wait but the internal pause does not', () => {
+    const match = playerSource.match(/audio\.addEventListener\('pause', \(\) => \{[\s\S]*?\n\}\);/);
+    if (!match) throw new Error('pause handler not found');
+    const state = { playing: true };
+    const handlers = {};
+    const calls = [];
+    const audio = { addEventListener: (name, fn) => { handlers[name] = fn; } };
+    const api = new Function(
+      'audio', 'state', 'document', 'updatePlayButton', 'setWaveformPlaying',
+      '_stopStallWatch', '_cancelStorageWait',
+      `let _playCountLastTime = null;\nlet _storageWaitInternalPause = false;\n${match[0]}\nreturn { setInternalPause: (v) => { _storageWaitInternalPause = v; } };`,
+    )(
+      audio, state, { querySelectorAll: () => [] }, () => {}, () => {}, () => {},
+      () => calls.push('cancel'),
+    );
+
+    api.setInternalPause(true);
+    handlers.pause();
+    expect(calls).toEqual([]);
+
+    handlers.pause();
+    expect(calls).toEqual(['cancel']);
   });
 
   test('starting another song cancels the storage wait', () => {
@@ -1373,6 +1442,12 @@ describe('local playback decisions', () => {
     playTrack({ is_local: true, local_path: '/music/other.flac' });
 
     expect(cancelled).toBe(1);
+  });
+
+  test('Next cancels the storage wait through playTrack', () => {
+    expect(playerSource).toMatch(
+      /btnNext\.addEventListener\('click', \(\) => \{[\s\S]*?playTrack\(state\.queue\[state\.queueIndex\]\);/,
+    );
   });
 
   test('resuming a waited song does not reset its play count', () => {
@@ -1410,6 +1485,20 @@ describe('local playback decisions', () => {
     expect(h.state.playing).toBe(false);
     expect(h.messages).toHaveLength(1);
     expect(h.messages[0].el.text).toBe('Music folder is offline. Waiting for it to come back.');
+  });
+
+  test('stall check re-arms when the folder is still online', async () => {
+    const h = makeStorageWaitHarness({ lastPlaybackTime: 17, online: true });
+    h.loaded.audio.currentTime = 17;
+    h.loaded.events.play();
+
+    h.advance(10001);
+    await h.runTimer();
+
+    expect(h.apiCalls).toEqual(['/library/storage']);
+    expect(h.state.playing).toBe(true);
+    expect(h.messages).toEqual([]);
+    expect(h.pendingTimers().map((t) => t.ms)).toEqual([10000]);
   });
 });
 
