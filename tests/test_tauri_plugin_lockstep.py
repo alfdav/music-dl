@@ -1,8 +1,8 @@
 """Deterministic guard for the JS/Rust Tauri plugin version lockstep.
 
 CI runs ``bunx tauri info`` through ``scripts/check_tauri_cli_plugin_versions.py``
-from ``.github/workflows/tauri-plugin-lockstep.yml`` and the qa affected-build
-job, but that needs ``bun install`` and a network. This test enforces the same
+from ``.github/workflows/tauri-plugin-lockstep.yml``, but that needs
+``bun install`` and a network. This test enforces the same
 major.minor rule statically from the committed manifests so a Cargo-only bump
 cannot drift away from ``@tauri-apps/*`` without failing a fast local check.
 """

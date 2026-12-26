@@ -33,6 +33,10 @@ import mutagen.mp4
 import mutagen.oggvorbis
 from mutagen import File as MutagenFile
 from mutagen._file import File as mutagen_file
+from mutagen.easyid3 import EasyID3FileType
+from mutagen.easymp4 import EasyMP4
+from mutagen.mp3 import EasyMP3
+from mutagen.trueaudio import EasyTrueAudio
 
 if TYPE_CHECKING:
     from tidal_dl.helper.library_db import LibraryDB
@@ -938,6 +942,24 @@ def extract_release_metadata(easy_tags: object, raw_tags: object) -> dict:
     }
 
 
+def art_available_from_audio(file_path: pathlib.Path, audio: Any) -> bool:
+    """Return whether *audio* (a Mutagen parse of *file_path*) or a sibling file has cover art."""
+    from tidal_dl.helper.release_gallery import COVER_NAMES
+
+    try:
+        if audio is not None:
+            if hasattr(audio, "pictures") and audio.pictures:
+                return True
+            tags = audio.tags or {}
+            if any(str(key).startswith("APIC") for key in tags):
+                return True
+            if tags.get("covr"):
+                return True
+    except Exception:  # noqa: BLE001, S110
+        pass
+    return any((file_path.parent / name).is_file() for name in COVER_NAMES)
+
+
 def read_metadata(file_path: pathlib.Path, scan_dirs: list[pathlib.Path] | None = None) -> dict | None:
     """Read normalized track, release, and audio-property metadata from *file_path*.
 
@@ -961,7 +983,12 @@ def read_metadata(file_path: pathlib.Path, scan_dirs: list[pathlib.Path] | None 
             return str(val) if val else fallback
 
         # ISRC and release identities may require raw MP4 or ID3 tags.
-        raw = MutagenFile(file_path)
+        # easy=True only wraps ID3/MP4/TrueAudio files; other formats return
+        # the raw parser, so reuse it instead of parsing the file twice.
+        if isinstance(audio, (EasyID3FileType, EasyMP3, EasyMP4, EasyTrueAudio)):
+            raw = MutagenFile(file_path)
+        else:
+            raw = audio
         raw_tags = raw.tags if raw and raw.tags is not None else {}
         isrc = _tag("isrc")
         if not isrc and raw_tags:
@@ -1028,6 +1055,7 @@ def read_metadata(file_path: pathlib.Path, scan_dirs: list[pathlib.Path] | None 
             "metadata_complete": True,
             "metadata_source": metadata_source,
             "is_local": True,
+            "art_available": art_available_from_audio(file_path, raw),
         }
     except Exception as exc:
         os_err = _extract_os_error(exc)

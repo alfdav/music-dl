@@ -1038,7 +1038,7 @@ class TestMigration:
         assert "audio_digest" in cols
         assert "audio_digest_kind" in cols
         assert "stream_audio_digest" in cols
-        assert LibraryDB._SCHEMA_VERSION == 21
+        assert LibraryDB._SCHEMA_VERSION == 22
         assert (
             db._conn.execute("PRAGMA user_version").fetchone()[0]
             == LibraryDB._SCHEMA_VERSION
