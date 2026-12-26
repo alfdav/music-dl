@@ -8,11 +8,10 @@ def _play_seconds(heard_seconds, duration, gap_seconds) -> float:
     """Seconds credited to one play: heard_seconds, else min(track length, gap to next play)."""
     if heard_seconds is not None:
         return max(0, heard_seconds)
-    length = duration if duration and duration > 0 else None
+    length = duration if duration and duration > 0 else 0
     if gap_seconds is None:
-        return length or 0
-    gap = max(0, gap_seconds)
-    return min(length, gap) if length is not None else gap
+        return length
+    return min(length, max(0, gap_seconds))
 
 
 def _track_name(title, path) -> str:
@@ -35,6 +34,23 @@ class PlaybackMixin:
         except ValueError:
             return None
         return int(datetime.datetime.combine(day, datetime.time.min).timestamp())
+
+    def _artist_cover_path(self, artist: str | None, since: int) -> str | None:
+        """Cover path for an artist: most-played file still in scanned, else any scanned track."""
+        assert self._conn
+        row = self._conn.execute(
+            """SELECT pe.path FROM play_events pe
+               JOIN scanned s ON s.path = pe.path AND s.missing_since IS NULL
+               WHERE pe.artist = ? AND pe.path IS NOT NULL AND pe.played_at >= ?
+               GROUP BY pe.path ORDER BY COUNT(*) DESC LIMIT 1""",
+            (artist, since),
+        ).fetchone()
+        if not row:
+            row = self._conn.execute(
+                "SELECT path FROM scanned WHERE artist = ? AND missing_since IS NULL LIMIT 1",
+                (artist,),
+            ).fetchone()
+        return row["path"] if row else None
 
     def increment_play(self, path: str) -> None:
         """Bump play_count and set last_played for a scanned track."""
@@ -198,17 +214,7 @@ class PlaybackMixin:
         top_artist = None
         top_artists = []
         for r in top_artists_rows:
-            best_path = c.execute(
-                """SELECT path FROM play_events
-                   WHERE artist = ? AND path IS NOT NULL AND played_at >= ?
-                   GROUP BY path ORDER BY COUNT(*) DESC LIMIT 1""",
-                (r["artist"], start),
-            ).fetchone()
-            if not best_path:
-                best_path = c.execute(
-                    "SELECT path FROM scanned WHERE artist = ? AND missing_since IS NULL LIMIT 1",
-                    (r["artist"],),
-                ).fetchone()
+            best_path = self._artist_cover_path(r["artist"], start)
             artist_tracks = c.execute(
                 "SELECT COUNT(*) FROM scanned WHERE artist = ? AND missing_since IS NULL",
                 (r["artist"],),
@@ -225,7 +231,7 @@ class PlaybackMixin:
             entry = {
                 "name": r["artist"],
                 "play_count": r["total"],
-                "cover_path": best_path["path"] if best_path else None,
+                "cover_path": best_path,
                 "track_count": artist_tracks,
                 "album_count": artist_albums,
                 "genre": artist_genre_row["genre"] if artist_genre_row else None,
@@ -237,7 +243,8 @@ class PlaybackMixin:
         most_replayed = None
         mr = c.execute(
             """SELECT pe.path, COALESCE(s.title, pe.title) AS title, pe.artist,
-                      COALESCE(s.album, pe.album) AS album, COUNT(*) as play_count
+                      COALESCE(s.album, pe.album) AS album, s.path AS cover_path,
+                      COUNT(*) as play_count
                FROM play_events pe
                LEFT JOIN scanned s ON s.path = pe.path AND s.missing_since IS NULL
                WHERE pe.played_at >= ?
@@ -251,12 +258,13 @@ class PlaybackMixin:
             (start,),
         ).fetchone()
         if mr:
+            cover_path = mr["cover_path"] or self._artist_cover_path(mr["artist"], start)
             most_replayed = {
                 "name": _track_name(mr["title"], mr["path"]),
                 "artist": mr["artist"],
                 "album": mr["album"],
                 "play_count": mr["play_count"],
-                "cover_path": mr["path"],
+                "cover_path": cover_path,
                 "path": mr["path"],
             }
 
@@ -306,22 +314,7 @@ class PlaybackMixin:
         top_artist = None
         top_artists = []
         for r in top_artists_rows:
-            # Best cover: most-played track path from play_events, then look up in scanned
-            best_path = c.execute(
-                """SELECT path FROM play_events
-                   WHERE artist = ? AND path IS NOT NULL AND played_at >= ?
-                   GROUP BY path ORDER BY COUNT(*) DESC LIMIT 1""",
-                (r["artist"], play_since),
-            ).fetchone()
-            best = None
-            if best_path:
-                best = best_path
-            else:
-                # Fallback: any track by this artist in scanned
-                best = c.execute(
-                    "SELECT path FROM scanned WHERE artist = ? AND missing_since IS NULL LIMIT 1",
-                    (r["artist"],),
-                ).fetchone()
+            best_path = self._artist_cover_path(r["artist"], play_since)
             # Per-artist stats: track count, album count, top genre
             artist_tracks = c.execute(
                 "SELECT COUNT(*) FROM scanned WHERE artist = ? AND missing_since IS NULL",
@@ -339,7 +332,7 @@ class PlaybackMixin:
             entry = {
                 "name": r["artist"],
                 "play_count": r["total"],
-                "cover_path": best["path"] if best else None,
+                "cover_path": best_path,
                 "track_count": artist_tracks,
                 "album_count": artist_albums,
                 "genre": artist_genre_row["genre"] if artist_genre_row else None,
@@ -352,7 +345,8 @@ class PlaybackMixin:
         most_replayed = None
         mr = c.execute(
             """SELECT pe.path, COALESCE(s.title, pe.title) AS title, pe.artist,
-                      COALESCE(s.album, pe.album) AS album, COUNT(*) as play_count
+                      COALESCE(s.album, pe.album) AS album, s.path AS cover_path,
+                      COUNT(*) as play_count
                FROM play_events pe
                LEFT JOIN scanned s ON s.path = pe.path AND s.missing_since IS NULL
                WHERE pe.played_at >= ?
@@ -366,12 +360,13 @@ class PlaybackMixin:
             (play_since,),
         ).fetchone()
         if mr:
+            cover_path = mr["cover_path"] or self._artist_cover_path(mr["artist"], play_since)
             most_replayed = {
                 "name": _track_name(mr["title"], mr["path"]),
                 "artist": mr["artist"],
                 "album": mr["album"],
                 "play_count": mr["play_count"],
-                "cover_path": mr["path"],
+                "cover_path": cover_path,
                 "path": mr["path"],
             }
 
@@ -495,10 +490,12 @@ class PlaybackMixin:
                 (max(last_week_start, play_since), week_start),
             ).fetchone()[0]
 
-            # Tracks never played
+            # Tracks never played since insights_since
             unplayed_count = c.execute(
-                "SELECT COUNT(*) FROM scanned WHERE (play_count = 0 OR play_count IS NULL) "
-                "AND status != 'unreadable' AND missing_since IS NULL"
+                "SELECT COUNT(*) FROM scanned s WHERE status != 'unreadable' AND missing_since IS NULL "
+                "AND NOT EXISTS (SELECT 1 FROM play_events pe "
+                "WHERE pe.path = s.path AND pe.played_at >= ?)",
+                (play_since,),
             ).fetchone()[0]
 
             # Track count by audio format
@@ -515,7 +512,7 @@ class PlaybackMixin:
         top_album = None
         ta = c.execute(
             """SELECT COALESCE(s.album, pe.album) AS album, pe.artist, COUNT(*) as total,
-                      MIN(pe.path) as cover_path
+                      MIN(s.path) as cover_path
                FROM play_events pe
                LEFT JOIN scanned s ON s.path = pe.path AND s.missing_since IS NULL
                WHERE COALESCE(s.album, pe.album) IS NOT NULL AND pe.played_at >= ?
@@ -524,11 +521,19 @@ class PlaybackMixin:
             (play_since,),
         ).fetchone()
         if ta and ta["album"]:
+            cover_path = ta["cover_path"]
+            if not cover_path:
+                row = c.execute(
+                    "SELECT path FROM scanned WHERE artist = ? AND album = ? "
+                    "AND missing_since IS NULL LIMIT 1",
+                    (ta["artist"], ta["album"]),
+                ).fetchone()
+                cover_path = row["path"] if row else None
             top_album = {
                 "album": ta["album"],
                 "artist": ta["artist"],
                 "play_count": ta["total"],
-                "cover_path": ta["cover_path"],
+                "cover_path": cover_path,
             }
 
         # Rolling 7-day windowed stats
@@ -584,10 +589,11 @@ class PlaybackMixin:
                      SELECT s.album, s.artist, COUNT(*) as track_count,
                             COUNT(DISTINCT pe.path) as played_count
                      FROM scanned s
-                     LEFT JOIN play_events pe ON pe.path = s.path
+                     LEFT JOIN play_events pe ON pe.path = s.path AND pe.played_at >= ?
                      WHERE s.album IS NOT NULL AND s.status != 'unreadable' AND s.missing_since IS NULL
                      GROUP BY s.album, s.artist
-                   )"""
+                   )""",
+                (play_since,),
             ).fetchone()
             completionist_total = completionist_row["total"] if completionist_row else 0
             completionist_complete = completionist_row["complete"] if completionist_row else 0

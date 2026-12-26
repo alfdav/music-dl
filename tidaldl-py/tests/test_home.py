@@ -319,6 +319,9 @@ def test_top_artist_counts_local_streamed_and_deleted_plays(db):
 def test_most_replayed_and_top_album_use_stored_titles_for_missing_files(db):
     """A missing file's stored title and album still name most replayed and top album."""
     now = int(time.time())
+    db.record("/music/ghost-cover.flac", status="tagged", artist="Ghost",
+              title="Other Song", album="Gone Album", duration=180)
+    db.commit()
     for i in range(4):
         db.log_play_event("/music/gone.flac", artist="Ghost", title="Gone Hit",
                           album="Gone Album", duration=180, played_at=now - 1000 - i)
@@ -331,8 +334,11 @@ def test_most_replayed_and_top_album_use_stored_titles_for_missing_files(db):
     assert stats["most_replayed"]["name"] == "Gone Hit"
     assert stats["most_replayed"]["album"] == "Gone Album"
     assert stats["most_replayed"]["play_count"] == 4
+    # Missing play path falls back to a scanned cover for the artist.
+    assert stats["most_replayed"]["cover_path"] == "/music/ghost-cover.flac"
     assert stats["top_album"]["album"] == "Gone Album"
     assert stats["top_album"]["play_count"] == 4
+    assert stats["top_album"]["cover_path"] == "/music/ghost-cover.flac"
 
 
 def test_most_replayed_uses_stored_title_for_streamed_plays(db):
@@ -380,6 +386,43 @@ def test_weekly_activity_uses_same_hours_rule(db):
 
     stats = db.home_stats()
     assert stats["weekly_activity"][0] == 1.0
+
+
+def test_unknown_duration_credits_no_gap(db):
+    """A play with no track length credits 0 seconds, not the gap to the next play."""
+    now = int(time.time())
+    db.log_play_event("a.flac", artist="A", played_at=now - 86400)
+    db.log_play_event("b.flac", artist="A", played_at=now - 3600)
+    db.commit()
+
+    assert db.home_stats()["listening_time_hours"] == 0
+
+
+def test_insights_since_applies_to_unplayed_and_completionist(db):
+    """Unplayed tracks and completionist albums ignore plays before insights_since."""
+    import datetime
+
+    day = datetime.date.today() - datetime.timedelta(days=60)
+    before = int(datetime.datetime.combine(day - datetime.timedelta(days=1), datetime.time.min).timestamp())
+    after = int(datetime.datetime.combine(day, datetime.time.min).timestamp()) + 60
+    db.record("old.flac", status="tagged", artist="A", title="Old", album="Album X", duration=180)
+    db.record("new.flac", status="tagged", artist="A", title="New", album="Album X", duration=180)
+    db.commit()
+    db.log_play_event("old.flac", artist="A", album="Album X", duration=180, played_at=before)
+    db.log_play_event("new.flac", artist="A", album="Album X", duration=180, played_at=after)
+    db.commit()
+
+    db.set_meta("insights_since", day.isoformat())
+    db.commit()
+    stats = db.home_stats()
+    assert stats["unplayed_count"] == 1
+    assert stats["completionist_albums"]["complete"] == 0
+
+    db.set_meta("insights_since", "")
+    db.commit()
+    stats = db.home_stats()
+    assert stats["unplayed_count"] == 0
+    assert stats["completionist_albums"]["complete"] == 1
 
 
 def test_insights_since_ignores_earlier_plays_and_clearing_restores_them(db):
