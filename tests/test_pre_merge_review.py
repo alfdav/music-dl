@@ -211,8 +211,8 @@ class PreMergeReviewTests(unittest.TestCase):
                 self.assertNotIn("always-approve", command)
                 self.assertNotIn("Bash", command)
                 self.assertIn("--permission-mode plan" if name != "neon" else "--mode plan", command)
-        self.assertIn("--tools", commands["claude"])
-        self.assertIn("Read,Grep,Glob", commands["claude"])
+        self.assertIn('--tools ""', commands["claude"])
+        self.assertNotIn("Read,Grep,Glob", commands["claude"])
         self.assertIn("--strict-mcp-config", commands["claude"])
         self.assertIn('--disallowedTools "mcp__*"', commands["claude"])
         self.assertIn("--setting-sources user", commands["claude"])
@@ -222,6 +222,7 @@ class PreMergeReviewTests(unittest.TestCase):
         self.assertIn('--deny "mcp__*"', commands["grok"])
         self.assertIn("--sandbox strict", commands["grok"])
         self.assertNotIn("read_file(*)", commands["neon"])
+        self.assertIn('"deny":["read_file","grep","glob"]', commands["neon"])
         self.assertIn("--sandbox", commands["neon"])
 
     def test_reviewers_run_in_isolated_guidance_dir(self):
@@ -234,7 +235,7 @@ class PreMergeReviewTests(unittest.TestCase):
             marker = repo / "marker"
             check = (
                 f'test ! -e .git && test ! -e .mcp.json && test ! -e .claude '
-                f'&& test -f AGENTS.md && echo PASS'
+                f'&& test ! -e AGENTS.md && grep -q guidance "$PRE_MERGE_PROMPT_FILE" && echo PASS'
             )
             result = self.review(repo, check, check, check, marker)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -250,7 +251,7 @@ class PreMergeReviewTests(unittest.TestCase):
             secret.write_text("do not copy\n", encoding="utf-8")
             (repo / "AGENTS.md").symlink_to(secret)
             marker = repo / "marker"
-            check = "test ! -e AGENTS.md && echo PASS"
+            check = "test ! -e AGENTS.md && ! grep -q 'do not copy' \"$PRE_MERGE_PROMPT_FILE\" && echo PASS"
             result = self.review(repo, check, check, check, marker)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertEqual(read_state(repo)["rounds"], 0)
