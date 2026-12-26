@@ -5,10 +5,10 @@ from __future__ import annotations
 import threading
 from pathlib import Path
 
+from tests.library_scan_support import write_wav
 from tidal_dl.helper import library_index
 from tidal_dl.helper.library_db import LibraryDB
 from tidal_dl.helper.waveform import peaks_to_json
-from tests.library_scan_support import write_wav
 
 
 def _parallel_extract_both(parties: int, calls: list[str]):
