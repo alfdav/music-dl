@@ -163,8 +163,8 @@ def test_failed_stream_endpoint_records_status_and_kind(monkeypatch, tmp_path):
     import requests as http_requests
     from fastapi.testclient import TestClient
 
-    from tidal_dl.gui import create_app
     from tests.test_gui_playback_error_loop import _set_signed_in
+    from tidal_dl.gui import create_app
 
     _set_signed_in(monkeypatch, True)
     app = create_app(port=8765, job_db_path=tmp_path / "jobs.db")
