@@ -3963,7 +3963,7 @@ function _sidecarWaitThenReload() {
   _sidecar.reloadTimer = setTimeout(poll, 1000);
 }
 
-const _updater = { state: null, settingsEl: null, webUpdate: null, laterVersion: null, hiddenDownloadVersion: null, samples: [], cardEl: null, cardPrimaryEl: null, cardReturnFocus: null };
+const _updater = { state: null, settingsEl: null, webUpdate: null, laterVersion: null, hiddenDownloadVersion: null, unsupportedDismissed: false, samples: [], cardEl: null, cardPrimaryEl: null, cardReturnFocus: null };
 
 function _isTauri() {
   return !!(window.__TAURI__ || window.__TAURI_INTERNALS__);
@@ -4182,6 +4182,7 @@ function _onUpdaterState(us) {
   const normalized = _normalizeUpdaterState(us);
   _updater.state = normalized;
   if (normalized && normalized.status !== 'downloading') _updater.hiddenDownloadVersion = null;
+  if (normalized && normalized.status !== 'unsupported_install_context') _updater.unsupportedDismissed = false;
   _updater.samples = _updaterDownloadSamples(_updater.samples, normalized);
   _renderUpdaterIndicator(normalized);
   _renderUpdaterCard(normalized);
@@ -4199,6 +4200,8 @@ function _shouldShowUpdaterCard(us, updater) {
       return !(version && u.laterVersion === version);
     case 'downloading':
       return !(version && u.hiddenDownloadVersion === version);
+    case 'unsupported_install_context':
+      return !u.unsupportedDismissed;
     default:
       return false;
   }
@@ -4235,6 +4238,7 @@ function _removeUpdaterCard(restoreFocus) {
 
 function _closeUpdaterCard(reason, version) {
   if (reason === 'hide') _updater.hiddenDownloadVersion = version || null;
+  else if (reason === 'unsupported') _updater.unsupportedDismissed = true;
   else _updater.laterVersion = version || null;
   _removeUpdaterCard(true);
 }
@@ -4242,6 +4246,7 @@ function _closeUpdaterCard(reason, version) {
 function openUpdaterCard() {
   _updater.laterVersion = null;
   _updater.hiddenDownloadVersion = null;
+  _updater.unsupportedDismissed = false;
   _renderUpdaterCard(_updater.state);
 }
 
@@ -4259,6 +4264,19 @@ function _updateUpdaterCardProgress(state) {
     state,
     _updaterEtaSeconds(_updater.samples, state.total_bytes),
   );
+}
+
+function _updaterChecksList(checks) {
+  const ul = h('ul', { className: 'updater-card-checks' });
+  for (const check of checks) {
+    const ok = !!check.ok;
+    const li = h('li', { className: 'updater-check ' + (ok ? 'updater-check--ok' : 'updater-check--bad') });
+    li.appendChild(textEl('span', ok ? '✓' : '✕', 'updater-check-icon'));
+    li.appendChild(textEl('span', check.message || check.id || '', 'updater-check-text'));
+    if (check.hint) li.appendChild(textEl('span', check.hint, 'updater-check-hint'));
+    ul.appendChild(li);
+  }
+  return ul;
 }
 
 function _renderUpdaterCard(us) {
@@ -4366,18 +4384,7 @@ function _renderUpdaterCard(us) {
     card.appendChild(line);
   } else if (state.status === 'error') {
     const checks = Array.isArray(state.checks) ? state.checks : [];
-    if (checks.length) {
-      const ul = h('ul', { className: 'updater-card-checks' });
-      for (const check of checks) {
-        const ok = !!check.ok;
-        const li = h('li', { className: 'updater-check ' + (ok ? 'updater-check--ok' : 'updater-check--bad') });
-        li.appendChild(textEl('span', ok ? '✓' : '✕', 'updater-check-icon'));
-        li.appendChild(textEl('span', check.message || check.id || '', 'updater-check-text'));
-        if (check.hint) li.appendChild(textEl('span', check.hint, 'updater-check-hint'));
-        ul.appendChild(li);
-      }
-      card.appendChild(ul);
-    }
+    if (checks.length) card.appendChild(_updaterChecksList(checks));
     if (checks.length && checks.every(check => check.ok)) {
       const line = h('div', { className: 'updater-card-line', 'aria-live': 'polite' });
       line.textContent = 'The usual causes are ruled out. Reporting this helps us find the real one.';
@@ -4414,6 +4421,15 @@ function _renderUpdaterCard(us) {
       foot.appendChild(textEl('div', 'Report opens GitHub with these results filled in.', 'updater-card-foot-note'));
     }
     card.appendChild(foot);
+  } else if (state.status === 'unsupported_install_context') {
+    const checks = Array.isArray(state.checks) ? state.checks : [];
+    if (checks.length) card.appendChild(_updaterChecksList(checks));
+    const actions = h('div', { className: 'updater-card-actions' });
+    const notNow = h('button', { className: 'updater-btn-check updater-card-btn-ghost', type: 'button' });
+    notNow.textContent = 'Not now';
+    notNow.addEventListener('click', () => _closeUpdaterCard('unsupported', version));
+    actions.appendChild(notNow);
+    card.appendChild(actions);
   }
 
   document.body.appendChild(card);

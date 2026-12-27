@@ -862,7 +862,7 @@ return {
   _updaterDownloadLine, _updaterCardModel, _updaterReportFields, _updaterReportUrl,
   _updaterReportText, _updaterDownloadSamples, _shouldShowUpdaterCard, _updaterRetryAction,
   _relativeTime, _removeUpdaterCard, _closeUpdaterCard, openUpdaterCard,
-  _updateUpdaterCardProgress, _renderUpdaterCard,
+  _updateUpdaterCardProgress, _updaterChecksList, _renderUpdaterCard,
   reportUpdaterProblem, copyUpdaterReport, _onUpdaterState, checkForUpdates, installUpdate,
   _renderUpdaterIndicator, renderUpdaterSettings,
 };`,
@@ -1041,6 +1041,55 @@ describe('desktop update message', () => {
     expect(bar.getAttribute('aria-valuenow')).toBe('55');
     expect(line.textContent).toContain('20 MB of 50 MB');
     expect(line.textContent).toContain('55%');
+  });
+
+  test('unsupported install location shows a card with no report button', () => {
+    const doc = makeFakeDocument();
+    const updater = { laterVersion: null, hiddenDownloadVersion: null, unsupportedDismissed: false, samples: [] };
+    const helpers = loadUpdaterCardHelpers({ document: doc, h: makeFakeH(doc), _updater: updater });
+    const state = {
+      status: 'unsupported_install_context',
+      current_version: '2.3.0',
+      available_version: '2.4.0',
+      checks: [{
+        id: 'location',
+        ok: false,
+        message: 'The app is not in the Applications folder',
+        hint: 'Move music-dl.app to Applications, then check again.',
+      }],
+    };
+
+    expect(helpers._shouldShowUpdaterCard(state, updater)).toBe(true);
+    helpers._onUpdaterState(state);
+    let card = doc.getElementById('updater-card');
+    expect(card).not.toBeNull();
+    expect(card.getAttribute('data-state')).toBe('unsupported_install_context');
+    expect(fakeByClass(card, 'updater-card-title')[0].textContent).toBe('Move the app to your Applications folder');
+    expect(fakeByClass(card, 'updater-card-meta')[0].textContent).toBe('Updates can only be installed from Applications.');
+    expect(fakeByClass(card, 'updater-check--bad')).toHaveLength(1);
+    expect(fakeByClass(card, 'updater-check-icon')[0].textContent).toBe('✕');
+    expect(fakeByClass(card, 'updater-check-hint')[0].textContent).toBe('Move music-dl.app to Applications, then check again.');
+    const buttons = walkFake(card).filter(e => e.tag === 'button');
+    expect(buttons.map(b => b.textContent)).toEqual(['Not now']);
+    expect(fakeText(card)).not.toContain('Report a problem');
+    expect(fakeByClass(card, 'updater-card-copy')).toHaveLength(0);
+    expect(card.className).not.toContain('updater-card--error');
+
+    buttons[0].click();
+    expect(doc.getElementById('updater-card')).toBeNull();
+    expect(updater.unsupportedDismissed).toBe(true);
+    expect(helpers._shouldShowUpdaterCard(state, updater)).toBe(false);
+
+    helpers.openUpdaterCard();
+    card = doc.getElementById('updater-card');
+    expect(card).not.toBeNull();
+    expect(updater.unsupportedDismissed).toBe(false);
+
+    // Next non-unsupported state clears the dismissal flag.
+    updater.unsupportedDismissed = true;
+    helpers._onUpdaterState({ status: 'up_to_date', current_version: '2.3.0', available_version: '' });
+    expect(updater.unsupportedDismissed).toBe(false);
+    expect(doc.getElementById('updater-card')).toBeNull();
   });
 
   test('Hide hides downloading card but not the ready card', () => {
