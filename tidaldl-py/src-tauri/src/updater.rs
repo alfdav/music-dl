@@ -85,6 +85,190 @@ fn now_unix_secs() -> i64 {
         .unwrap_or(0)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ErrorClue {
+    DamagedDownload,
+    NoSpace,
+    PermissionDenied,
+    Network,
+}
+
+pub fn error_clue(raw_error: &str) -> Option<ErrorClue> {
+    let lower = raw_error.to_lowercase();
+    if lower.contains("signature verification failed") {
+        Some(ErrorClue::DamagedDownload)
+    } else if lower.contains("no space left on device") {
+        Some(ErrorClue::NoSpace)
+    } else if lower.contains("permission denied") {
+        Some(ErrorClue::PermissionDenied)
+    } else if lower.contains("dns error")
+        || lower.contains("failed to lookup address")
+        || lower.contains("error sending request")
+    {
+        Some(ErrorClue::Network)
+    } else {
+        None
+    }
+}
+
+pub struct UpdateCheckContext {
+    pub location_ok: Option<bool>,
+    pub free_bytes: Option<u64>,
+    pub needed_bytes: Option<u64>,
+    pub writable_ok: Option<bool>,
+    pub raw_error: String,
+}
+
+pub fn format_bytes(n: u64) -> String {
+    const MIB: u64 = 1024 * 1024;
+    const GIB: u64 = 1024 * MIB;
+    fn one_decimal(value: f64, unit: &str) -> String {
+        let s = format!("{value:.1}");
+        let s = s.strip_suffix(".0").unwrap_or(&s);
+        format!("{s} {unit}")
+    }
+    if n < MIB {
+        format!("{} KB", n / 1024)
+    } else if n < GIB {
+        one_decimal(n as f64 / MIB as f64, "MB")
+    } else {
+        one_decimal(n as f64 / GIB as f64, "GB")
+    }
+}
+
+pub fn free_disk_space(path: &std::path::Path) -> Option<u64> {
+    fs4::available_space(path).ok()
+}
+
+pub fn dir_is_writable(path: &std::path::Path) -> bool {
+    let probe = path.join(format!(".music-dl-write-test-{}", std::process::id()));
+    match std::fs::OpenOptions::new().write(true).create_new(true).open(&probe) {
+        Ok(_) => {
+            let _ = std::fs::remove_file(&probe);
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+pub fn location_check(ok: bool) -> UpdateCheck {
+    UpdateCheck {
+        id: "location".to_string(),
+        ok,
+        message: if ok {
+            "App is in the Applications folder".to_string()
+        } else {
+            "Move the app to your Applications folder, then try again.".to_string()
+        },
+        hint: None,
+    }
+}
+
+pub fn run_update_checks(ctx: &UpdateCheckContext) -> Vec<UpdateCheck> {
+    let mut checks = Vec::new();
+    if let Some(ok) = ctx.location_ok {
+        checks.push(location_check(ok));
+    }
+    if let (Some(free), Some(needed)) = (ctx.free_bytes, ctx.needed_bytes) {
+        let free_s = format_bytes(free);
+        let ok = free >= needed;
+        checks.push(UpdateCheck {
+            id: "disk_space".to_string(),
+            ok,
+            message: if ok {
+                format!("Enough free space ({free_s} free)")
+            } else {
+                "Not enough free space".to_string()
+            },
+            hint: if ok {
+                None
+            } else {
+                Some(format!(
+                    "{free_s} free — the update needs about {}. Free up space, then try again.",
+                    format_bytes(needed)
+                ))
+            },
+        });
+    }
+    if let Some(ok) = ctx.writable_ok {
+        checks.push(UpdateCheck {
+            id: "writable".to_string(),
+            ok,
+            message: if ok {
+                "App folder can be updated".to_string()
+            } else {
+                "The app folder can't be updated".to_string()
+            },
+            hint: if ok {
+                None
+            } else {
+                Some("Check its permissions or move the app to Applications.".to_string())
+            },
+        });
+    }
+    if let Some(clue) = error_clue(&ctx.raw_error) {
+        let (message, hint) = match clue {
+            ErrorClue::DamagedDownload => (
+                "The download looked damaged",
+                Some("Download it again to get a fresh copy.".to_string()),
+            ),
+            ErrorClue::NoSpace => (
+                "Not enough free space",
+                match (ctx.free_bytes, ctx.needed_bytes) {
+                    (Some(free), Some(needed)) => Some(format!(
+                        "{} free — the update needs about {}. Free up space, then try again.",
+                        format_bytes(free),
+                        format_bytes(needed)
+                    )),
+                    _ => None,
+                },
+            ),
+            ErrorClue::PermissionDenied => (
+                "The app folder can't be updated",
+                Some("Check its permissions or move the app to Applications.".to_string()),
+            ),
+            ErrorClue::Network => (
+                "Couldn't reach the update server",
+                Some("Check your connection, then try again.".to_string()),
+            ),
+        };
+        checks.push(UpdateCheck {
+            id: "error_clue".to_string(),
+            ok: false,
+            message: message.to_string(),
+            hint,
+        });
+    }
+    checks
+}
+
+/// Build the plain-English checks for a failed update. Uses the executable's
+/// folder as the place the update will be written.
+fn build_checks(
+    raw_error: &str,
+    staged_len: Option<usize>,
+    expected_bytes: Option<u64>,
+) -> Vec<UpdateCheck> {
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()));
+    #[cfg(target_os = "macos")]
+    let location_ok = Some(check_install_context().is_ok());
+    #[cfg(not(target_os = "macos"))]
+    let location_ok = None;
+    let needed_bytes = staged_len
+        .or(expected_bytes.map(|n| n as usize))
+        .map(|n| (n as u64) * 2);
+    let ctx = UpdateCheckContext {
+        location_ok,
+        free_bytes: exe_dir.as_deref().and_then(free_disk_space),
+        needed_bytes,
+        writable_ok: exe_dir.as_deref().map(dir_is_writable),
+        raw_error: raw_error.to_string(),
+    };
+    run_update_checks(&ctx)
+}
+
 /// Managed wrapper for shared updater state.
 pub struct UpdaterSharedState(pub Mutex<UpdaterState>);
 
@@ -203,11 +387,12 @@ pub async fn install_update(
 
     // Install and restart
     let version = update.version.clone();
+    let staged_len = bytes.len();
     if let Err(e) = update.install(&bytes) {
         info!("updater: install failed");
         // Keep the staged update so the user can retry, and bring the server
         // back so the app keeps working.
-        let failed = handle_install_failure(
+        let mut failed = handle_install_failure(
             version,
             e.to_string(),
             &staged.0,
@@ -215,6 +400,7 @@ pub async fn install_update(
             || spawn_owned_sidecar(&app, &sidecar.0, false),
         );
         let message = failed.error.clone().unwrap_or_default();
+        failed.checks = Some(build_checks(&message, Some(staged_len), None));
         set_state(&app, &shared, failed);
         return Err(message);
     }
@@ -272,6 +458,7 @@ async fn do_check(app: AppHandle, shared: &UpdaterSharedState, staged: &StagedUp
             UpdaterState {
                 phase: UpdatePhase::UnsupportedInstallContext,
                 error: Some(msg),
+                checks: Some(vec![location_check(false)]),
                 ..Default::default()
             },
         );
@@ -291,13 +478,15 @@ async fn do_check(app: AppHandle, shared: &UpdaterSharedState, staged: &StagedUp
         Ok(u) => u,
         Err(e) => {
             info!("updater: init error");
+            let raw_error = format!("Updater init error: {e}");
             set_state(
                 &app,
                 shared,
                 UpdaterState {
                     phase: UpdatePhase::Error,
-                    error: Some(format!("Updater init error: {e}")),
+                    error: Some(raw_error.clone()),
                     last_checked_at: Some(now_unix_secs()),
+                    checks: Some(build_checks(&raw_error, None, None)),
                     ..Default::default()
                 },
             );
@@ -410,14 +599,16 @@ async fn do_check(app: AppHandle, shared: &UpdaterSharedState, staged: &StagedUp
                 }
                 Err(e) => {
                     info!("updater: download failed");
+                    let raw_error = format!("Download failed: {e}");
                     set_state(
                         &app,
                         shared,
                         UpdaterState {
                             phase: UpdatePhase::Error,
                             version: Some(version),
-                            error: Some(format!("Download failed: {e}")),
+                            error: Some(raw_error.clone()),
                             last_checked_at: Some(now_unix_secs()),
+                            checks: Some(build_checks(&raw_error, None, total_bytes)),
                             ..Default::default()
                         },
                     );
@@ -438,13 +629,15 @@ async fn do_check(app: AppHandle, shared: &UpdaterSharedState, staged: &StagedUp
         }
         Err(e) => {
             info!("updater: check failed");
+            let raw_error = format!("Check failed: {e}");
             set_state(
                 &app,
                 shared,
                 UpdaterState {
                     phase: UpdatePhase::Error,
-                    error: Some(format!("Check failed: {e}")),
+                    error: Some(raw_error.clone()),
                     last_checked_at: Some(now_unix_secs()),
+                    checks: Some(build_checks(&raw_error, None, None)),
                     ..Default::default()
                 },
             );
@@ -856,6 +1049,59 @@ mod tests {
         assert!(json.contains("\"total_bytes\":38"));
         assert!(!json.contains("release_date"));
         assert!(!json.contains("checks"));
+    }
+
+    #[test]
+    fn error_clue_maps_known_failures() {
+        assert_eq!(error_clue("signature verification failed"), Some(ErrorClue::DamagedDownload));
+        assert_eq!(error_clue("No space left on device (os error 28)"), Some(ErrorClue::NoSpace));
+        assert_eq!(error_clue("Permission denied (os error 13)"), Some(ErrorClue::PermissionDenied));
+        assert_eq!(error_clue("dns error: failed to lookup address"), Some(ErrorClue::Network));
+        assert_eq!(error_clue("something else"), None);
+    }
+
+    #[test]
+    fn checks_report_disk_space_failure_with_plain_hint() {
+        let checks = run_update_checks(&UpdateCheckContext {
+            location_ok: Some(true),
+            free_bytes: Some(120 * 1024 * 1024),
+            needed_bytes: Some(160 * 1024 * 1024),
+            writable_ok: Some(true),
+            raw_error: "Install failed: No space left on device".to_string(),
+        });
+        let disk = checks.iter().find(|c| c.id == "disk_space").unwrap();
+        assert!(!disk.ok);
+        assert_eq!(disk.message, "Not enough free space");
+        assert_eq!(disk.hint.as_deref(), Some("120 MB free — the update needs about 160 MB. Free up space, then try again."));
+        assert_eq!(checks.iter().filter(|c| c.id == "error_clue").count(), 1);
+    }
+
+    #[test]
+    fn disk_check_passes_at_exact_threshold_and_is_skipped_when_unknown() {
+        let ok = run_update_checks(&UpdateCheckContext {
+            location_ok: None,
+            free_bytes: Some(100),
+            needed_bytes: Some(100),
+            writable_ok: None,
+            raw_error: String::new(),
+        });
+        assert!(ok.iter().find(|c| c.id == "disk_space").unwrap().ok);
+        let skipped = run_update_checks(&UpdateCheckContext {
+            location_ok: None,
+            free_bytes: None,
+            needed_bytes: None,
+            writable_ok: None,
+            raw_error: String::new(),
+        });
+        assert!(skipped.iter().all(|c| c.id != "disk_space"));
+    }
+
+    #[test]
+    fn format_bytes_uses_plain_units() {
+        assert_eq!(format_bytes(512 * 1024), "512 KB");
+        assert_eq!(format_bytes(120 * 1024 * 1024), "120 MB");
+        assert_eq!(format_bytes(1536 * 1024 * 1024), "1.5 GB");
+        assert_eq!(format_bytes(2 * 1024 * 1024 * 1024), "2 GB");
     }
 
     #[test]
