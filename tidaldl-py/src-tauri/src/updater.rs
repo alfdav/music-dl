@@ -443,7 +443,12 @@ fn is_bearer_token_char(b: u8) -> bool {
     b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b'~' | b'+' | b'/' | b'=')
 }
 
-/// `(https?://[^\s?"']+)\?[^\s"']*` -> `$1?[REDACTED]`
+fn is_url_terminator(b: u8) -> bool {
+    b.is_ascii_whitespace() || b == b'"' || b == b'\''
+}
+
+/// URL redaction: userinfo `scheme://user:pass@` -> `scheme://[REDACTED]@`,
+/// query `?…` -> `?[REDACTED]`, fragment `#…` -> `#[REDACTED]`.
 fn redact_url_queries(s: &str) -> String {
     let b = s.as_bytes();
     let mut out = String::with_capacity(s.len());
@@ -457,37 +462,35 @@ fn redact_url_queries(s: &str) -> String {
             i += 1;
             continue;
         };
-        let mut j = i + scheme_len;
-        let mut q = None;
-        while j < b.len() {
-            let c = b[j];
-            if c.is_ascii_whitespace() || c == b'"' || c == b'\'' {
-                break;
-            }
-            if c == b'?' {
-                q = Some(j);
-                break;
-            }
-            j += 1;
+        let start = i + scheme_len;
+        let mut end = start;
+        while end < b.len() && !is_url_terminator(b[end]) {
+            end += 1;
         }
-        if let Some(qpos) = q {
-            if qpos > i + scheme_len {
-                let mut end = qpos + 1;
-                while end < b.len() {
-                    let c = b[end];
-                    if c.is_ascii_whitespace() || c == b'"' || c == b'\'' {
-                        break;
-                    }
-                    end += 1;
-                }
-                out.push_str(&s[last..=qpos]);
+        // Authority runs from after the scheme to the first '/', '?' or '#'.
+        let mut auth_end = start;
+        while auth_end < end && !matches!(b[auth_end], b'/' | b'?' | b'#') {
+            auth_end += 1;
+        }
+        let userinfo = (start..auth_end).rev().find(|&k| b[k] == b'@');
+        let rest_start = match userinfo {
+            Some(at) => {
+                out.push_str(&s[last..start]);
                 out.push_str(REDACTED);
-                last = end;
-                i = end;
-                continue;
+                last = at;
+                at
             }
+            None => start,
+        };
+        // The first '?' or '#' masks everything after it in the URL.
+        if let Some(pos) = (rest_start..end).find(|&k| b[k] == b'?' || b[k] == b'#') {
+            out.push_str(&s[last..=pos]);
+            out.push_str(REDACTED);
+            last = end;
+            i = end;
+            continue;
         }
-        i += 1;
+        i = if userinfo.is_some() { end } else { i + 1 };
     }
     out.push_str(&s[last..]);
     out
@@ -516,6 +519,18 @@ fn redact_key_values(s: &str) -> String {
                     while j < b.len() && (b[j] == b' ' || b[j] == b'\t') {
                         j += 1;
                     }
+                    // A value on the next line still belongs to the key: cross one line break
+                    // (CRLF counts as one) plus spaces/tabs. Form feed is not crossed.
+                    if j < b.len() && (b[j] == b'\r' || b[j] == b'\n') {
+                        if b[j] == b'\r' && b.get(j + 1) == Some(&b'\n') {
+                            j += 2;
+                        } else {
+                            j += 1;
+                        }
+                        while j < b.len() && (b[j] == b' ' || b[j] == b'\t') {
+                            j += 1;
+                        }
+                    }
                     let val_start = j;
                     if key.eq_ignore_ascii_case("authorization") {
                         // Authorization carries a scheme plus credential: mask the rest of the
@@ -531,7 +546,10 @@ fn redact_key_values(s: &str) -> String {
                                 while j < b.len() && (b[j] == b' ' || b[j] == b'\t') {
                                     j += 1;
                                 }
-                                if j >= b.len() || b[j] == b'\n' {
+                                // Any whitespace ends the line for this loop (CR, form feed);
+                                // the token scan below also stops on whitespace, so without
+                                // this the loop could spin on an empty token.
+                                if j >= b.len() || b[j].is_ascii_whitespace() {
                                     break;
                                 }
                                 let tok_start = j;
@@ -1455,11 +1473,35 @@ mod tests {
     }
 
     #[test]
-    fn redact_update_text_key_value_skip_stops_at_newline() {
-        let out = redact_update_text("Authorization:\nfoo=bar", None);
-        assert!(out.contains("foo=bar"));
-        let out = redact_update_text("password:\nfoo=bar", None);
-        assert!(out.contains("foo=bar"));
+    fn redact_update_text_terminates_on_crlf_after_redacted_bearer() {
+        let out = redact_update_text("Authorization: Bearer [REDACTED]\r\nnext", None);
+        assert!(out.contains("Bearer [REDACTED]"));
+        assert!(out.contains("next"));
+        let out = redact_update_text("Authorization: Bearer [REDACTED]\x0cnext", None);
+        assert!(out.contains("Bearer [REDACTED]"));
+        assert!(out.contains("next"));
+    }
+
+    #[test]
+    fn redact_update_text_masks_value_on_next_line() {
+        let out = redact_update_text("password:\nhunter2", None);
+        assert_eq!(out, "password=[REDACTED]");
+        let out = redact_update_text("Authorization:\r\n Basic x", None);
+        assert!(out.contains("Authorization=[REDACTED]"));
+        assert!(!out.contains("Basic"));
+        assert!(!out.contains(" x"));
+    }
+
+    #[test]
+    fn redact_update_text_masks_url_userinfo_and_fragment() {
+        let out = redact_update_text("https://user:pass@host/path", None);
+        assert_eq!(out, "https://[REDACTED]@host/path");
+        assert!(!out.contains("pass"));
+        let out = redact_update_text("https://host/path#token", None);
+        assert_eq!(out, "https://host/path#[REDACTED]");
+        assert!(!out.contains("token"));
+        let out = redact_update_text("see https://user:pass@host/p?a=1#frag now", None);
+        assert_eq!(out, "see https://[REDACTED]@host/p?[REDACTED] now");
     }
 
     #[test]
