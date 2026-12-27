@@ -44,8 +44,6 @@ _KEY_TO_ALPHANUMERIC: dict[tuple[str, KeyScale], str] = {
     ("E", KeyScale.MAJOR): "12B",
 }
 
-_ALPHANUMERIC_TO_KEY: dict[str, tuple[str, KeyScale]] = {v: k for k, v in _KEY_TO_ALPHANUMERIC.items()}
-
 _KEY_TO_CLASSIC: dict[tuple[str, KeyScale], str] = {
     ("Ab", KeyScale.MINOR): "Abm",
     ("Eb", KeyScale.MINOR): "Ebm",
@@ -78,9 +76,6 @@ _CLASSIC_TO_KEY: dict[str, tuple[str, KeyScale]] = {v: k for k, v in _KEY_TO_CLA
 
 def _normalize_key_input(key: str) -> str:
     key_clean = key.replace(" ", "").replace("sharp", "Sharp").replace("#", "Sharp")
-
-    if "b" in key_clean and "Sharp" not in key_clean:
-        return key_clean
 
     sharp_to_flat: dict[str, str] = {
         "CSharp": "Db",

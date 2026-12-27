@@ -9,10 +9,10 @@ from __future__ import annotations
 from pathlib import Path
 from types import SimpleNamespace
 
-from tidal_dl.helper.library_scanner import resolve_local_metadata as _resolve_local_metadata
 from tidal_dl.gui.api.search import _live_library_row, _serialize_track, _serialize_track_hits
 from tidal_dl.helper.library_db import LibraryDB
 from tidal_dl.helper.library_scanner import path_has_skipped_scan_dir
+from tidal_dl.helper.library_scanner import resolve_local_metadata as _resolve_local_metadata
 
 
 def _write_audio(path: Path) -> Path:
@@ -210,7 +210,6 @@ class TestRecycleSurfaces:
 
     def test_search_prefers_live_brisa_fria_over_recycle_twin(self, tmp_path, monkeypatch):
         from tidal_dl.gui.api import search as search_api
-        from tidal_dl.gui.api.search import _serialize_track
 
         library_dir = tmp_path / "Music"
         db = LibraryDB(tmp_path / "library.db")
@@ -265,7 +264,6 @@ class TestRecycleSurfaces:
         assert garden
         assert garden[0]["artist"] == "Harbor Lane"
         assert garden[0]["track_count"] == 2
-        assert garden[0]["artist"] != "Various Artists"
 
         from tidal_dl.helper.release_gallery import ReleaseGallery
 

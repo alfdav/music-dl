@@ -12,6 +12,9 @@ from tidal_dl.playlist_sync.unicode_norm import filesystem_spellings
 
 _DONE = {"done", "completed"}
 _FAILED = {"error", "failed", "cancelled"}
+# Terminal statuses that are neither done nor a hard failure — waiting on
+# them would just burn the whole 900s poll timeout.
+_TERMINAL_OTHER = {"skipped", "unavailable", "interrupted"}
 
 
 class DownloadClient(Protocol):
@@ -101,6 +104,11 @@ class JobServiceDownloader:
                         status="failed",
                         error=None if row.get("error") is None else str(row.get("error")),
                         http_status=_http_from_error(row.get("error")),
+                    )
+                if status in _TERMINAL_OTHER:
+                    return DownloadResult(
+                        status="failed",
+                        error=f"download job ended as {status}",
                     )
             if time.monotonic() >= deadline:
                 return DownloadResult(status="failed", error="timeout")

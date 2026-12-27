@@ -168,6 +168,8 @@ class TestPoisonedRecovery:
         tidal.session.load_oauth_session.return_value = True
 
         assert tidal.login_token() is True
+        tidal.session.load_oauth_session.assert_called_once_with("Bearer", "access", "", None, is_pkce=False)
+        assert tidal.session_mode is SessionMode.POISONED
 
     def test_logout_resets_poisoned_to_normal(self, tidal):
         self._poison(tidal)

@@ -9,7 +9,6 @@ from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 
-
 SEMVER_RE = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$")
 VERSION_ASSIGNMENT_RE = re.compile(r'(?m)^(version\s*=\s*)"([^"]+)"')
 CARGO_LOCK_VERSION_RE = re.compile(
@@ -115,13 +114,11 @@ def update_changelog(path: Path, version: str, release_date: date) -> None:
     text = path.read_text(encoding="utf-8")
     if not UNRELEASED_RE.search(text):
         raise ValueError("No '## Unreleased' section found in updatelog.md")
-    updated, count = UNRELEASED_RE.subn(
+    updated, _ = UNRELEASED_RE.subn(
         f"## v{version} ({release_date.isoformat()})",
         text,
         count=1,
     )
-    if count != 1:
-        raise ValueError("Could not update updatelog.md")
     path.write_text(updated, encoding="utf-8")
 
 
@@ -159,7 +156,7 @@ def set_release_version(
         raise ValueError(f"Local tag already exists: v{version}")
 
     files = release_files(root)
-    release_date = release_date or date.today()
+    release_date = release_date or date.today()  # noqa: DTZ011
     ensure_changelog_has_unreleased(files.changelog)
     replace_toml_version(files.pyproject, version)
     replace_toml_version(files.cargo_toml, version)
@@ -193,12 +190,6 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def parse_release_date(value: str | None) -> date | None:
-    if value is None:
-        return None
-    return date.fromisoformat(value)
-
-
 def main() -> None:
     parser = build_parser()
     args = parser.parse_args()
@@ -218,7 +209,7 @@ def main() -> None:
         set_release_version(
             root,
             version,
-            release_date=parse_release_date(args.date),
+            release_date=date.fromisoformat(args.date) if args.date else None,
             lock=not args.no_lock,
         )
     except ValueError as exc:

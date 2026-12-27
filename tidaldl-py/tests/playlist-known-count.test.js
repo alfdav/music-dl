@@ -102,9 +102,6 @@ function createH(onText) {
     const text = propsCopy.textContent;
     delete propsCopy.textContent;
     Object.assign(node, propsCopy);
-    if (!node.classList || typeof node.classList.add !== 'function') {
-      node.classList = classListFor(node);
-    }
     if (text != null) {
       if (onText && String(node.className || '').includes('album-detail-sub')) {
         node._onText = onText;
@@ -197,6 +194,9 @@ function loadPlaylistUi(hooks) {
     removeEventListener() {},
   };
   const noop = () => {};
+  // The playlist slice references the shared download-icon const declared at
+  // the top of views.js; pull its literal so the harness matches production.
+  const dlIconSvg = viewsSource.match(/const DL_ICON_SVG = ('[^']*');/)[1];
   const ui = new Function(
     'h', 'textEl', 'svgIcon', 'ICONS', 'document', 'location', 'state', 'viewEl', 'navItems',
     'api', 'toast', 'btnShuffle', 'queuePanel', 'renderTrackHeader', 'renderTrackRow', 'breadcrumb',
@@ -213,6 +213,7 @@ let _lastNavHash = '';
 const _viewState = {};
 const _navStack = [];
 const _playlistMeta = {};
+const DL_ICON_SVG = ${dlIconSvg};
 let _queueEntrySeq = 0;
 ${nav}
 ${navAndNavigate}
@@ -283,9 +284,7 @@ describe('playlist known count is per playlist', () => {
     expect(spacerPx(ui.viewEl)).toBe(555 * ROW_PX);
   });
 
-  test('a playing playlist does not size the playlist you leave', async () => {
-    const aTotal = 555;
-    const bTotal = 120;
+  function loadPlayingSiblingUi(aTotal, bTotal) {
     let ui;
     let left = false;
     ui = loadPlaylistUi({
@@ -304,6 +303,13 @@ describe('playlist known count is per playlist', () => {
       },
     });
     openKnownPlaylist(ui, 'a', aTotal);
+    return ui;
+  }
+
+  test('a playing playlist does not size the playlist you leave', async () => {
+    const aTotal = 555;
+    const bTotal = 120;
+    const ui = loadPlayingSiblingUi(aTotal, bTotal);
     expect(spacerPx(ui.viewEl)).toBe(aTotal * ROW_PX);
     ui.fulfill('a', 0, aTotal, 50);
     await flush();
@@ -325,24 +331,7 @@ describe('playlist known count is per playlist', () => {
   test('a smaller playing playlist does not shrink the other spacer', async () => {
     const aTotal = 120;
     const bTotal = 555;
-    let ui;
-    let left = false;
-    ui = loadPlaylistUi({
-      queuePanel: { classList: { contains: () => true } },
-      renderQueue() {
-        if (ui.openedB) return;
-        ui.openedB = true;
-        openKnownPlaylist(ui, 'b', bTotal);
-      },
-      onCountText(value) {
-        if (left) return;
-        if (!ui || ui.state.view !== 'playlist:b') return;
-        if (value !== aTotal + ' tracks') return;
-        left = true;
-        ui.navigate('playlists');
-      },
-    });
-    openKnownPlaylist(ui, 'a', aTotal);
+    const ui = loadPlayingSiblingUi(aTotal, bTotal);
     ui.fulfill('a', 0, aTotal, 50);
     await flush();
     ui.viewEl.querySelector('.album-play-btn').click();

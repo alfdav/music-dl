@@ -23,8 +23,8 @@ def _parallel_extract_both(parties: int, calls: list[str]):
 
 
 def _assert_rows_have_waveform(db: LibraryDB, paths: list[Path]) -> None:
-    expected = peaks_to_json([0.5, 1.0])
-    expected_hires = peaks_to_json([0.25, 0.5])
+    expected = "[0.5,1.0]"
+    expected_hires = "[0.25,0.5]"
     for path in paths:
         row = db.get(str(path))
         assert row is not None

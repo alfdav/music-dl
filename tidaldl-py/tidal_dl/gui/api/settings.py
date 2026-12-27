@@ -28,7 +28,7 @@ def _edition_scorer_status() -> str:
 
         status = scorer_status()
         return status if status in {"ready", "missing", "n/a"} else "n/a"
-    except Exception:
+    except Exception:  # noqa: BLE001
         return "n/a"
 
 
@@ -188,7 +188,7 @@ def keep_tidal_session_alive(
         if not callable(ensure):
             return False
         return bool(ensure(refresh_window_sec=refresh_window_sec))
-    except Exception:
+    except Exception:  # noqa: BLE001
         return False
 
 
@@ -258,7 +258,7 @@ def refresh_session(
                 return REFRESH_FAILED
             _arm_refresh_backoff(REFRESH_REJECTED)
             return REFRESH_REJECTED
-        except Exception:
+        except Exception:  # noqa: BLE001
             _arm_refresh_backoff(REFRESH_FAILED)
             return REFRESH_FAILED
     token_refresh = getattr(getattr(tidal, "session", None), "token_refresh", None)
@@ -274,7 +274,7 @@ def refresh_session(
             persist()
         _clear_refresh_backoff()
         return REFRESH_OK
-    except Exception:
+    except Exception:  # noqa: BLE001
         _arm_refresh_backoff(REFRESH_FAILED)
         return REFRESH_FAILED
 
@@ -286,20 +286,10 @@ def _revive_from_refresh_token(tidal: Tidal, refresh_window_sec: int = TOKEN_KEE
 def ensure_tidal_logged_in(tidal: Tidal) -> bool:
     """Refresh once if needed, then re-check login. Never wipes tokens."""
     session = getattr(tidal, "session", None)
-    check = getattr(session, "check_login", None)
-    if callable(check):
-        try:
-            if check():
-                return True
-        except Exception:
-            pass
+    if _session_logged_in(session):
+        return True
     keep_tidal_session_alive(tidal)
-    if callable(check):
-        try:
-            return bool(check())
-        except Exception:
-            return False
-    return False
+    return _session_logged_in(session)
 
 
 def _session_logged_in(session) -> bool:
@@ -308,13 +298,11 @@ def _session_logged_in(session) -> bool:
         return False
     try:
         return bool(check())
-    except Exception:
+    except Exception:  # noqa: BLE001
         return False
 
 
 def _is_tidal_unauthorized(exc: BaseException) -> bool:
-    if isinstance(exc, HTTPException) and exc.status_code == 401:
-        return True
     status = getattr(exc, "status_code", None)
     response = getattr(exc, "response", None)
     if status is None and response is not None:
@@ -369,7 +357,7 @@ def _restore_session_after_refresh(tidal: Tidal) -> bool:
     if callable(reload):
         try:
             return bool(reload())
-        except Exception:
+        except Exception:  # noqa: BLE001
             return False
     session = getattr(tidal, "session", None)
     load = getattr(session, "load_oauth_session", None)
@@ -383,7 +371,7 @@ def _restore_session_after_refresh(tidal: Tidal) -> bool:
             getattr(data, "refresh_token", None) or "",
             getattr(data, "expiry_time", None),
         )
-    except Exception:
+    except Exception:  # noqa: BLE001
         return False
     if loaded is False:
         return False
@@ -437,7 +425,7 @@ def require_tidal_session():
 
 
 @router.get("/auth/status")
-def auth_status(tidal: Tidal = Depends(get_tidal_instance)) -> dict:
+def auth_status(tidal: Tidal = Depends(get_tidal_instance)) -> dict:  # noqa: B008
     """Return OAuth state from local tokens, refreshing when a refresh_token can revive."""
     return _local_auth_status(tidal)
 
@@ -503,12 +491,8 @@ def _local_auth_status(tidal: Tidal) -> dict:
     if expiry_time is None:
         return _auth_status_payload(False, username, "unavailable")
     if not access_token:
-        if refresh_token and revive_outcome == REFRESH_REJECTED:
-            return _auth_status_payload(False, username, "needs_attention")
         return _auth_status_payload(False, username, "expired" if refresh_token else "not_configured")
     if expired:
-        if refresh_token and revive_outcome == REFRESH_REJECTED:
-            return _auth_status_payload(False, username, "needs_attention")
         return _auth_status_payload(False, username, "expired")
 
     user = getattr(tidal.session, "user", None)
@@ -602,7 +586,7 @@ def _wait_for_login(tidal: Tidal, future, generation: int) -> None:
     except TimeoutError:
         _set_login_state(LoginState.TIMEOUT.value, generation=generation)
         return
-    except Exception:
+    except Exception:  # noqa: BLE001
         _set_login_state(LoginState.FAILED.value, generation=generation)
         return
 
@@ -611,7 +595,7 @@ def _wait_for_login(tidal: Tidal, future, generation: int) -> None:
             return
         try:
             status = LoginState.SUCCESS.value if tidal.login_finalize() else LoginState.FAILED.value
-        except Exception:
+        except Exception:  # noqa: BLE001
             status = LoginState.FAILED.value
         _set_login_state(status, generation=generation)
 
@@ -629,8 +613,8 @@ class AuthLoginRequest(BaseModel):
 
 
 @router.post("/auth/login")
-def auth_login(  # noqa: B008
-    tidal: Tidal = Depends(get_tidal_instance),
+def auth_login(
+    tidal: Tidal = Depends(get_tidal_instance),  # noqa: B008
     payload: AuthLoginRequest | None = None,
     confirm: bool = False,
 ) -> dict:
@@ -657,7 +641,7 @@ def auth_login(  # noqa: B008
             try:
                 if tidal.session.check_login():
                     return _mark_already_logged_in(tidal)
-            except Exception:
+            except Exception:  # noqa: BLE001, S110
                 pass
 
         if _login_state.get("status") == LoginState.PENDING.value:
@@ -700,10 +684,7 @@ def auth_keepalive() -> dict:
     Sidecar startup and a server interval call the same helper so a closed UI
     still keeps the session. Older clients may POST this endpoint directly.
     """
-    try:
-        return {"refreshed": keep_tidal_session_alive()}
-    except Exception:
-        return {"refreshed": False, "reason": "refresh_error"}
+    return {"refreshed": keep_tidal_session_alive()}
 
 
 @router.get("/auth/login/status")
@@ -714,7 +695,7 @@ def auth_login_status() -> dict:
 
 
 @router.get("/auth/account")
-def auth_account(tidal: Tidal = Depends(get_tidal_instance)) -> dict:
+def auth_account(tidal: Tidal = Depends(get_tidal_instance)) -> dict:  # noqa: B008
     """Refresh the cached Tidal account quality. Status stays local-only."""
     status = _local_auth_status(tidal)
     if not status["logged_in"]:
@@ -726,7 +707,7 @@ def auth_account(tidal: Tidal = Depends(get_tidal_instance)) -> dict:
 
 
 @router.post("/auth/reset")
-def auth_reset(tidal: Tidal = Depends(get_tidal_instance)) -> dict:
+def auth_reset(tidal: Tidal = Depends(get_tidal_instance)) -> dict:  # noqa: B008
     """Remove local OAuth credentials without starting a provider request."""
     with _login_lock:
         # Checked under the lock so a refresh started by a login or status
@@ -757,7 +738,7 @@ def hifi_status() -> dict:
         client = HiFiApiClient(timeout=5)
         live = client.live_instances()
         return {"alive": len(live), "instances": live, "configured": client.instances}
-    except Exception:
+    except Exception:  # noqa: BLE001
         return {"alive": 0, "instances": [], "configured": []}
 
 
@@ -822,7 +803,7 @@ def browse_directory() -> dict:
         if system == "Darwin":
             result = subprocess.run(
                 ["osascript", "-e", 'POSIX path of (choose folder with prompt "Select download directory")'],
-                capture_output=True, text=True, timeout=120,
+                capture_output=True, text=True, timeout=120, check=False,
             )
             if result.returncode == 0 and result.stdout.strip():
                 path = result.stdout.strip().rstrip("/")

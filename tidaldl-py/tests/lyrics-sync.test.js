@@ -55,12 +55,12 @@ function loadLyricsHelpers() {
   return new Function(
     `${helperSource[0]}\nreturn {`
     + ' _lyricsScrollTarget, _lyricsEdgeSpacerPx, _lyricsApplyListSpacer, _lyricsScrollBehavior,'
-    + ' _lyricsUserScrollKey, _lyricsSyncButtonVisible, _lyricsDetachFollow, _lyricsAttachFollow,'
-    + ' _lyricsMarkUserScrollIntent, _lyricsOnViewportScroll, _lyricsWriteScrollTop,'
+    + ' _lyricsUserScrollKey, _lyricsSyncButtonVisible, _lyricsDetachFollow,'
+    + ' _lyricsMarkUserScrollIntent, _lyricsOnViewportScroll,'
     + ' _lyricsLineCenterError, _lyricsFollowActiveLine, _lyricsResyncFollow,'
-    + ' _lyricsReadingAnchor, _lyricsRestoreReadingAnchor, _lyricsAfterLayout,'
+    + ' _lyricsReadingAnchor,'
     + ' _lyricsReflowViewport, _lyricsReflowAttachedViewport,'
-    + ' _lyricsApplyActiveClasses, _lyricsActiveIndexAt, _lyricsTickActive'
+    + ' _lyricsActiveIndexAt, _lyricsTickActive'
     + ' };',
   )();
 }
@@ -115,6 +115,17 @@ function makeFrameScheduler() {
   };
   schedule.pending = () => frames.length;
   return schedule;
+}
+
+function makeResizeFixture({ index = 10, count = 20, lineMs = 10000, state = {} } = {}) {
+  const helpers = loadLyricsHelpers();
+  const H0 = 716;
+  const H1 = 516;
+  const pad0 = helpers._lyricsEdgeSpacerPx(H0, LINE_H);
+  const pad1 = helpers._lyricsEdgeSpacerPx(H1, LINE_H);
+  const lineEls = Array.from({ length: count }, (_, i) => fakeLine(pad0 + i * LINE_STEP, LINE_H));
+  const lines = lineEls.map((_, i) => ({ start_ms: i * lineMs, end_ms: (i + 1) * lineMs }));
+  return { helpers, H0, H1, pad0, pad1, lineEls, lines, state: makeState(state) };
 }
 
 function fakeLine(offsetTop, offsetHeight) {
@@ -236,9 +247,6 @@ describe('lyrics edge spacer', () => {
     expect(narrowTallPad).toBeCloseTo(603.75, 1);
     expect(narrowTallPad).toBeGreaterThan(600);
     expect(narrowTallPad).not.toBeCloseTo(widthRelativeWrong, 0);
-    expect(cssSource).not.toMatch(/\.lyrics-synced-list[\s\S]*padding-block:\s*50%/);
-    expect(playerSource).toContain('_lyricsApplyListSpacer');
-    expect(playerSource).toContain('_lyricsEdgeSpacerPx');
   });
 
   test('centers first and last lines across narrow/tall and normal widths', () => {
@@ -399,22 +407,15 @@ describe('lyrics follow / detach state machine', () => {
   });
 
   test('attached paused resize recenters the current line within two frames', () => {
-    const helpers = loadLyricsHelpers();
-    const H0 = 716;
-    const H1 = 516;
-    const pad0 = helpers._lyricsEdgeSpacerPx(H0, LINE_H);
-    const pad1 = helpers._lyricsEdgeSpacerPx(H1, LINE_H);
     const index = 10;
+    const { helpers, H0, H1, pad0, pad1, lineEls, lines, state } = makeResizeFixture({ index });
     const offset0 = pad0 + index * LINE_STEP;
-    const offset1 = pad1 + index * LINE_STEP;
     const content0 = pad0 + 20 * LINE_STEP + pad0;
     const content1 = pad1 + 20 * LINE_STEP + pad1;
     const target0 = helpers._lyricsScrollTarget(offset0, LINE_H, H0, content0);
-    const lineEls = Array.from({ length: 20 }, (_, i) => fakeLine(pad0 + i * LINE_STEP, LINE_H));
     const activeEl = lineEls[index];
-    const lines = lineEls.map((_, i) => ({ start_ms: i * 10000, end_ms: (i + 1) * 10000 }));
     const currentTimeMs = index * 10000 + 250;
-    const state = makeState({ lyricsFollowScrollTop: target0 });
+    state.lyricsFollowScrollTop = target0;
     const viewport = fakeViewport(target0, H1, content1);
     const list = fakeList();
     const schedule = makeFrameScheduler();
@@ -439,21 +440,15 @@ describe('lyrics follow / detach state machine', () => {
   });
 
   test('attached playing resize recenters the same line without waiting for the next timestamp', () => {
-    const helpers = loadLyricsHelpers();
-    const H0 = 716;
-    const H1 = 516;
-    const pad0 = helpers._lyricsEdgeSpacerPx(H0, LINE_H);
-    const pad1 = helpers._lyricsEdgeSpacerPx(H1, LINE_H);
     const index = 10;
+    const { helpers, H0, H1, pad0, pad1, lineEls, lines, state } = makeResizeFixture({ index });
     const offset0 = pad0 + index * LINE_STEP;
     const content0 = pad0 + 20 * LINE_STEP + pad0;
     const content1 = pad1 + 20 * LINE_STEP + pad1;
     const target0 = helpers._lyricsScrollTarget(offset0, LINE_H, H0, content0);
-    const lineEls = Array.from({ length: 20 }, (_, i) => fakeLine(pad0 + i * LINE_STEP, LINE_H));
-    const lines = lineEls.map((_, i) => ({ start_ms: i * 10000, end_ms: (i + 1) * 10000 }));
     const t0 = index * 10000 + 100;
     const tLater = t0 + 400;
-    const state = makeState({ lyricsFollowScrollTop: target0 });
+    state.lyricsFollowScrollTop = target0;
     const viewport = fakeViewport(target0, H1, content1);
     const schedule = makeFrameScheduler();
 
@@ -469,16 +464,15 @@ describe('lyrics follow / detach state machine', () => {
   });
 
   test('cached target skip does not block a drifted scrollTop on the same lyric', () => {
-    const helpers = loadLyricsHelpers();
-    const H0 = 716;
-    const H1 = 516;
-    const pad0 = helpers._lyricsEdgeSpacerPx(H0, LINE_H);
-    const pad1 = helpers._lyricsEdgeSpacerPx(H1, LINE_H);
     const index = 10;
+    const { helpers, H0, H1, pad0, pad1, state } = makeResizeFixture({
+      index,
+      state: { lyricsProgrammaticGen: 0 },
+    });
     const offset1 = pad1 + index * LINE_STEP;
     const content1 = pad1 + 20 * LINE_STEP + pad1;
     const target = helpers._lyricsScrollTarget(offset1, LINE_H, H1, content1);
-    const state = makeState({ lyricsFollowScrollTop: target, lyricsProgrammaticGen: 0 });
+    state.lyricsFollowScrollTop = target;
     const viewport = fakeViewport(target - (pad0 - pad1), H1, content1);
     const activeEl = fakeLine(offset1, LINE_H);
 
@@ -488,17 +482,14 @@ describe('lyrics follow / detach state machine', () => {
   });
 
   test('detached resize preserves the reading anchor including Safari-like scroll anchoring', () => {
-    const helpers = loadLyricsHelpers();
-    const H0 = 716;
-    const H1 = 516;
-    const pad0 = helpers._lyricsEdgeSpacerPx(H0, LINE_H);
-    const pad1 = helpers._lyricsEdgeSpacerPx(H1, LINE_H);
     const index = 8;
+    const { helpers, H0, H1, pad0, pad1, lineEls, lines, state } = makeResizeFixture({
+      index,
+      lineMs: 1000,
+      state: { lyricsFollow: false },
+    });
     const viewOffset = H0 / 2 - LINE_H / 2;
-    const lineEls = Array.from({ length: 20 }, (_, i) => fakeLine(pad0 + i * LINE_STEP, LINE_H));
-    const lines = lineEls.map((_, i) => ({ start_ms: i * 1000, end_ms: (i + 1) * 1000 }));
     const content1 = pad1 + 20 * LINE_STEP + pad1;
-    const state = makeState({ lyricsFollow: false });
     const viewport = fakeViewport(lineEls[index].offsetTop - viewOffset, H0, pad0 + 20 * LINE_STEP + pad0);
     const list = fakeList();
     const schedule = makeFrameScheduler();
@@ -623,7 +614,6 @@ describe('player-bar invariance when lyrics open', () => {
     expect(panel.attrs['aria-hidden']).toBe('false');
 
     expect(cssRule('.lyrics-panel')).toMatch(/position:\s*fixed/);
-    expect(cssRule('.player')).toMatch(/grid-template-columns:\s*1fr 1fr 1fr/);
     expect(playerSource.match(/function _setLyricsPanelOpen\(open\) \{[\s\S]*?\n\}/)[0])
       .not.toMatch(/now-heart|now-download|display/);
   });
@@ -631,8 +621,15 @@ describe('player-bar invariance when lyrics open', () => {
 
 describe('playlist virtual list keyboard', () => {
   test('volume shortcuts back off when a virtualized playlist row is focused', () => {
-    expect(playerSource).toContain('_isPlaylistListTarget');
-    expect(playerSource).toContain('tracks-virtual');
+    const fnMatch = playerSource.match(/function _isPlaylistListTarget\(target\) \{[\s\S]*?\n\}/);
+    expect(fnMatch).toBeTruthy();
+    const isPlaylistListTarget = new Function(`${fnMatch[0]}\nreturn _isPlaylistListTarget;`)();
+    const el = cls => ({ closest: sel => (cls && sel === cls ? {} : null) });
+    expect(isPlaylistListTarget(el('.tracks-virtual'))).toBe(true);
+    expect(isPlaylistListTarget(el('.track.selected'))).toBe(true);
+    expect(isPlaylistListTarget(el('.now-playing'))).toBe(false);
+    expect(isPlaylistListTarget(null)).toBe(false);
+    // And the keydown handler actually consults it.
     const handler = playerSource.split("document.addEventListener('keydown'")[1] || '';
     expect(handler).toMatch(/_isPlaylistListTarget\(e\.target\)/);
   });

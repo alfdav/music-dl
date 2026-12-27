@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from tidal_dl.playlist_sync.models import Track
-from tidal_dl.playlist_sync.status import LEDGER_STATUS_VALUES, LedgerStatus
+from tidal_dl.playlist_sync.status import LedgerStatus
 from tidal_dl.playlist_sync.unicode_norm import nfc_path
 
 _TRACKS_DDL = """CREATE TABLE IF NOT EXISTS tracks (
@@ -235,8 +235,8 @@ class Ledger:
         plex_rating_key: str | None = None,
         local_path: str | None = None,
     ) -> None:
-        if not isinstance(status, LedgerStatus) or status.value not in LEDGER_STATUS_VALUES:
-            raise ValueError(f"unknown playlist sync status: {status}")
+        if not isinstance(status, LedgerStatus):
+            raise ValueError(f"unknown playlist sync status: {status}")  # noqa: TRY004
 
         def run() -> None:
             self._set_status_locked(
@@ -434,24 +434,7 @@ class Ledger:
         self._write(run)
         return claimed
 
-    def increment_downloads(self, day: str) -> int:
-        new_count = 0
 
-        def run() -> None:
-            nonlocal new_count
-            self._conn.execute(
-                """INSERT INTO daily_downloads (day, count) VALUES (?, 1)
-                   ON CONFLICT(day) DO UPDATE SET count = count + 1""",
-                (day,),
-            )
-            row = self._conn.execute(
-                "SELECT count FROM daily_downloads WHERE day = ?",
-                (day,),
-            ).fetchone()
-            new_count = int(row["count"])
-
-        self._write(run)
-        return new_count
 
 
 def _track_values(track: Track, name_norm: str, seen_at: str) -> tuple[Any, ...]:

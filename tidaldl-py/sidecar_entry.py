@@ -18,7 +18,6 @@ def _frozen_env_setup() -> None:
     """Configure environment for PyInstaller frozen mode on macOS."""
     if not getattr(sys, "frozen", False):
         return
-    import os
 
     # SSL: certifi hook was removed from pyinstaller-hooks-contrib.
     # Finder-launched apps don't inherit shell env vars.

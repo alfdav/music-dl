@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 from tidal_dl.gui.lyrics_local import empty_lyrics_payload, lyrics_payload_from_tidal, read_local_lyrics
 from tidal_dl.helper.cache import TTLCache
@@ -65,7 +66,7 @@ def lyrics_obj_from_track(track: Any, session: Any = None) -> Any:
         return obj
     try:
         oauth_track = session.track(str(track_id))
-    except Exception:
+    except Exception:  # noqa: BLE001
         return obj
     oauth_fn = getattr(oauth_track, "lyrics", None)
     oauth_obj = oauth_fn() if callable(oauth_fn) else oauth_fn
@@ -93,8 +94,6 @@ def _search_track_id_by_isrc(
             track_isrc = str(getattr(track, "isrc", "") or "").strip().upper()
             if track_isrc == target and getattr(track, "id", None) is not None:
                 return int(track.id)
-    except TidalLyricsError:
-        raise
     except Exception as exc:
         raise TidalLyricsError("Could not resolve Tidal track") from exc
     return None
@@ -140,8 +139,6 @@ def fetch_tidal_lyrics(
             subtitles=getattr(lyrics_obj, "subtitles", "") or "",
             duration_ms=duration_ms,
         )
-    except TidalLyricsError:
-        raise
     except Exception as exc:
         raise TidalLyricsError("Could not load lyrics from Tidal") from exc
 

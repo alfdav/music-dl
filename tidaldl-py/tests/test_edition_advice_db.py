@@ -16,14 +16,16 @@ def db(tmp_path):
     d.close()
 
 
+def _table_names(conn):
+    return {
+        row[0]
+        for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
+    }
+
+
 class TestEditionAdviceSchema:
     def test_table_exists_after_open(self, db):
-        names = {
-            row[0]
-            for row in db._conn.execute(
-                "SELECT name FROM sqlite_master WHERE type='table'"
-            )
-        }
+        names = _table_names(db._conn)
         assert "edition_advice" in names
 
     def test_schema_version_is_current(self, db):
@@ -117,12 +119,7 @@ class TestEditionAdviceCrud:
         migrated = LibraryDB(db_path)
         migrated.open()
         try:
-            names = {
-                row[0]
-                for row in migrated._conn.execute(
-                    "SELECT name FROM sqlite_master WHERE type='table'"
-                )
-            }
+            names = _table_names(migrated._conn)
             version = migrated._conn.execute("PRAGMA user_version").fetchone()[0]
         finally:
             migrated.close()

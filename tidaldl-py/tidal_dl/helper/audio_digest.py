@@ -68,13 +68,11 @@ def _id3v2_end(handle: IO[bytes], file_size: int, start: int = 0) -> int | None:
     when a tag header is present but malformed or truncated.
     """
     pos = start
-    saw_id3 = False
     while pos + 10 <= file_size:
         handle.seek(pos, os.SEEK_SET)
         hdr = handle.read(10)
         if len(hdr) < 10 or hdr[:3] != b"ID3":
             break
-        saw_id3 = True
         major, minor, flags = hdr[3], hdr[4], hdr[5]
         size_bytes = hdr[6:10]
         if major == 0xFF or minor == 0xFF or any(b & 0x80 for b in size_bytes):
@@ -89,8 +87,6 @@ def _id3v2_end(handle: IO[bytes], file_size: int, start: int = 0) -> int | None:
         if pos + total > file_size:
             return None
         pos += total
-    if saw_id3 and pos > file_size:
-        return None
     return pos
 
 

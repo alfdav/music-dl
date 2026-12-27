@@ -18,7 +18,6 @@ from tidal_dl.helper.redact import LogRedactingFilter
 
 LOG_DIR_NAME = "logs"
 SERVER_LOG_FILE = "music-dl.log"
-DESKTOP_LOG_FILE = "music-dl-desktop.log"
 MAX_LOG_BYTES = 1024 * 1024
 MAX_LOG_FILES = 3
 

@@ -90,6 +90,7 @@ def create_app(
         app.state.library_index = library_index
 
         app.state.source_restore_attempted = False
+        app.state.source_restore_done = False
         app.state.source_restored = False
         app.state.source_restore_error = None
         app.state.daemon_meta = app.state.daemon_meta.with_status("ready")
@@ -121,6 +122,10 @@ def create_app(
             except Exception as exc:  # noqa: BLE001
                 app.state.source_restore_attempted = True
                 app.state.source_restore_error = str(exc)
+            finally:
+                # Set only after resolve_source/token_persist finished, so
+                # waiters cannot race a still-running restore thread.
+                app.state.source_restore_done = True
 
         after_ready: list[threading.Thread] = []
         shutting_down = threading.Event()

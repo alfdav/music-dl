@@ -39,24 +39,24 @@ def _seed_library_db(base_dir: Path) -> None:
     db.close()
 
 
-def _reset_db_cache(module) -> None:
+def _reset_db_cache() -> None:
     shared_db_service.invalidate_library_db()
 
 
 def _concurrent_get_db_error(module, query, attempts: int = 12):
     for _ in range(attempts):
-        _reset_db_cache(module)
+        _reset_db_cache()
         barrier = threading.Barrier(2)
         errors: list[BaseException] = []
 
         def worker() -> None:
             try:
-                barrier.wait(timeout=5)
-                getter = getattr(module, "library_db", None) or module.get_library_db
+                barrier.wait(timeout=5)  # noqa: B023 - used within this loop iteration only
+                getter = module.library_db
                 db = getter()
                 query(db)
-            except BaseException as exc:  # pragma: no cover - failure path only
-                errors.append(exc)
+            except BaseException as exc:  # noqa: BLE001 - pragma: no cover - failure path only
+                errors.append(exc)  # noqa: B023 - used within this loop iteration only
 
         left = threading.Thread(target=worker)
         right = threading.Thread(target=worker)
@@ -107,7 +107,7 @@ def test_shared_gui_db_service_is_thread_safe(tmp_path, monkeypatch):
 def test_library_api_invalidation_reopens_other_threads_on_next_access(tmp_path, monkeypatch):
     monkeypatch.setattr(shared_db_service, "path_config_base", lambda: str(tmp_path))
     _seed_library_db(tmp_path)
-    _reset_db_cache(library_api)
+    _reset_db_cache()
 
     first = library_api.library_db()
 

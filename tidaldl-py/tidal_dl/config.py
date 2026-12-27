@@ -48,6 +48,20 @@ from tidal_dl.model.cfg import Token as ModelToken
 
 _console = RichConsole()
 
+# Login/session calls that may fail without leaving the app unusable.
+_SESSION_ERRORS = (
+    OSError,
+    TypeError,
+    ValueError,
+    RuntimeError,
+    KeyError,
+    AttributeError,
+    JSONDecodeError,
+    requests.RequestException,
+    TidalAPIError,
+    AuthenticationError,
+)
+
 _singleton_lock = Lock()
 _token_fresh_lock = RLock()
 _refresh_inflight = 0
@@ -237,10 +251,7 @@ class BaseConfig[ConfigModelT: JsonConfigModel]:
             )
             return None
 
-        try:
-            data = self._load_json(bak_raw)
-        except (JSONDecodeError, TypeError, ValueError):
-            return None
+        data = self._load_json(bak_raw)
 
         try:
             atomic_write_text(path, bak_raw if bak_raw.endswith("\n") else bak_raw + "\n", mode=0o600)
@@ -567,9 +578,6 @@ class Tidal(BaseConfig[ModelToken]):
             self.ensure_session_max_quality()
         return is_login
 
-    # ------------------------------------------------------------------
-    # API key management
-    # ------------------------------------------------------------------
 
     def refresh_api_keys(self, timeout: float | None = None) -> bool:
         """Refresh managed API keys and apply the first valid key."""
@@ -681,18 +689,7 @@ class Tidal(BaseConfig[ModelToken]):
                     expiry_time,
                     is_pkce=do_pkce,
                 )
-            except (
-                OSError,
-                TypeError,
-                ValueError,
-                RuntimeError,
-                KeyError,
-                AttributeError,
-                JSONDecodeError,
-                requests.RequestException,
-                TidalAPIError,
-                AuthenticationError,
-            ):
+            except _SESSION_ERRORS:
                 result = False
 
                 if not quiet:
@@ -737,18 +734,7 @@ class Tidal(BaseConfig[ModelToken]):
                 expiry_time,
                 is_pkce=self.is_pkce,
             )
-        except (
-            OSError,
-            TypeError,
-            ValueError,
-            RuntimeError,
-            KeyError,
-            AttributeError,
-            JSONDecodeError,
-            requests.RequestException,
-            TidalAPIError,
-            AuthenticationError,
-        ):
+        except _SESSION_ERRORS:
             return False
         if not loaded:
             return False
@@ -849,18 +835,7 @@ class Tidal(BaseConfig[ModelToken]):
             if quality:
                 self._save_account_quality(quality)
             return quality or cached
-        except (
-            OSError,
-            TypeError,
-            ValueError,
-            RuntimeError,
-            KeyError,
-            AttributeError,
-            JSONDecodeError,
-            requests.RequestException,
-            TidalAPIError,
-            AuthenticationError,
-        ):
+        except _SESSION_ERRORS:
             return cached
 
     def _ensure_token_fresh(self, refresh_window_sec: int = 300) -> bool:
@@ -924,18 +899,7 @@ class Tidal(BaseConfig[ModelToken]):
                         minutes_until_expiry=minutes_until_expiry,
                     )
                     return True
-                except (
-                    OSError,
-                    TypeError,
-                    ValueError,
-                    RuntimeError,
-                    KeyError,
-                    AttributeError,
-                    JSONDecodeError,
-                    requests.RequestException,
-                    TidalAPIError,
-                    AuthenticationError,
-                ) as exc:
+                except _SESSION_ERRORS as exc:
                     # tidalapi raises AuthenticationError for every non-200
                     # reply. A refused sign-in (e.g. invalid_grant) is dead;
                     # a Tidal server error stays transient.

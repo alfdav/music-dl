@@ -762,7 +762,6 @@ def test_stamp_track_clears_foreign_quality_when_restamp_misses():
     assert track.get("path") in (None, "")
     assert track.get("format") in (None, "")
     assert track.get("codec") in (None, "")
-    assert track.get("quality") != "FLAC"
     assert track.get("quality") == "LOSSLESS"
 
 

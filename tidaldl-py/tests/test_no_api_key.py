@@ -1,17 +1,6 @@
 """No-API-key tests for music-dl.
 
 All tests in this file can run without a TIDAL API key.
-
-Fixed failures (vs. prior run):
-  - test_decrypt_security_token: build a properly CBC-encrypted token so the
-    AES-CBC decryptor gets valid input (16-byte boundary).
-  - test_decrypt_file: pass pathlib.Path objects (not plain str) to match
-    the function signature of decrypt_file().
-  - test_settings_save: use ``settings.file_path`` (the real attribute) not
-    the non-existent ``settings.settings_path``.
-  - test_path_file_sanitize_*: Linux does not sanitize ``:`` in filenames; the
-    colon test is now marked ``skipif(not Windows)`` and platform-neutral tests
-    are provided instead.
 """
 
 import base64
@@ -50,10 +39,6 @@ from tidal_dl.model.cfg import (
     LEGACY_DEFAULT_FORMAT_PLAYLIST,
     _JsonDataclassMixin,
 )
-
-# ---------------------------------------------------------------------------
-# URL parsing
-# ---------------------------------------------------------------------------
 
 
 class TestURLParsing:
@@ -102,11 +87,6 @@ class TestURLParsing:
     def test_id_strips_query_string(self):
         url = "https://tidal.com/browse/track/12345678?u"
         assert get_tidal_media_id(url) == "12345678"
-
-
-# ---------------------------------------------------------------------------
-# AES decryption helpers
-# ---------------------------------------------------------------------------
 
 
 def _make_security_token(key: bytes, nonce: bytes) -> str:
@@ -202,11 +182,6 @@ class TestDecryption:
         assert dec_path.exists()
 
 
-# ---------------------------------------------------------------------------
-# Camelot key notation
-# ---------------------------------------------------------------------------
-
-
 class TestCamelot:
     """Camelot key notation — no network required."""
 
@@ -256,11 +231,6 @@ class TestCamelot:
         assert format_initial_key("C", "MAJOR", "invalid_format") == ""
 
 
-# ---------------------------------------------------------------------------
-# Settings / config
-# ---------------------------------------------------------------------------
-
-
 class TestSettings:
     """Settings singleton — no network required."""
 
@@ -273,8 +243,9 @@ class TestSettings:
 
         s = Settings()
         names = {item.name for item in fields(s.data)}
-        # 58 previous fields plus the Plex writer settings. The token is not one of them.
-        assert len(names) == 63
+        # 58 previous fields plus the Plex writer settings, minus the two
+        # removed rate-limit fields that nothing read. The token is not one of them.
+        assert len(names) == 61
         assert "scan_paths" in names
         assert "edition_advice_enabled" in names
         assert "edition_scorer_path" in names
@@ -374,11 +345,6 @@ class TestSettings:
         assert saved["format_playlist"] == DEFAULT_FORMAT_PLAYLIST
 
 
-# ---------------------------------------------------------------------------
-# Path helpers
-# ---------------------------------------------------------------------------
-
-
 class TestPathHelpers:
     """Path utilities — no network required."""
 
@@ -458,11 +424,6 @@ class TestPathHelpers:
         p = pathlib.Path("C:/tmp/Artist: Track.flac")
         result = path_file_sanitize(p)
         assert ":" not in result.name
-
-
-# ---------------------------------------------------------------------------
-# LibraryDB ISRC helpers
-# ---------------------------------------------------------------------------
 
 
 class TestLibraryDbIsrc:
@@ -573,11 +534,6 @@ class TestLibraryDbIsrc:
         reopened.close()
 
 
-# ---------------------------------------------------------------------------
-# playlist_populate consolidation
-# ---------------------------------------------------------------------------
-
-
 class TestPlaylistPopulate:
     """playlist_populate multi-dir M3U consolidation — no network."""
 
@@ -667,11 +623,6 @@ class TestPlaylistPopulate:
         assert track_lines[1].endswith("zzz.flac")
 
 
-# ---------------------------------------------------------------------------
-# Timestamp parsing (CLI helper)
-# ---------------------------------------------------------------------------
-
-
 class TestParseTimestamp:
     """parse_timestamp helper — no network required."""
 
@@ -704,11 +655,6 @@ class TestParseTimestamp:
 
         with pytest.raises(typer.BadParameter):
             parse_timestamp("not-a-timestamp")
-
-
-# ---------------------------------------------------------------------------
-# TTLCache
-# ---------------------------------------------------------------------------
 
 
 class TestTTLCache:
@@ -807,11 +753,6 @@ class TestTTLCache:
         assert c.size == 50
 
 
-# ---------------------------------------------------------------------------
-# PlaylistImporter (parse_file only — no network)
-# ---------------------------------------------------------------------------
-
-
 class TestPlaylistImporter:
     """PlaylistImporter.parse_file — no network, no TIDAL session."""
 
@@ -896,11 +837,6 @@ class TestPlaylistImporter:
         importer = self._make_importer()
         entries = importer.parse_file(f)
         assert entries[0].isrc == ""
-
-
-# ---------------------------------------------------------------------------
-# CLI smoke tests
-# ---------------------------------------------------------------------------
 
 
 class TestCLI:

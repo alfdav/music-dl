@@ -17,24 +17,14 @@ function loadDecisionHelpers() {
   return new Function(`${helperSource[0]}\nreturn { _setupMustBlock, _authStateNeedsExpiredBanner };`)();
 }
 
-function loadNowPlayingDownloadHidden() {
-  const helperSource = playerSource.match(
-    /function _hasLocalPlayAffordance\(track\) \{[\s\S]*?\n\}\n\nfunction _nowPlayingDownloadHidden\(track, audioSrc\) \{[\s\S]*?\n\}/,
-  );
-
-  if (!helperSource) throw new Error('now-playing download helper not found');
-
-  return new Function(`${helperSource[0]}\nreturn _nowPlayingDownloadHidden;`)();
-}
-
-function loadNowPlayingSource() {
+function loadNowPlayingHelpers() {
   const helperSource = playerSource.match(
     /function _hasLocalPlayAffordance\(track\) \{[\s\S]*?\n\}\n\nfunction _nowPlayingDownloadHidden\(track, audioSrc\) \{[\s\S]*?\n\}\n\nfunction _nowPlayingSource\(track, audioSrc\) \{[\s\S]*?\n\}/,
   );
 
-  if (!helperSource) throw new Error('now-playing source helper not found');
+  if (!helperSource) throw new Error('now-playing helpers not found');
 
-  return new Function(`${helperSource[0]}\nreturn _nowPlayingSource;`)();
+  return new Function(`${helperSource[0]}\nreturn { _nowPlayingDownloadHidden, _nowPlayingSource };`)();
 }
 
 function loadSearchRefreshHelper(state, document, doSearch) {
@@ -63,11 +53,37 @@ function _playableLocalPathForTest(track) {
   return loadPlayableLocalPath()(track);
 }
 
+function _currentTrackLocalPathForTest(track) {
+  return track?.local_path || track?.path || null;
+}
+
+function makeAudio() {
+  return {
+    src: '',
+    muted: false,
+    pause: () => {},
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    load: () => {},
+  };
+}
+
+function makeSessionStorage() {
+  const storage = new Map();
+  return {
+    storage,
+    api: {
+      getItem: key => storage.get(key) || null,
+      setItem: (key, value) => storage.set(key, value),
+      removeItem: key => storage.delete(key),
+    },
+  };
+}
+
 function loadPlayTrack(audio, state, opts = {}) {
   const functionSource = playerSource.split('function playTrack(track, startAt, source) {')[1]
     .split('\nfunction updateNowPlaying(track) {')[0];
 
-  if (!functionSource) throw new Error('playTrack function not found');
 
   const noop = () => {};
   return new Function(
@@ -90,14 +106,13 @@ function loadPlayTrack(audio, state, opts = {}) {
     'updatePlayerHeart',
     '_saveQueue',
     '_finishPlay',
-    `let _lastPlaybackTime = 0;\nfunction playTrack(track, startAt, source) {${functionSource}\nreturn playTrack;`,
-  )(audio, state, track => track?.local_path || track?.path || null, _playableLocalPathForTest, opts.resetPlayCount || noop, opts.playCountTrack || null, opts.cancelStorageWait || noop, opts.startStallWatch || noop, noop, noop, opts.updatePlayButton || noop, noop, noop, noop, noop, noop, noop, noop, opts.finishPlay || noop);
+    `let _lastPlaybackTime = 0;\nlet _pendingCanPlay = null;\nfunction playTrack(track, startAt, source) {${functionSource}\nreturn playTrack;`,
+  )(audio, state, _currentTrackLocalPathForTest, _playableLocalPathForTest, opts.resetPlayCount || noop, opts.playCountTrack || null, opts.cancelStorageWait || noop, opts.startStallWatch || noop, noop, noop, opts.updatePlayButton || noop, noop, noop, noop, noop, noop, noop, noop, opts.finishPlay || noop);
 }
 
 function loadPreloadNext(state) {
   const functionSource = playerSource.split('function _preloadNext() {')[1]
     .split('\n// Trigger preload')[0];
-  if (!functionSource) throw new Error('preload function not found');
 
   const preloadAudio = { src: '', load: () => {} };
   const preloadNext = new Function(
@@ -106,16 +121,16 @@ function loadPreloadNext(state) {
     '_currentTrackLocalPath',
     '_playableLocalPath',
     `let _preloadedSrc = '';\nfunction _preloadNext() {${functionSource}\nreturn _preloadNext;`,
-  )(state, preloadAudio, track => track?.local_path || track?.path || null, _playableLocalPathForTest);
+  )(state, preloadAudio, _currentTrackLocalPathForTest, _playableLocalPathForTest);
   return { preloadAudio, preloadNext };
 }
 
 function loadRestorePosition(state, savedPosition) {
   const functionSource = playerSource.split('function _restorePosition() {')[1]
     .split('\n// Save on pause')[0];
-  if (!functionSource) throw new Error('restore position function not found');
 
-  const audio = { src: '', addEventListener: () => {} };
+  const audio = { src: '', addEventListener: () => {},
+      removeEventListener: () => {}, };
   const restorePosition = new Function(
     'state', 'localStorage', '_trackKey', '_isResumePositionUsable',
     '_currentTrackLocalPath', '_playableLocalPath', 'audio', 'timeElapsed', 'formatTime',
@@ -126,7 +141,7 @@ function loadRestorePosition(state, savedPosition) {
     { getItem: () => JSON.stringify(savedPosition) },
     track => track.key,
     () => true,
-    track => track?.local_path || track?.path || null,
+    _currentTrackLocalPathForTest,
     _playableLocalPathForTest,
     audio,
     {},
@@ -166,7 +181,6 @@ function loadPlayButtonHandler(audio, state, playTrack, opts = {}) {
   const functionSource = playerSource.split('function _togglePlayback() {')[1]
     .split('\nbtnPlay.addEventListener')[0];
 
-  if (!functionSource) throw new Error('play button handler not found');
 
   return new Function(
     'audio',
@@ -337,7 +351,7 @@ function loadPlaybackStatusEvents(state, sessionStorage, refreshTidalStatus, ext
   const playTrack = extras.playTrack || (() => { throw new Error('remote failure must not auto-skip'); });
   const api = extras.api || (async () => ({ done: true, reconciling: false }));
   const fetchFn = extras.fetch || (async () => ({ status: 403 }));
-  const localPath = extras.localPath || (track => track?.local_path || track?.path || null);
+  const localPath = extras.localPath || _currentTrackLocalPathForTest;
   new Function(
     'audio',
     'state',
@@ -848,19 +862,19 @@ describe('desktop update message', () => {
 
 describe('now-playing download visibility', () => {
   test('hides Download for a local library track', () => {
-    const hidden = loadNowPlayingDownloadHidden();
+    const { _nowPlayingDownloadHidden: hidden } = loadNowPlayingHelpers();
 
     expect(hidden({ is_local: true, name: 'Paperlane' }, '')).toBe(true);
   });
 
   test('shows Download for a Tidal-only queue item', () => {
-    const hidden = loadNowPlayingDownloadHidden();
+    const { _nowPlayingDownloadHidden: hidden } = loadNowPlayingHelpers();
 
     expect(hidden({ id: 42, name: 'Paperlane', artist: 'Marlo, VINCE', is_local: false }, '/api/playback/stream/42')).toBe(false);
   });
 
   test('hides Download when a Tidal item is already stamped local', () => {
-    const hidden = loadNowPlayingDownloadHidden();
+    const { _nowPlayingDownloadHidden: hidden } = loadNowPlayingHelpers();
 
     expect(hidden({
       id: 42,
@@ -880,7 +894,7 @@ describe('now-playing download visibility', () => {
   });
 
   test('hides Download when audio is already a local playback URL', () => {
-    const hidden = loadNowPlayingDownloadHidden();
+    const { _nowPlayingDownloadHidden: hidden } = loadNowPlayingHelpers();
 
     expect(hidden(
       { id: 42, is_local: false },
@@ -891,7 +905,7 @@ describe('now-playing download visibility', () => {
 
 describe('now-playing source chip', () => {
   test('matches the audio src over queue flags', () => {
-    const source = loadNowPlayingSource();
+    const { _nowPlayingSource: source } = loadNowPlayingHelpers();
 
     expect(source(
       { id: 42, is_local: false },
@@ -904,7 +918,7 @@ describe('now-playing source chip', () => {
   });
 
   test('falls back to on-disk vs Tidal id when src is empty', () => {
-    const source = loadNowPlayingSource();
+    const { _nowPlayingSource: source } = loadNowPlayingHelpers();
 
     expect(source({ is_local: true, name: 'Paperlane' }, '')).toBe('local');
     expect(source({ path: '/music/Paperlane.flac' }, '')).toBe(null);
@@ -913,8 +927,8 @@ describe('now-playing source chip', () => {
   });
 
   test('hides when idle and pairs source with the download hide rule', () => {
-    const source = loadNowPlayingSource();
-    const hidden = loadNowPlayingDownloadHidden();
+    const { _nowPlayingSource: source } = loadNowPlayingHelpers();
+    const { _nowPlayingDownloadHidden: hidden } = loadNowPlayingHelpers();
 
     expect(source(null, '')).toBe(null);
 
@@ -948,13 +962,6 @@ describe('now-playing source chip', () => {
 
 describe('local playback decisions', () => {
   test('uses either local path key and streams only remote tracks', () => {
-    const makeAudio = () => ({
-      src: '',
-      muted: false,
-      pause: () => {},
-      addEventListener: () => {},
-      load: () => {},
-    });
     const localPathAudio = makeAudio();
     const pathAudio = makeAudio();
     const remoteAudio = makeAudio();
@@ -976,26 +983,12 @@ describe('local playback decisions', () => {
     expect(localPathAudio.src).toBe('/api/playback/local?path=%2Fmusic%2Flocal%20path.flac');
     expect(pathAudio.src).toBe('/api/playback/local?path=%2Fmusic%2Ffavorite.flac');
     expect(remoteAudio.src).toBe('/api/playback/stream/3');
-    expect(pathAudio.src).not.toContain('null');
-    expect(pathAudio.src).not.toContain('undefined');
     expect(invalidLocalAudio.src).toBe('');
   });
 
   test('does not play a dead library path as local or Tidal', () => {
-    const deadLocal = {
-      src: '',
-      muted: false,
-      pause: () => {},
-      addEventListener: () => {},
-      load: () => {},
-    };
-    const deadWithTidalId = {
-      src: '',
-      muted: false,
-      pause: () => {},
-      addEventListener: () => {},
-      load: () => {},
-    };
+    const deadLocal = makeAudio();
+    const deadWithTidalId = makeAudio();
 
     loadPlayTrack(deadLocal, { playing: false })({
       is_local: false,
@@ -1024,13 +1017,7 @@ describe('local playback decisions', () => {
   });
 
   test('plays a Tidal item from disk when a local path is stamped', () => {
-    const audio = {
-      src: '',
-      muted: false,
-      pause: () => {},
-      addEventListener: () => {},
-      load: () => {},
-    };
+    const audio = makeAudio();
 
     loadPlayTrack(audio, { playing: false })({
       id: 42,
@@ -1268,12 +1255,8 @@ describe('local playback decisions', () => {
   });
 
   test('presents a connected Tidal session as ready', () => {
-    const storage = new Map();
-    const helpers = loadTidalStatusHelpers({
-      getItem: key => storage.get(key) || null,
-      setItem: (key, value) => storage.set(key, value),
-      removeItem: key => storage.delete(key),
-    });
+    const { api, storage } = makeSessionStorage();
+    const helpers = loadTidalStatusHelpers(api);
 
     expect(helpers._tidalStatusPresentation({
       logged_in: true,
@@ -1321,19 +1304,13 @@ describe('local playback decisions', () => {
     );
 
     expect(refresh).not.toBeNull();
-    if (!refresh) return;
     refresh();
 
     expect(calls).toEqual(['sidebar', settingsAuth]);
   });
 
   test('remote media events refresh status while local events leave it unchanged', async () => {
-    const storage = new Map();
-    const sessionStorage = {
-      getItem: key => storage.get(key) || null,
-      setItem: (key, value) => storage.set(key, value),
-      removeItem: key => storage.delete(key),
-    };
+    const { api: sessionStorage, storage } = makeSessionStorage();
     const remoteState = { playing: true, queue: [{ id: 1, is_local: false }], queueIndex: 0 };
     const refreshCalls = [];
     const remote = loadPlaybackStatusEvents(remoteState, sessionStorage, () => refreshCalls.push('refresh'));
@@ -1367,12 +1344,7 @@ describe('local playback decisions', () => {
   });
 
   test('local GET failure on a dead indexed path does not mark Tidal unavailable', () => {
-    const storage = new Map();
-    const sessionStorage = {
-      getItem: key => storage.get(key) || null,
-      setItem: (key, value) => storage.set(key, value),
-      removeItem: key => storage.delete(key),
-    };
+    const { api: sessionStorage, storage } = makeSessionStorage();
     const refreshCalls = [];
     const toasts = [];
     const loaded = loadPlaybackStatusEvents(
@@ -1394,12 +1366,7 @@ describe('local playback decisions', () => {
   });
 
   test('202 and 409 poll reconcile then retry the same local track', async () => {
-    const storage = new Map();
-    const sessionStorage = {
-      getItem: key => storage.get(key) || null,
-      setItem: (key, value) => storage.set(key, value),
-      removeItem: key => storage.delete(key),
-    };
+    const { api: sessionStorage, storage } = makeSessionStorage();
     const track = { is_local: true, name: 'Song', local_path: '/music/song.wav' };
     const state = { playing: true, queue: [track, { is_local: true, name: 'Next' }], queueIndex: 0 };
     const playCalls = [];
@@ -1431,12 +1398,7 @@ describe('local playback decisions', () => {
   });
 
   test('heal retry does not loop when the file is still missing after poll', async () => {
-    const storage = new Map();
-    const sessionStorage = {
-      getItem: key => storage.get(key) || null,
-      setItem: (key, value) => storage.set(key, value),
-      removeItem: key => storage.delete(key),
-    };
+    const { api: sessionStorage, storage } = makeSessionStorage();
     const track = { is_local: true, name: 'Song', local_path: '/music/song.wav' };
     const next = { is_local: true, name: 'Next', local_path: '/music/next.wav' };
     const state = { playing: true, queue: [track, next], queueIndex: 0 };
@@ -1457,12 +1419,7 @@ describe('local playback decisions', () => {
   });
 
   test('a second error after a 200 heal retry skips', async () => {
-    const storage = new Map();
-    const sessionStorage = {
-      getItem: key => storage.get(key) || null,
-      setItem: (key, value) => storage.set(key, value),
-      removeItem: key => storage.delete(key),
-    };
+    const { api: sessionStorage, storage } = makeSessionStorage();
     const track = { is_local: true, name: 'Broken', local_path: '/music/broken.wav' };
     const next = { is_local: true, name: 'Next', local_path: '/music/next.wav' };
     const state = { playing: true, queue: [track, next], queueIndex: 0 };
@@ -1486,12 +1443,7 @@ describe('local playback decisions', () => {
   });
 
   test('heal retry does not restart a track after the user moves on', async () => {
-    const storage = new Map();
-    const sessionStorage = {
-      getItem: key => storage.get(key) || null,
-      setItem: (key, value) => storage.set(key, value),
-      removeItem: key => storage.delete(key),
-    };
+    const { api: sessionStorage, storage } = makeSessionStorage();
     const track = { is_local: true, name: 'Song', local_path: '/music/song.wav' };
     const next = { is_local: true, name: 'Next', local_path: '/music/next.wav' };
     const state = { playing: true, queue: [track, next], queueIndex: 0 };
@@ -1515,12 +1467,7 @@ describe('local playback decisions', () => {
   });
 
   test('403 after a completed heal may skip the local track', async () => {
-    const storage = new Map();
-    const sessionStorage = {
-      getItem: key => storage.get(key) || null,
-      setItem: (key, value) => storage.set(key, value),
-      removeItem: key => storage.delete(key),
-    };
+    const { api: sessionStorage, storage } = makeSessionStorage();
     const track = { is_local: true, name: 'Gone', local_path: '/music/gone.wav' };
     const next = { is_local: true, name: 'Next' };
     const state = { playing: true, queue: [track, next], queueIndex: 0 };
@@ -1729,13 +1676,7 @@ describe('local playback decisions', () => {
   });
 
   test('starting another song cancels the storage wait', () => {
-    const audio = {
-      src: '',
-      muted: false,
-      pause: () => {},
-      addEventListener: () => {},
-      load: () => {},
-    };
+    const audio = makeAudio();
     let cancelled = 0;
     const playTrack = loadPlayTrack(audio, { playing: false }, {
       cancelStorageWait: () => { cancelled++; },
@@ -1753,13 +1694,7 @@ describe('local playback decisions', () => {
   });
 
   test('resuming a waited song does not reset its play count', () => {
-    const audio = {
-      src: '',
-      muted: false,
-      pause: () => {},
-      addEventListener: () => {},
-      load: () => {},
-    };
+    const audio = makeAudio();
     const track = { is_local: true, local_path: '/music/song.flac' };
     const resets = [];
     const playTrack = loadPlayTrack(audio, { playing: false }, {
@@ -1775,13 +1710,7 @@ describe('local playback decisions', () => {
   });
 
   test('changing tracks finishes the previous play before starting the next', () => {
-    const audio = {
-      src: '',
-      muted: false,
-      pause: () => {},
-      addEventListener: () => {},
-      load: () => {},
-    };
+    const audio = makeAudio();
     const previous = { is_local: true, local_path: '/music/previous.flac' };
     const next = { is_local: true, local_path: '/music/next.flac' };
     const events = [];
@@ -1829,7 +1758,7 @@ describe('local playback decisions', () => {
   });
 
   function makeRemoteErrorHarness(extras = {}) {
-    const sessionStorage = { getItem: () => null, setItem: () => {}, removeItem: () => {} };
+    const sessionStorage = makeSessionStorage().api;
     const queue = extras.queue || [
       { id: 71, name: 'Remote Song' },
       { id: 72, name: 'Next' },
@@ -2153,7 +2082,6 @@ describe('opening external links', () => {
 });
 
 function loadLoginStateMachine() {
-  const marker = 'function _loginNextState(current, next) {';
   const helperSource = playerSource.match(
     /const _LOGIN_TRANSITIONS = \{[\s\S]*?\n\};\n\nfunction _loginNextState\(current, next\) \{[\s\S]*?\n\}/,
   );
@@ -2239,41 +2167,22 @@ describe('login state machine', () => {
   });
 
   test('connecting again while a login is pending shows the code again', async () => {
-    const source = playerSource.match(
-      /let _loginState = 'idle';[\s\S]*?\n\}\n\nasync function _refreshSearchAfterLogin/,
-    )[0].replace(/\nasync function _refreshSearchAfterLogin$/, '');
-    const trigger = playerSource.match(/async function triggerLogin\(\) \{[\s\S]*?\n\}\n/)[0];
-    const { _loginNextState } = loadLoginStateMachine();
-    const shown = [];
-    const requests = [];
-    const triggerLogin = new Function(
-      '_loginNextState', 'api', 'document', 'setInterval', 'clearInterval',
-      '_showDeviceCodeModal', '_openExternal', 'toast', 'refreshStatusLights', 'console',
-      `${source}\n${trigger}\nreturn triggerLogin;`,
-    )(
-      _loginNextState,
-      async path => {
+    const { controller, shown, requests, toasts } = loadLoginFlow({
+      api: async path => {
         requests.push(path);
         return { status: 'pending', user_code: 'ABCDE', verification_uri: 'https://link.tidal.com/ABCDE' };
       },
-      { getElementById: () => null },
-      () => 1,
-      () => {},
-      (code, uri) => shown.push([code, uri]),
-      () => {},
-      () => { throw new Error('unexpected toast'); },
-      () => {},
-      console,
-    );
+    });
 
-    await triggerLogin();
-    await triggerLogin(); // the user closed the dialog and pressed Connect again
+    await controller.triggerLogin();
+    await controller.triggerLogin(); // the user closed the dialog and pressed Connect again
 
     expect(requests).toEqual(['/auth/login']);
     expect(shown).toEqual([
       ['ABCDE', 'https://link.tidal.com/ABCDE'],
       ['ABCDE', 'https://link.tidal.com/ABCDE'],
     ]);
+    expect(toasts).toEqual([]);
   });
 
   function loadLoginFlow(deps = {}) {

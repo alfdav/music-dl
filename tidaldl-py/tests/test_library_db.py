@@ -355,7 +355,7 @@ class TestDigestInvalidation:
         return db.get(path)
 
     def test_unchanged_stat_keeps_digests(self, db):
-        row = self._record_digest(db, "/music/a.flac")
+        self._record_digest(db, "/music/a.flac")
 
         db.record("/music/a.flac", status="tagged", file_size=100, file_mtime=1000)
         db.commit()
@@ -992,6 +992,32 @@ class TestQualityProbeCache:
         assert batch["US123"]["max_quality"] == "HI_RES_LOSSLESS"
 
 
+_LEGACY_SCANNED_DDL = """CREATE TABLE scanned (
+    path TEXT PRIMARY KEY, isrc TEXT, status TEXT NOT NULL,
+    artist TEXT, title TEXT, album TEXT, album_artist TEXT,
+    release_date TEXT, track_number INTEGER, track_total INTEGER,
+    disc_number INTEGER, disc_total INTEGER,
+    musicbrainz_release_id TEXT, musicbrainz_release_group_id TEXT,
+    provider_namespace TEXT, provider_album_id TEXT, barcode TEXT,
+    duration INTEGER, quality TEXT, format TEXT, codec TEXT,
+    metadata_complete INTEGER, play_count INTEGER DEFAULT 0,
+    last_played INTEGER, genre TEXT, waveform TEXT,
+    waveform_hires TEXT, art_available INTEGER, release_id TEXT,
+    file_size INTEGER, file_mtime INTEGER, file_inode INTEGER,
+    file_device INTEGER, missing_since INTEGER, path_key TEXT,
+    scanned_at INTEGER NOT NULL)"""
+
+
+def _legacy_scanned_ddl(with_digests: bool = False) -> str:
+    """v13-era scanned DDL; v14 adds the two digest columns."""
+    if not with_digests:
+        return _LEGACY_SCANNED_DDL
+    return _LEGACY_SCANNED_DDL.replace(
+        "scanned_at INTEGER NOT NULL)",
+        "audio_digest TEXT, audio_digest_kind TEXT,\n            scanned_at INTEGER NOT NULL)",
+    )
+
+
 class TestMigration:
     def test_fresh_db_has_all_tables(self, db):
         tables = {r["name"] for r in db._conn.execute(
@@ -1058,20 +1084,7 @@ class TestMigration:
         """Upgrading v13 -> v14 adds nullable digest columns without resetting metadata_complete."""
         db_path = tmp_path / "v13.db"
         conn = sqlite3.connect(str(db_path))
-        conn.execute("""CREATE TABLE scanned (
-            path TEXT PRIMARY KEY, isrc TEXT, status TEXT NOT NULL,
-            artist TEXT, title TEXT, album TEXT, album_artist TEXT,
-            release_date TEXT, track_number INTEGER, track_total INTEGER,
-            disc_number INTEGER, disc_total INTEGER,
-            musicbrainz_release_id TEXT, musicbrainz_release_group_id TEXT,
-            provider_namespace TEXT, provider_album_id TEXT, barcode TEXT,
-            duration INTEGER, quality TEXT, format TEXT, codec TEXT,
-            metadata_complete INTEGER, play_count INTEGER DEFAULT 0,
-            last_played INTEGER, genre TEXT, waveform TEXT,
-            waveform_hires TEXT, art_available INTEGER, release_id TEXT,
-            file_size INTEGER, file_mtime INTEGER, file_inode INTEGER,
-            file_device INTEGER, missing_since INTEGER, path_key TEXT,
-            scanned_at INTEGER NOT NULL)""")
+        conn.execute(_legacy_scanned_ddl())
         conn.execute(
             """INSERT INTO scanned (
                    path, isrc, status, artist, title, album, codec,
@@ -1178,21 +1191,7 @@ class TestMigration:
         """Upgrading v14 -> v15 adds stream_audio_digest without clearing digests."""
         db_path = tmp_path / "v14.db"
         conn = sqlite3.connect(str(db_path))
-        conn.execute("""CREATE TABLE scanned (
-            path TEXT PRIMARY KEY, isrc TEXT, status TEXT NOT NULL,
-            artist TEXT, title TEXT, album TEXT, album_artist TEXT,
-            release_date TEXT, track_number INTEGER, track_total INTEGER,
-            disc_number INTEGER, disc_total INTEGER,
-            musicbrainz_release_id TEXT, musicbrainz_release_group_id TEXT,
-            provider_namespace TEXT, provider_album_id TEXT, barcode TEXT,
-            duration INTEGER, quality TEXT, format TEXT, codec TEXT,
-            metadata_complete INTEGER, play_count INTEGER DEFAULT 0,
-            last_played INTEGER, genre TEXT, waveform TEXT,
-            waveform_hires TEXT, art_available INTEGER, release_id TEXT,
-            file_size INTEGER, file_mtime INTEGER, file_inode INTEGER,
-            file_device INTEGER, missing_since INTEGER, path_key TEXT,
-            audio_digest TEXT, audio_digest_kind TEXT,
-            scanned_at INTEGER NOT NULL)""")
+        conn.execute(_legacy_scanned_ddl(with_digests=True))
         conn.execute(
             """INSERT INTO scanned (
                    path, isrc, status, artist, title, album, codec,

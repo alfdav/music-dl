@@ -91,16 +91,7 @@ class FileMixin:
     def media_move_and_symlink(
         self, media: Track | Video, path_media_src: pathlib.Path, file_extension: str
     ) -> pathlib.Path:
-        """Move a media file and create a symlink if required.
-
-        Args:
-            media (Track | Video): Media item.
-            path_media_src (pathlib.Path): Source file path.
-            file_extension (str): File extension.
-
-        Returns:
-            pathlib.Path: Destination path.
-        """
+        """Move a media file and create a symlink if required."""
         # Compute tracks path, sanitize and ensure path exists
         file_name_relative: str = format_path_media(
             self.settings.data.format_track,
@@ -140,15 +131,7 @@ class FileMixin:
         return path_media_dst
 
     def _move_file(self, path_file_source: pathlib.Path, path_file_destination: str | pathlib.Path) -> bool:
-        """Move a file from source to destination.
-
-        Args:
-            path_file_source (pathlib.Path): Source file path.
-            path_file_destination (str | pathlib.Path): Destination file path.
-
-        Returns:
-            bool: True if moved, False otherwise.
-        """
+        """Move a file from source to destination."""
         result: bool
 
         # Check if the file was downloaded
@@ -163,15 +146,7 @@ class FileMixin:
         return result
 
     def _move_lyrics(self, path_lyrics: pathlib.Path, file_media_dst: pathlib.Path) -> bool:
-        """Move a lyrics file to the destination.
-
-        Args:
-            path_lyrics (pathlib.Path): Source lyrics file.
-            file_media_dst (pathlib.Path): Destination media file path.
-
-        Returns:
-            bool: True if moved, False otherwise.
-        """
+        """Move a lyrics file to the destination."""
         # Build tmp lyrics filename
         path_file_lyrics: pathlib.Path = file_media_dst.with_suffix(EXTENSION_LYRICS)
         result: bool = self._move_file(path_lyrics, path_file_lyrics)
@@ -179,15 +154,7 @@ class FileMixin:
         return result
 
     def _move_cover(self, path_cover: pathlib.Path, file_media_dst: pathlib.Path) -> bool:
-        """Move a cover file to the destination.
-
-        Args:
-            path_cover (pathlib.Path): Source cover file.
-            file_media_dst (pathlib.Path): Destination media file path.
-
-        Returns:
-            bool: True if moved, False otherwise.
-        """
+        """Move a cover file to the destination."""
         # Build cover filename
         path_file_cover: pathlib.Path = file_media_dst.parent / COVER_NAME
         result: bool = self._move_file(path_cover, path_file_cover)
@@ -195,40 +162,15 @@ class FileMixin:
         return result
 
     def lyrics_to_file(self, dir_destination: pathlib.Path, lyrics: str) -> pathlib.Path | None:
-        """Write lyrics to a temporary file.
-
-        Args:
-            dir_destination (pathlib.Path): Directory for the temp file.
-            lyrics (str): Lyrics content.
-
-        Returns:
-            pathlib.Path | None: Path to the temp file.
-        """
+        """Write lyrics to a temporary file."""
         return self.write_to_tmp_file(dir_destination, mode="x", content=lyrics)
 
     def cover_to_file(self, dir_destination: pathlib.Path, image: bytes) -> pathlib.Path | None:
-        """Write cover image to a temporary file.
-
-        Args:
-            dir_destination (pathlib.Path): Directory for the temp file.
-            image (bytes): Image data.
-
-        Returns:
-            pathlib.Path | None: Path to the temp file.
-        """
+        """Write cover image to a temporary file."""
         return self.write_to_tmp_file(dir_destination, mode="xb", content=image)
 
     def write_to_tmp_file(self, dir_destination: pathlib.Path, mode: str, content: str | bytes) -> pathlib.Path | None:
-        """Write content to a temporary file.
-
-        Args:
-            dir_destination (pathlib.Path): Directory for the temp file.
-            mode (str): File open mode.
-            content (str | bytes): Content to write.
-
-        Returns:
-            pathlib.Path | None: Path to the temp file.
-        """
+        """Write content to a temporary file."""
         result: pathlib.Path | None = dir_destination / str(uuid4())
         encoding: str | None = "utf-8" if isinstance(content, str) else None
 
@@ -244,12 +186,7 @@ class FileMixin:
     def cover_data(url: str | None = None, path_file: str | None = None) -> bytes:
         """Retrieve cover image data from a URL or file, with up to 3 retry attempts.
 
-        Args:
-            url (str | None, optional): URL to download image from. Defaults to None.
-            path_file (str | None, optional): Path to image file. Defaults to None.
-
-        Returns:
-            bytes: Image data or empty bytes on failure.
+        Returns empty bytes on failure.
         """
         result = b""
 
@@ -265,7 +202,9 @@ class FileMixin:
                     if attempt < 2:
                         time.sleep(2**attempt)
                 finally:
-                    if response:
+                    # Truthiness of a Response is `response.ok`, so a 4xx/5xx
+                    # response would never be closed by `if response:`.
+                    if response is not None:
                         response.close()
         elif path_file:
             try:
@@ -285,15 +224,10 @@ class FileMixin:
     ) -> tuple[bool, pathlib.Path | None, pathlib.Path | None]:
         """Write metadata, lyrics, and cover to a media file.
 
-        Args:
-            track (Track): Track object.
-            path_media (pathlib.Path): Path to media file.
-            is_parent_album (bool): Whether this is a parent album.
-            media_stream (Stream | None): Stream object. May be None for Hi-Fi API downloads;
-                replay gain fields use neutral defaults when unavailable.
+        `media_stream` may be None for Hi-Fi API downloads; replay gain
+        fields use neutral defaults when unavailable.
 
-        Returns:
-            tuple[bool, pathlib.Path | None, pathlib.Path | None]: (Success, path to lyrics, path to cover)
+        Returns (Success, path to lyrics, path to cover).
         """
         result: bool = False
         path_lyrics: pathlib.Path | None = None

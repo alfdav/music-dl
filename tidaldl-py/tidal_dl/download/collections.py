@@ -34,28 +34,21 @@ class CollectionMixin:
     ) -> bool:
         """Download all items in an album, playlist, or mix.
 
-        Args:
-            file_template (str): Template for file naming.
-            media (Album | Playlist | UserPlaylist | Mix | None, optional): Media item. Defaults to None.
-            media_id (str | None, optional): Media ID. Defaults to None.
-            media_type (MediaType | None, optional): Media type. Defaults to None.
-            video_download (bool, optional): Whether to allow video downloads. Defaults to False.
-            download_delay (bool, optional): Whether to pace Tidal API/auth calls. Defaults to True.
-            quality_audio (Quality | None, optional): Audio quality. Defaults to None.
-            quality_video (QualityVideo | None, optional): Video quality. Defaults to None.
-            event_stop (Event | None, optional): Event to stop the download. Defaults to None.
-
         Returns:
             bool: False when any track failed. True when every track was kept or skipped.
         """
-        # Validate and prepare media collection
-        validated_media = self._validate_and_prepare_media(media, media_id, media_type, video_download)
+        try:
+            validated_media = self._validate_and_prepare_media(media, media_id, media_type, video_download)
+        except MediaMissing:
+            # An unresolvable collection is a failure — returning True here
+            # would report success for a download that never happened.
+            self.fn_logger.error(f"Could not resolve collection (media_id={media_id!r}, media={type(media).__name__ if media else None}).")
+            return False
         if validated_media is None or not isinstance(validated_media, Album | Playlist | UserPlaylist | Mix):
             return True
 
         media = validated_media
 
-        # Set up download context
         download_context = self._setup_collection_download_context(media, file_template, video_download)
         file_name_relative, list_media_name, list_media_name_short, items, progress_stdout = download_context
 
@@ -99,19 +92,16 @@ class CollectionMixin:
             items, checkpoint, ensure_complete=True, file_template=file_name_relative
         )
 
-        # Set up progress tracking
         progress: Progress = self.progress_overall if self.progress_overall else self.progress
         progress_task: TaskID = progress.add_task(
             f"[green]List '{list_media_name_short}'", total=len(items), visible=progress_stdout
         )
 
-        # Download configuration
         is_album: bool = isinstance(media, Album)
         is_playlist: bool = isinstance(media, Playlist | UserPlaylist)
         sort_by_track_num: bool = bool("album_track_num" in file_name_relative or "list_pos" in file_name_relative)
         list_total: int = len(items)
 
-        # Execute downloads
         summary = DownloadSummary()
         result_dirs: list[pathlib.Path] = self._execute_collection_downloads(
             items,
@@ -133,6 +123,12 @@ class CollectionMixin:
         # Clean up checkpoint if all tracks succeeded.
         if checkpoint is not None:
             checkpoint.cleanup_if_complete()
+
+        # An aborted run is not a success, even when every dispatched item
+        # happened to finish — surface it instead of `summary.failed == 0`.
+        if self.event_abort.is_set() or (event_stop is not None and event_stop.is_set()):
+            self.fn_logger.warning(f"Aborted download of '{list_media_name}'.")
+            return False
 
         # Create playlist file: always for playlists (helps music players recognize the
         # folder), or when explicitly requested via the playlist_create setting.
@@ -174,15 +170,9 @@ class CollectionMixin:
         file_template: str,
         video_download: bool,
     ) -> tuple[str, str, str, list, bool]:
-        """Set up download context for media collection.
+        """Set up download context.
 
-        Args:
-            media (Album | Playlist | UserPlaylist | Mix): Media collection.
-            file_template (str): Template for file naming.
-            video_download (bool): Whether to allow video downloads.
-
-        Returns:
-            tuple[str, str, str, list, bool]: (file_name_relative, list_media_name, list_media_name_short, items, progress_stdout)
+        Returns (file_name_relative, list_media_name, list_media_name_short, items, progress_stdout).
         """
         # Create file name and path
         file_name_relative: str = format_path_media(
@@ -222,26 +212,7 @@ class CollectionMixin:
         checkpoint: DownloadCheckpoint | None = None,
         resolved_actions: dict[str, str] | None = None,
     ) -> list[pathlib.Path]:
-        """Execute downloads for all items in the collection.
-
-        Args:
-            items (list): List of media items to download.
-            file_name_relative (str): Relative file name template.
-            quality_audio (Quality | None): Audio quality setting.
-            quality_video (QualityVideo | None): Video quality setting.
-            download_delay (bool): Whether to apply download delay.
-            is_album (bool): Whether this is an album.
-            list_total (int): Total number of items.
-            progress (Progress): Progress bar instance.
-            progress_task (TaskID): Progress task ID.
-            progress_stdout (bool): Whether to show progress in stdout.
-            event_stop (Event | None, optional): Event to stop the download. Defaults to None.
-            summary (DownloadSummary | None, optional): Outcome counter. Defaults to None.
-            checkpoint (DownloadCheckpoint | None, optional): Collection checkpoint for resume. Defaults to None.
-
-        Returns:
-            list[pathlib.Path]: List of result directories.
-        """
+        """Execute downloads for all items in the collection."""
         result_dirs: list[pathlib.Path] = []
 
         # Check if items list is empty
@@ -251,14 +222,21 @@ class CollectionMixin:
 
             return result_dirs
 
-        # Iterate through list items
-        while not progress.finished:
+        # Iterate through list items. `progress.finished` is True only when
+        # EVERY task on the (possibly shared) bar is done — with a shared
+        # progress bar another collection's live task would re-submit this
+        # whole collection. Check this task only, and only re-enter for
+        # items that have not produced a result yet.
+        attempted: set[int] = set()
+        while not progress.tasks[progress_task].finished and len(attempted) < len(items):
             with futures.ThreadPoolExecutor(max_workers=self.settings.data.downloads_concurrent_max) as executor:
                 # Build future → item_media mapping for checkpoint tracking.
                 # Pre-skip tracks already marked 'downloaded' in the checkpoint.
                 future_to_item: dict[futures.Future, object] = {}
 
                 for count, item_media in enumerate(items):
+                    if count in attempted:
+                        continue
                     if (
                         checkpoint is not None
                         and isinstance(item_media, Track)
@@ -271,6 +249,7 @@ class CollectionMixin:
                             list_total=list_total,
                         )
                     ):
+                        attempted.add(count)
                         if summary is not None:
                             summary.record(DownloadOutcome.SKIPPED)
                         progress.advance(progress_task)
@@ -281,6 +260,7 @@ class CollectionMixin:
                     if resolved_actions and isinstance(item_media, Track):
                         resolved = resolved_actions.get(str(item_media.id))
                         if resolved == "skip":
+                            attempted.add(count)
                             if summary is not None:
                                 summary.record(DownloadOutcome.SKIPPED)
                             progress.advance(progress_task)
@@ -313,6 +293,9 @@ class CollectionMixin:
                     checkpoint=checkpoint,
                     future_to_item=future_to_item,
                 )
+                # Every submitted future was consumed above (abort paths
+                # return below), so all of them have now produced a result.
+                attempted.update(range(len(items)))
 
                 # Check for abort signal
                 if self.event_abort.is_set() or (event_stop and event_stop.is_set()):
@@ -330,20 +313,7 @@ class CollectionMixin:
         checkpoint: DownloadCheckpoint | None = None,
         future_to_item: dict | None = None,
     ) -> list[pathlib.Path]:
-        """Process download futures and collect results.
-
-        Args:
-            futures_list (list[futures.Future]): List of download futures.
-            progress (Progress): Progress bar instance.
-            progress_task (TaskID): Progress task ID.
-            progress_stdout (bool): Whether to show progress in stdout.
-            summary (DownloadSummary | None): Optional counter to accumulate outcomes.
-            checkpoint (DownloadCheckpoint | None): Collection checkpoint to update per track.
-            future_to_item (dict | None): Mapping from future to original media item.
-
-        Returns:
-            list[pathlib.Path]: List of result directories.
-        """
+        """Process download futures and collect results."""
         result_dirs: list[pathlib.Path] = []
 
         # Report results as they become available
@@ -432,50 +402,55 @@ class CollectionMixin:
         # consolidate everything under their common ancestor so the M3U covers
         # the entire collection in one file.
         if len(dirs_scoped) > 1:
-            scan_dirs = [pathlib.Path(os.path.commonpath([str(d) for d in dirs_scoped]))]
+            # One consolidated M3U at the common parent — but tracks are
+            # collected ONLY from the scoped directories. Walking the whole
+            # common ancestor would swallow unrelated library tracks
+            # whenever the ancestor is broad (e.g. per-artist dirs whose
+            # common parent is the library root itself).
+            playlist_dir = pathlib.Path(os.path.commonpath([str(d) for d in dirs_scoped]))
         else:
-            scan_dirs = list(dirs_scoped)
+            playlist_dir = next(iter(dirs_scoped))
 
-        for scan_root in scan_dirs:
-            # Sanitize final playlist name to fit into OS boundaries.
-            path_playlist = scan_root / _sanitize_name(PLAYLIST_PREFIX + name_list + PLAYLIST_EXTENSION)
-            path_playlist = pathlib.Path(path_file_sanitize(path_playlist, adapt=True))
+        # Sanitize final playlist name to fit into OS boundaries.
+        path_playlist = playlist_dir / _sanitize_name(PLAYLIST_PREFIX + name_list + PLAYLIST_EXTENSION)
+        path_playlist = pathlib.Path(path_file_sanitize(path_playlist, adapt=True))
 
-            self.fn_logger.debug(f"Playlist: Creating {path_playlist}")
+        self.fn_logger.debug(f"Playlist: Creating {path_playlist}")
 
-            # Collect all audio tracks under scan_root (recursive so disc
-            # subdirectories are included when consolidating multi-disc albums).
-            path_tracks: list[pathlib.Path] = []
+        # Collect audio tracks under each scoped directory (recursive so disc
+        # subdirectories are included when consolidating multi-disc albums).
+        path_tracks: list[pathlib.Path] = []
 
+        for track_source in dirs_scoped:
             for extension_audio in AudioExtensionsValid:
-                path_tracks = path_tracks + list(scan_root.rglob(f"*{extension_audio!s}"))
+                path_tracks = path_tracks + list(track_source.rglob(f"*{extension_audio!s}"))
 
-            # Exclude the playlist file itself if it has an audio extension (safety)
-            path_tracks = [p for p in path_tracks if p != path_playlist]
+        # A scoped dir can nest inside another one — keep each file once.
+        path_tracks = list(dict.fromkeys(path_tracks))
 
-            # Sort alphabetically, e.g. if items are prefixed with numbers or
-            # placed in CD1/CD2 subdirs — alphabetic sort preserves disc order.
-            if sort_alphabetically:
-                path_tracks.sort()
-            elif not is_album:
-                # If it is not an album sort by creation time
-                path_tracks.sort(
-                    key=lambda x: x.stat().st_birthtime if hasattr(x.stat(), "st_birthtime") else x.stat().st_ctime
-                )
+        # Sort alphabetically, e.g. if items are prefixed with numbers or
+        # placed in CD1/CD2 subdirs — alphabetic sort preserves disc order.
+        if sort_alphabetically:
+            path_tracks.sort()
+        elif not is_album:
+            # If it is not an album sort by creation time
+            path_tracks.sort(
+                key=lambda x: x.stat().st_birthtime if hasattr(x.stat(), "st_birthtime") else x.stat().st_ctime
+            )
 
-            # Write UTF-8 playlist data once all track paths are finalized.
-            with path_playlist.open(mode="w", encoding="utf-8") as f:
-                f.write("#EXTM3U" + os.linesep)
-                for path_track in path_tracks:
-                    # Write paths relative to the M3U directory so the playlist
-                    # is portable.  Symlinks point to the canonical track file.
-                    if path_track.is_symlink():
-                        media_file_target = path_track.resolve().relative_to(path_playlist.parent, walk_up=True)
-                    else:
-                        media_file_target = path_track.relative_to(path_playlist.parent)
+        # Write UTF-8 playlist data once all track paths are finalized.
+        with path_playlist.open(mode="w", encoding="utf-8") as f:
+            f.write("#EXTM3U" + os.linesep)
+            for path_track in path_tracks:
+                # Write paths relative to the M3U directory so the playlist
+                # is portable.  Symlinks point to the canonical track file.
+                if path_track.is_symlink():
+                    media_file_target = path_track.resolve().relative_to(path_playlist.parent, walk_up=True)
+                else:
+                    media_file_target = path_track.relative_to(path_playlist.parent)
 
-                    f.write(str(media_file_target) + os.linesep)
+                f.write(str(media_file_target) + os.linesep)
 
-            result.append(path_playlist)
+        result.append(path_playlist)
 
         return result

@@ -18,13 +18,13 @@ from pathlib import Path
 
 from tidal_dl.helper.library_db.utils import prefer_listed_spelling, sqlite_int64
 from tidal_dl.helper.library_scanner import (
+    LIBRARY_AUDIO_EXTENSIONS,
     is_skipped_scan_dir,
     music_root_offline,
     path_has_skipped_scan_dir,
 )
 from tidal_dl.helper.release_identity import edition_tokens
 
-AUDIO_EXTENSIONS = {".flac", ".mp3", ".m4a", ".ogg", ".wav", ".aac"}
 DURATION_TOLERANCE_SEC = 2
 RECONCILE_MIN_INTERVAL_SEC = 60
 RECONCILE_COMMIT_BATCH = 50
@@ -413,46 +413,18 @@ def _legacy_key(item: FileIdentity) -> object | None:
 
 
 def _match_inode(vanished: FileIdentity, appeared: FileIdentity) -> bool:
-    if not inode_usable(vanished.inode, vanished.device):
-        return False
-    if not inode_usable(appeared.inode, appeared.device):
-        return False
-    if vanished.size is None or appeared.size is None:
-        return False
-    return (
-        vanished.device == appeared.device
-        and vanished.inode == appeared.inode
-        and vanished.size == appeared.size
-    )
+    # Bucket key already encodes device, inode and size; same-bucket pairs always match.
+    del vanished, appeared
+    return True
 
 
 def _match_tags(vanished: FileIdentity, appeared: FileIdentity) -> bool:
-    if vanished.size is None or appeared.size is None:
-        return False
-    if vanished.size != appeared.size:
-        return False
-    if not _duration_equal(vanished.duration, appeared.duration):
-        return False
-    if normalize_compare_text(vanished.codec) != normalize_compare_text(appeared.codec):
-        return False
-    if normalize_compare_text(vanished.title) != normalize_compare_text(appeared.title):
-        return False
-    if normalize_compare_text(vanished.artist) != normalize_compare_text(appeared.artist):
-        return False
-    if normalize_compare_text(vanished.album) != normalize_compare_text(appeared.album):
-        return False
+    # Bucket key already encodes size, duration, codec and tag text.
     return editions_compatible(vanished, appeared)
 
 
 def _match_basename(vanished: FileIdentity, appeared: FileIdentity) -> bool:
-    if vanished.size is None or appeared.size is None:
-        return False
-    if vanished.size != appeared.size:
-        return False
-    if not _duration_equal(vanished.duration, appeared.duration):
-        return False
-    if vanished.basename != appeared.basename:
-        return False
+    # Bucket key already encodes size, duration and basename.
     return editions_compatible(vanished, appeared)
 
 
@@ -529,7 +501,6 @@ def apply_path_migrations(
     *,
     directory_moves: Sequence[tuple[str, str]] = (),
     on_progress: Callable[..., None] | None = None,
-    batch_size: int = RECONCILE_COMMIT_BATCH,
 ) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
     """Apply planned migrations in per-directory transactions, then batches of 50."""
 
@@ -582,8 +553,8 @@ def apply_path_migrations(
             done += len(pairs)
             emit(phase="migrating", scanned=done, total=total, migrated=done)
 
-    for offset in range(0, len(leftover), batch_size):
-        chunk = leftover[offset:offset + batch_size]
+    for offset in range(0, len(leftover), RECONCILE_COMMIT_BATCH):
+        chunk = leftover[offset:offset + RECONCILE_COMMIT_BATCH]
         with db.write_transaction():
             for old_path, new_path in chunk:
                 if migrate_one(old_path, new_path):
@@ -710,7 +681,7 @@ class PathReconciler:
                                         stack.append(os.path.normpath(entry.path))
                                 elif (
                                     entry.is_file(follow_symlinks=False)
-                                    and Path(entry.name).suffix.lower() in AUDIO_EXTENSIONS
+                                    and Path(entry.name).suffix.lower() in LIBRARY_AUDIO_EXTENSIONS
                                 ):
                                     audio_names.append(entry.name)
                             except OSError:
@@ -1061,8 +1032,6 @@ class PathReconciler:
         unread_canon = {canon_path(path) for path in unreadable}
         if any(canon_path(root) in unread_canon for root in self.roots):
             return PathReconcileResult(unchanged=True, skipped_dirs=sorted(unreadable))
-        if not current and unreadable:
-            return PathReconcileResult(unchanged=True, skipped_dirs=sorted(unreadable))
         # The scan signature fast path never stats legacy rows. This walk
         # already has the live files, so fill NULL identity here too.
         self._backfill_null_identity(current)
@@ -1278,7 +1247,7 @@ def readable_audio_file(path: str | Path) -> bool:
     if not raw or "\x00" in raw:
         return False
     suffix = os.path.splitext(raw)[1].lower()
-    if suffix not in AUDIO_EXTENSIONS:
+    if suffix not in LIBRARY_AUDIO_EXTENSIONS:
         return False
     try:
         # codeql[py/path-injection]

@@ -495,10 +495,7 @@ def test_cancel_endpoint_reports_deferred_instead_of_500(tmp_path):
     job_db = tmp_path / "jobs.db"
     app = create_app(port=8765, job_db_path=job_db)
     with TestClient(app) as client:
-        headers = {"host": "localhost:8765"}
-        secret = getattr(app.state, "ui_secret", "") or getattr(app.state, "csrf_token", "")
-        headers["X-Music-DL-UI"] = secret
-        headers["X-CSRF-Token"] = secret
+        headers = _auth_headers(app)
         assert app.state.download_jobs.stop_worker(join_timeout=2.0) is True
         app.state.download_jobs = DownloadJobService(db_path=job_db, autostart=False)
 
@@ -521,8 +518,8 @@ def test_cancel_endpoint_reports_deferred_instead_of_500(tmp_path):
 
         assert response.status_code == 200, response.text
         body = response.json()
-        assert body["status"] in {"deferred", "cancelled"}
-        assert body.get("deferred") is True or body["status"] == "cancelled"
+        assert body["status"] == "deferred"
+        assert body.get("deferred") is True
 
         status = None
         deadline = time.time() + 6

@@ -28,6 +28,13 @@ class PlexSink(Protocol):
 
 
 class NullPlexSink:
+    """Used when Plex is not configured. Reports the truth instead of
+    pretending appends landed: ``dry_run`` while planning, ``plex_unavailable``
+    (which halts the cycle) when a real run is attempted."""
+
+    def __init__(self, *, dry_run: bool = False) -> None:
+        self._dry_run = dry_run
+
     def list_tracks(self, name: str) -> list[Track]:
         return []
 
@@ -37,7 +44,9 @@ class NullPlexSink:
         tracks: list[Track],
         paths: Sequence[str | None] | None = None,
     ) -> AppendResult:
-        return AppendResult(status="added")
+        if self._dry_run:
+            return AppendResult(status="dry_run")
+        return AppendResult(status="plex_unavailable", detail="Plex is not configured")
 
     def find(self, track: Track) -> list[Track]:
         return []

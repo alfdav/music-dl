@@ -2,13 +2,21 @@
 
 from __future__ import annotations
 
-import os
 import time
 
 import pytest
 from fastapi.testclient import TestClient
 
 TEST_TOKEN = "test-bot-token-secret"
+
+
+def _tampered_token(token, pick_byte):
+    """Flip one byte of a decoded stream token; ``pick_byte`` selects it."""
+    import base64
+
+    blob = bytearray(base64.urlsafe_b64decode(token))
+    blob[pick_byte(blob)] ^= 0x01
+    return base64.urlsafe_b64encode(bytes(blob)).decode()
 
 
 @pytest.fixture
@@ -62,7 +70,6 @@ class TestBotAuthAcceptsValid:
         resp = bot_client.post("/api/bot/play/resolve",
                                headers={**bot_client._host, "authorization": f"Bearer {TEST_TOKEN}"},
                                json={"query": ""})
-        assert resp.status_code != 401
         assert resp.status_code == 400
 
 
@@ -95,10 +102,11 @@ class TestBotAuthResolverWiring:
         assert self._post_resolve(app, "anything").status_code == 401
 
     def test_whitespace_expected_token_rejects(self):
-        # The resolver's own code strips whitespace, so "   " arrives at
-        # the comparator as "". Simulate that post-resolver state here.
-        app = self._app_with_resolver(lambda: "")
+        # A whitespace-only expected secret must not match any bearer —
+        # the comparator fails closed on its own, before any stripping.
+        app = self._app_with_resolver(lambda: "   ")
         assert self._post_resolve(app, "   ").status_code == 401
+        assert self._post_resolve(app, "anything").status_code == 401
 
     def test_matching_bearer_clears_auth(self):
         app = self._app_with_resolver(lambda: TEST_TOKEN)
@@ -195,26 +203,20 @@ class TestStreamTokens:
 
     def test_tampered_ciphertext_rejected(self, monkeypatch):
         """R4: Tampered ciphertext rejected (AES-GCM auth tag fails)."""
-        import base64
         monkeypatch.setenv("MUSIC_DL_BOT_TOKEN", TEST_TOKEN)
         import tidal_dl.gui.security as sec
 
         token = sec.sign_bot_stream_token({"track_id": "123"})
-        blob = bytearray(base64.urlsafe_b64decode(token))
-        blob[len(blob) // 2] ^= 0x01
-        tampered = base64.urlsafe_b64encode(bytes(blob)).decode()
+        tampered = _tampered_token(token, lambda blob: len(blob) // 2)
         assert sec.verify_bot_stream_token(tampered) is None
 
     def test_tampered_tag_rejected(self, monkeypatch):
         """R4: Tampered auth tag rejected."""
-        import base64
         monkeypatch.setenv("MUSIC_DL_BOT_TOKEN", TEST_TOKEN)
         import tidal_dl.gui.security as sec
 
         token = sec.sign_bot_stream_token({"track_id": "123"})
-        blob = bytearray(base64.urlsafe_b64decode(token))
-        blob[-1] ^= 0x01
-        tampered = base64.urlsafe_b64encode(bytes(blob)).decode()
+        tampered = _tampered_token(token, lambda blob: -1)
         assert sec.verify_bot_stream_token(tampered) is None
 
     def test_restart_safe(self, monkeypatch):
@@ -279,24 +281,15 @@ class TestStreamTokens:
         # another install would not verify because the key can't be derived.
         assert sec.verify_bot_stream_token("anytoken", resolver=blank_resolver) is None
 
-    def test_fail_closed_when_token_whitespace(self):
-        """F-015: Whitespace-only resolver output is treated as blank.
-        The resolver itself strips whitespace; simulate the post-strip
-        state by having the stub return ``""``."""
-        import tidal_dl.gui.security as sec
-
-        import pytest
-        with pytest.raises(sec._StreamKeyError):
-            sec.sign_bot_stream_token({"track_id": "123"}, resolver=lambda: "")
-
     def test_non_dict_payload_rejected(self, monkeypatch):
         """F-025: Decrypted non-dict payloads don't raise, return None cleanly."""
         import base64
         import json
         import secrets as secret_lib
         monkeypatch.setenv("MUSIC_DL_BOT_TOKEN", TEST_TOKEN)
-        import tidal_dl.gui.security as sec
         from Crypto.Cipher import AES
+
+        import tidal_dl.gui.security as sec
 
         key = sec._get_stream_key()
         # Construct a valid-signed token whose payload is a JSON array
@@ -308,12 +301,6 @@ class TestStreamTokens:
 
         # Must return None, not raise AttributeError
         assert sec.verify_bot_stream_token(token) is None
-
-
-# ── R7: Logging Safety ───────────────────────────────────────────
-# Note: T-004 is S-sized. Bot API code does not log tokens by design.
-# These tests verify the security module functions don't leak tokens
-# in their normal operation (defensive check).
 
 
 # ── R2: Input Resolution (URL parsing + local playlist paths) ────
@@ -439,6 +426,7 @@ class TestBotStreamEndpoint:
     def test_expired_token_returns_403(self, bot_client, monkeypatch):
         """R3-AC3: Expired stream token returns 403."""
         import time
+
         import tidal_dl.gui.security as sec
         token = sec.sign_bot_stream_token({"kind": "local", "path": "/tmp/x.flac"}, ttl_seconds=0)
         time.sleep(0.05)
@@ -552,16 +540,19 @@ class TestLoggingSafety:
         resp = bot_client.post("/api/bot/play/resolve",
                                headers={**bot_client._host, "authorization": f"Bearer {TEST_TOKEN}x"},
                                json={"query": "test"})
+        assert resp.status_code == 401
         assert TEST_TOKEN not in resp.text
 
-    def test_stream_token_not_in_403_response(self, monkeypatch):
+    def test_stream_token_not_in_403_response(self, bot_client, monkeypatch):
         """R7: 403 for expired stream token doesn't leak token contents."""
         monkeypatch.setenv("MUSIC_DL_BOT_TOKEN", TEST_TOKEN)
         import tidal_dl.gui.security as sec
 
         token = sec.sign_bot_stream_token({"track_id": "123"}, ttl_seconds=0)
         time.sleep(0.05)
-        # verify_bot_stream_token returns None for expired — the token
-        # itself is never included in any error response by design
-        result = sec.verify_bot_stream_token(token)
-        assert result is None
+        resp = bot_client.get(
+            f"/api/playback/bot-stream/{token}",
+            headers=bot_client._host,
+        )
+        assert resp.status_code == 403
+        assert token not in resp.text

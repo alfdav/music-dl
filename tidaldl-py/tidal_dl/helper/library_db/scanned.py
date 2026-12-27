@@ -193,14 +193,6 @@ class ScannedMixin:
         ).fetchall()
         return [dict(row) for row in rows]
 
-    def complete_paths(self) -> set[str]:
-        """Return paths that have full metadata (album, duration, quality populated)."""
-        assert self._conn
-        rows = self._conn.execute(
-            "SELECT path FROM scanned WHERE album IS NOT NULL AND duration IS NOT NULL"
-        ).fetchall()
-        return {r["path"] for r in rows}
-
     _INCOMPLETE_IDENTITY_SQL = """
         COALESCE(metadata_complete, 0) != 1
         AND (
@@ -358,8 +350,6 @@ class ScannedMixin:
 
     def import_legacy_isrc_index(self, json_path: pathlib.Path) -> int:
         """One-time import from legacy isrc_index.json. Returns rows imported."""
-        import json
-
         if not json_path.is_file():
             return 0
         try:
@@ -1134,33 +1124,6 @@ class ScannedMixin:
             "SELECT * FROM scanned WHERE missing_since IS NOT NULL ORDER BY path ASC"
         ).fetchall()
         return [dict(row) for row in rows]
-
-    def rows_in_directory(self, directory: str) -> list[dict]:
-        """Return rows whose immediate parent directory is *directory*."""
-        assert self._conn
-        parent = pathlib.Path(directory)
-        like = str(parent / "%")
-        rows = self._conn.execute(
-            "SELECT * FROM scanned WHERE path LIKE ?", (like,)
-        ).fetchall()
-        return [dict(row) for row in rows if pathlib.Path(row["path"]).parent == parent]
-
-    def rows_under_directory(self, directory: str) -> list[dict]:
-        """Return rows stored under *directory*, including nested folders."""
-        assert self._conn
-        parent = pathlib.Path(directory)
-        like = str(parent / "%")
-        rows = self._conn.execute(
-            "SELECT * FROM scanned WHERE path LIKE ?", (like,)
-        ).fetchall()
-        result = []
-        for row in rows:
-            try:
-                if pathlib.Path(row["path"]).is_relative_to(parent):
-                    result.append(dict(row))
-            except (ValueError, OSError):
-                continue
-        return result
 
     def dir_signatures(self) -> dict[str, str]:
         assert self._conn

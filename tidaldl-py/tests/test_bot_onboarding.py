@@ -50,14 +50,18 @@ def test_env_var_overrides_default_path(
     assert shared_token_path() == alt_token
 
 
-def test_explicit_path_win_over_env(tmp_path: Path) -> None:
-    token = tmp_path / "t"
-    token.write_text("x")
-    assert detect_state(token_path=token) == OnboardingState.CONFIGURED
+def test_explicit_path_win_over_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    env_token = tmp_path / "from-env"
+    env_token.write_text("env-token")
+    monkeypatch.setenv("MUSIC_DL_BOT_TOKEN_PATH", str(env_token))
+    explicit = tmp_path / "t"
+    explicit.write_text("x")
+    assert detect_state(token_path=explicit) == OnboardingState.CONFIGURED
+    # Once the explicit path goes away the env token must NOT be consulted.
+    explicit.unlink()
+    assert detect_state(token_path=explicit) == OnboardingState.NEEDS_SETUP
 
 
-# ── bot_token_source (startup canary replacing wizard R10 probe) ──────────────
-#
 # These tests use dependency injection (env_getter / path_resolver kwargs)
 # rather than pytest's monkeypatch fixture. The resolver's own contract
 # is "consult these two sources" — injection lets each test express that
@@ -82,7 +86,7 @@ def test_token_source_file_when_env_blank(tmp_path: Path) -> None:
     file_token = tmp_path / "bot-shared-token"
     file_token.write_text("from-file\n")
     src = bot_token_source(
-        env_getter=_env_map({"MUSIC_DL_BOT_TOKEN": "   "}),  # whitespace-only
+        env_getter=_env_map({"MUSIC_DL_BOT_TOKEN": "   "}),
         path_resolver=lambda: file_token,
     )
     assert src is TokenSource.FILE
@@ -91,7 +95,7 @@ def test_token_source_file_when_env_blank(tmp_path: Path) -> None:
 def test_token_source_none_when_nothing_configured(tmp_path: Path) -> None:
     missing = tmp_path / "no-such-file"
     src = bot_token_source(
-        env_getter=_env_map({}),  # env unset
+        env_getter=_env_map({}),
         path_resolver=lambda: missing,
     )
     assert src is TokenSource.NONE
@@ -99,7 +103,7 @@ def test_token_source_none_when_nothing_configured(tmp_path: Path) -> None:
 
 def test_token_source_none_when_file_empty(tmp_path: Path) -> None:
     empty = tmp_path / "bot-shared-token"
-    empty.write_text("   \n")  # whitespace-only
+    empty.write_text("   \n")
     src = bot_token_source(
         env_getter=_env_map({}),
         path_resolver=lambda: empty,

@@ -418,7 +418,7 @@ class TestTransientReadErrorsAndUnreadableSettling:
         assert moved["title"] == "Track"
         assert db.get(str(old_path)) is None
         # Appeared path must not be re-indexed as a NULL stub after migrate.
-        assert moved["status"] != "unreadable" or moved["artist"] == "A"
+        assert moved["status"] != "unreadable"
         db.close()
 
     def test_extension_mismatched_flac_settles_unreadable_until_stat_changes(

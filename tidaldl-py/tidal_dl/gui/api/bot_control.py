@@ -298,10 +298,6 @@ def _status_for_app(app) -> dict:
     }
 
 
-def _running_process(request: Request):
-    return _running_process_for_app(request.app)
-
-
 def _running_process_for_app(app, *, pid_alive=None):
     check_alive = pid_alive or _pid_alive
     with _bot_lifecycle_lock:
@@ -319,10 +315,6 @@ def _running_process_for_app(app, *, pid_alive=None):
             return proc
         _forget_recorded_pid(app)
         return None
-
-
-def _stop_bot(request: Request) -> None:
-    _stop_bot_for_app(request.app)
 
 
 def _win32_kernel32():
@@ -478,12 +470,18 @@ def _win32_terminate_pid(
         kernel32.CloseHandle(handle)
 
 
+def _win32_pid_expectations(pid: int) -> tuple:
+    """Derive create-time/exe-name expectations from recorded PID metadata."""
+    meta = _read_pid_metadata(pid)
+    expected_create_time = meta.get("create_time") if meta else None
+    expected_exe = meta.get("exe") if meta else None
+    expected_exe_names = (expected_exe, "bun.exe", "bun") if expected_exe else ("bun.exe", "bun")
+    return expected_create_time, expected_exe_names
+
+
 def _terminate_pid(pid: int, *, force: bool = False) -> None:
     if sys.platform == "win32":
-        meta = _read_pid_metadata(pid)
-        expected_create_time = meta.get("create_time") if meta else None
-        expected_exe = meta.get("exe") if meta else None
-        expected_exe_names = (expected_exe, "bun.exe", "bun") if expected_exe else ("bun.exe", "bun")
+        expected_create_time, expected_exe_names = _win32_pid_expectations(pid)
         _win32_terminate_pid(
             pid,
             expected_create_time=expected_create_time,
@@ -515,10 +513,7 @@ def _stop_bot_for_app(app, *, win32_terminator=None, pid_alive=None) -> None:
     check_alive = pid_alive or _pid_alive
     pid = proc if isinstance(proc, int) else proc.pid
     if isinstance(proc, int) and (sys.platform == "win32" or win32_terminator is not None):
-        meta = _read_pid_metadata(pid)
-        expected_create_time = meta.get("create_time") if meta else None
-        expected_exe = meta.get("exe") if meta else None
-        expected_exe_names = (expected_exe, "bun.exe", "bun") if expected_exe else ("bun.exe", "bun")
+        expected_create_time, expected_exe_names = _win32_pid_expectations(pid)
         terminator = win32_terminator or _win32_terminate_pid
         outcome = terminator(
             pid,
@@ -683,7 +678,7 @@ def _saved_labels(values: dict[str, str]) -> dict[str, str]:
     labels = {
         "discord_application_id": _id_label("Application", saved_ids["discord_application_id"]),
         "allowed_guild_id": _id_label("Server", saved_ids["allowed_guild_id"]),
-        "allowed_channel_id": _channel_label(saved_ids["allowed_channel_id"]),
+        "allowed_channel_id": _id_label("Channel", saved_ids["allowed_channel_id"]),
         "allowed_user_id": _id_label("User", saved_ids["allowed_user_id"]),
     }
 
@@ -717,12 +712,6 @@ def _id_label(prefix: str, value: str) -> str:
     if not value:
         return ""
     return f"{prefix} {value}" if value.isdigit() else f"{prefix} saved"
-
-
-def _channel_label(value: str) -> str:
-    if not value:
-        return ""
-    return f"Channel {value}" if value.isdigit() else "Channel saved"
 
 
 def _looks_like_discord_token(value: str) -> bool:

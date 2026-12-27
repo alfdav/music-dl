@@ -53,22 +53,10 @@ if TYPE_CHECKING:
 _console = Console()
 
 
-# ---------------------------------------------------------------------------
-# Data types
-# ---------------------------------------------------------------------------
-
-
 class TrackEntry:
-    """A single track entry parsed from an import file.
+    """A single track entry parsed from an import file (``raw`` kept for diagnostics)."""
 
-    Attributes:
-        title (str): Track title.
-        artist (str): Artist name (primary).
-        isrc (str): ISRC identifier, empty string if not provided.
-        raw (str): Original line / row as read from the file (for diagnostics).
-    """
-
-    __slots__ = ("title", "artist", "isrc", "raw")
+    __slots__ = ("artist", "isrc", "raw", "title")
     title: str
     artist: str
     isrc: str
@@ -85,36 +73,18 @@ class TrackEntry:
         return f"TrackEntry(artist={self.artist!r}, title={self.title!r}, isrc={self.isrc!r})"
 
 
-# ---------------------------------------------------------------------------
-# PlaylistImporter
-# ---------------------------------------------------------------------------
-
-
 class PlaylistImporter:
-    """Parse a foreign-platform track list and match entries to TIDAL tracks.
+    """Parse a foreign-platform track list and match entries to TIDAL tracks."""
 
-    Args:
-        session (Session): An authenticated ``tidalapi.Session``.
-    """
-
-    def __init__(self, session: "Session") -> None:
+    def __init__(self, session: Session) -> None:
         self._session = session
 
-    # ------------------------------------------------------------------
-    # Parsing
-    # ------------------------------------------------------------------
 
     def parse_file(self, path: str | pathlib.Path) -> list[TrackEntry]:
         """Parse *path* into a list of :class:`TrackEntry` objects.
 
         Auto-detects whether the file is CSV/TSV (has a recognisable header)
         or plain text (``Artist - Title`` per line).
-
-        Args:
-            path (str | pathlib.Path): Path to the import file.
-
-        Returns:
-            list[TrackEntry]: Parsed track entries.
 
         Raises:
             ValueError: If the file cannot be parsed (empty, unreadable header, etc.).
@@ -140,12 +110,6 @@ class PlaylistImporter:
 
     def _parse_csv(self, text: str) -> list[TrackEntry]:
         """Parse CSV/TSV content.
-
-        Args:
-            text (str): Raw file content.
-
-        Returns:
-            list[TrackEntry]: Parsed entries.
 
         Raises:
             ValueError: If required columns are missing.
@@ -176,9 +140,11 @@ class PlaylistImporter:
 
         entries: list[TrackEntry] = []
         for row in reader:
-            title = row.get(title_col, "").strip()
-            artist = row.get(artist_col, "").strip()
-            isrc = row.get(isrc_col, "").strip() if isrc_col else ""
+            # csv.DictReader yields None for missing trailing fields —
+            # `row.get(col, "")` alone would return None and crash on .strip().
+            title = (row.get(title_col) or "").strip()
+            artist = (row.get(artist_col) or "").strip()
+            isrc = (row.get(isrc_col) or "").strip() if isrc_col else ""
 
             if not title or not artist:
                 continue
@@ -188,14 +154,7 @@ class PlaylistImporter:
         return entries
 
     def _parse_plain(self, text: str) -> list[TrackEntry]:
-        """Parse plain-text ``Artist - Title`` lines.
-
-        Args:
-            text (str): Raw file content.
-
-        Returns:
-            list[TrackEntry]: Parsed entries.
-        """
+        """Parse plain-text ``Artist - Title`` lines."""
         entries: list[TrackEntry] = []
 
         for line in text.splitlines():
@@ -204,7 +163,6 @@ class PlaylistImporter:
                 continue
 
             if " - " not in line:
-                # Can't split cleanly — skip with a warning
                 _console.print(f"[yellow]Skipping unparseable line:[/yellow] {line!r}")
                 continue
 
@@ -214,11 +172,8 @@ class PlaylistImporter:
 
         return entries
 
-    # ------------------------------------------------------------------
-    # Matching
-    # ------------------------------------------------------------------
 
-    def match_track(self, entry: TrackEntry) -> "Track | None":
+    def match_track(self, entry: TrackEntry) -> Track | None:
         """Find the best TIDAL :class:`~tidalapi.media.Track` for *entry*.
 
         Strategy:
@@ -226,13 +181,7 @@ class PlaylistImporter:
           2. Otherwise (or if ISRC search yields nothing), fall back to a
              ``"{artist} {title}"`` free-text search and return the top hit.
 
-        Args:
-            entry (TrackEntry): Track entry to match.
-
-        Returns:
-            Track | None: Matched TIDAL track, or ``None`` if no match found.
         """
-        # --- ISRC-first ---
         if entry.isrc:
             try:
                 results = self._session.search(
@@ -243,10 +192,9 @@ class PlaylistImporter:
                 for track in results.get("tracks", []):
                     if getattr(track, "isrc", "").upper() == entry.isrc:
                         return track
-            except Exception:
-                pass  # fall through to text search
+            except Exception:  # noqa: BLE001, S110 — fall through to text search
+                pass
 
-        # --- Text search fallback ---
         query = f"{entry.artist} {entry.title}"
         try:
             results = self._session.search(
@@ -257,30 +205,22 @@ class PlaylistImporter:
             tracks = results.get("tracks", [])
             if tracks:
                 return tracks[0]
-        except Exception:
+        except Exception:  # noqa: BLE001, S110 — no match is a valid outcome
             pass
 
         return None
 
-    # ------------------------------------------------------------------
-    # Orchestration
-    # ------------------------------------------------------------------
 
     def import_and_download(
         self,
         path: str | pathlib.Path,
-        dl: "Download",
+        dl: Download,
         file_template: str,
     ) -> None:
         """Parse *path*, match each entry to TIDAL, and download matched tracks.
 
         A Rich summary panel is printed at the end showing matched and
         unmatched entries.
-
-        Args:
-            path (str | pathlib.Path): Import file path.
-            dl (Download): Configured :class:`~tidal_dl.download.Download` instance.
-            file_template (str): File naming template (e.g. ``settings.data.format_track``).
         """
         _console.print(f"[cyan]Parsing import file:[/cyan] {path}")
 
@@ -292,7 +232,7 @@ class PlaylistImporter:
 
         _console.print(f"[cyan]Parsed {len(entries)} entries. Matching to TIDAL...[/cyan]")
 
-        matched: list[tuple[TrackEntry, "Track"]] = []
+        matched: list[tuple[TrackEntry, Track]] = []
         unmatched: list[TrackEntry] = []
 
         for entry in entries:
@@ -329,21 +269,8 @@ class PlaylistImporter:
             err_console.print(table)
 
 
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
-
-
 def _find_col(fieldnames: list[str], candidates: tuple[str, ...]) -> str | None:
-    """Return the first fieldname that matches any candidate (case-insensitive).
-
-    Args:
-        fieldnames (list[str]): Available column names (already lowercased).
-        candidates (tuple[str, ...]): Acceptable column name variants.
-
-    Returns:
-        str | None: Matched fieldname, or ``None``.
-    """
+    """Return the first fieldname that matches any candidate (case-insensitive)."""
     for candidate in candidates:
         if candidate in fieldnames:
             return candidate

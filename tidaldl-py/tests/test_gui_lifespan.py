@@ -28,8 +28,6 @@ def test_create_app_does_not_emit_on_event_deprecation_warning():
 
 
 def test_gui_lifespan_invokes_noninteractive_source_resolution(tmp_path):
-    assert not (tmp_path / "token.json").exists()
-
     app = create_app(port=8765, job_db_path=tmp_path / "jobs.db")
     with TestClient(app) as client:
         response = client.get("/api/server/health", headers={"host": "localhost:8765"})
@@ -59,7 +57,10 @@ def test_health_returns_structured_daemon_state():
 def _wait_for_source_restore(app, timeout: float = 2.0) -> None:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
-        if getattr(app.state, "source_restore_attempted", False):
+        # Wait for the restore THREAD to finish, not just to start —
+        # `attempted` is set before resolve_source/token_persist run, and
+        # returning early let tests race the restore.
+        if getattr(app.state, "source_restore_done", False):
             return
         time.sleep(0.01)
     raise AssertionError("Tidal restore was not attempted after ready")
@@ -172,7 +173,6 @@ def test_lifespan_does_not_persist_empty_session_after_hifi_restore(tmp_path, mo
     with TestClient(app) as client:
         response = client.get("/api/server/health", headers={"host": "localhost:8765"})
         _wait_for_source_restore(app)
-        time.sleep(0.05)
 
     assert response.status_code == 200
     assert app.state.source_restored is True
@@ -315,7 +315,7 @@ def test_recover_download_jobs_runs_before_first_claim(tmp_path, monkeypatch):
         response = client.get("/api/server/health", headers={"host": "localhost:8765"})
         assert response.status_code == 200
         assert recovered.wait(timeout=2)
-        claimed.wait(timeout=1)
+        assert claimed.wait(timeout=1), "worker must claim the queued job after recovery"
 
     assert "recover" in order
     assert "claim-before-recover" not in order

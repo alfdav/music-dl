@@ -14,20 +14,8 @@ class TestSetupStatus:
         assert "logged_in" in data
         assert "scan_paths_configured" in data
         assert "setup_complete" in data
-
-    def test_logged_in_is_bool(self, client):
-        resp = client.get("/api/setup/status", headers=client._host_header)
-        data = resp.json()
         assert isinstance(data["logged_in"], bool)
-
-    def test_scan_paths_configured_is_bool(self, client):
-        resp = client.get("/api/setup/status", headers=client._host_header)
-        data = resp.json()
         assert isinstance(data["scan_paths_configured"], bool)
-
-    def test_setup_complete_is_bool(self, client):
-        resp = client.get("/api/setup/status", headers=client._host_header)
-        data = resp.json()
         assert isinstance(data["setup_complete"], bool)
 
     def test_setup_complete_reflects_logged_in_and_paths(self, client):
@@ -128,8 +116,9 @@ class TestSetupValidatePath:
 
     def test_requires_csrf_token(self, client):
         """POST without CSRF token must be rejected with 403."""
-        from tidal_dl.gui import create_app
         from fastapi.testclient import TestClient
+
+        from tidal_dl.gui import create_app
 
         c = TestClient(create_app(port=8765))
         resp = c.post(

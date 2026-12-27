@@ -12,9 +12,6 @@ from tidalapi.media import Quality, VideoQuality
 
 from tidal_dl.config import reset_singletons
 
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
 
 def _make_tidal(tmp_path):
     """Instantiate a Tidal config object with no real filesystem side-effects."""
@@ -36,10 +33,6 @@ def _make_tidal(tmp_path):
     return tidal
 
 
-# ---------------------------------------------------------------------------
-# Fixtures
-# ---------------------------------------------------------------------------
-
 @pytest.fixture(autouse=True)
 def _reset_singletons():
     reset_singletons()
@@ -51,10 +44,6 @@ def _reset_singletons():
 def tidal(tmp_path):
     return _make_tidal(tmp_path)
 
-
-# ---------------------------------------------------------------------------
-# Test: guard – token expiry_time is 0 or unset
-# ---------------------------------------------------------------------------
 
 class TestEnsureTokenFreshGuards:
     def test_tidal_session_uses_certifi_ca_bundle(self, clear_singletons):
@@ -107,10 +96,6 @@ class TestEnsureTokenFreshGuards:
         assert tidal._last_refresh_outcome == "rejected"
 
 
-# ---------------------------------------------------------------------------
-# Test: refresh fires when token is near expiry
-# ---------------------------------------------------------------------------
-
 class TestEnsureTokenFreshRefreshFires:
     def test_calls_token_refresh_with_refresh_token(self, tidal):
         tidal.data.expiry_time = time.time() + 60  # 60s left, inside 300s window
@@ -155,10 +140,6 @@ class TestEnsureTokenFreshRefreshFires:
         tidal.session.token_refresh.assert_not_called()
 
 
-# ---------------------------------------------------------------------------
-# Test: token_persist is called after successful refresh
-# ---------------------------------------------------------------------------
-
 class TestTokenPersistOnRefresh:
     def test_token_persist_called_after_refresh(self, tidal):
         tidal.data.expiry_time = time.time() + 60
@@ -195,10 +176,6 @@ class TestTokenPersistOnRefresh:
         mock_persist.assert_not_called()
 
 
-# ---------------------------------------------------------------------------
-# Test: exception handling in refresh path
-# ---------------------------------------------------------------------------
-
 class TestEnsureTokenFreshErrorHandling:
     def test_returns_false_on_token_refresh_exception(self, tidal):
         tidal.data.expiry_time = time.time() + 60
@@ -219,10 +196,6 @@ class TestEnsureTokenFreshErrorHandling:
         result = tidal._ensure_token_fresh()
         assert result is False
 
-
-# ---------------------------------------------------------------------------
-# Test: datetime expiry_time is handled correctly
-# ---------------------------------------------------------------------------
 
 class TestDatetimeExpiryHandling:
     def test_token_persist_treats_naive_expiry_as_utc(self, tidal):

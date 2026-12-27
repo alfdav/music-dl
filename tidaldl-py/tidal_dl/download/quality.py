@@ -6,6 +6,7 @@ from tidal_dl.constants import HIFI_QUALITY_MAP, QUALITY_RANK, quality_name
 from tidal_dl.dash import Representation
 
 _HIRES_TIERS = frozenset({"HI_RES", "HI_RES_LOSSLESS"})
+_HIFI_ALIAS_TIERS = frozenset({"HIRES_LOSSLESS", "HIRES"})
 _HIRES_TAGS = frozenset({"HIRES_LOSSLESS", "HIRES", "HI_RES_LOSSLESS", "HI_RES", "MQA"})
 _HIRES_FORMATS = frozenset({"FLAC_HIRES"})
 
@@ -96,20 +97,23 @@ def should_require_hires_delivery(
 
 def hifi_quality_param(requested: object | None) -> str:
     name = normalize_quality_name(requested)
-    if name in _HIRES_TIERS or name in {"HIRES_LOSSLESS", "HIRES"}:
+    if name in _HIRES_TIERS or name in _HIFI_ALIAS_TIERS:
         return "HI_RES_LOSSLESS"
     return HIFI_QUALITY_MAP.get(name, name or "LOSSLESS")
 
 
-def _jsonapi_attributes(body: object) -> dict:
-    if not isinstance(body, dict):
+def _jsonapi_data(payload: object) -> dict:
+    """First JSON:API `data` object: unwraps a singleton list, tolerates bad shapes."""
+    if not isinstance(payload, dict):
         return {}
-    data = body.get("data")
+    data = payload.get("data")
     if isinstance(data, list):
         data = data[0] if data and isinstance(data[0], dict) else {}
-    if not isinstance(data, dict):
-        return {}
-    attrs = data.get("attributes") or {}
+    return data if isinstance(data, dict) else {}
+
+
+def _jsonapi_attributes(body: object) -> dict:
+    attrs = _jsonapi_data(body).get("attributes") or {}
     return attrs if isinstance(attrs, dict) else {}
 
 
@@ -158,18 +162,14 @@ def fetch_track_manifest_formats(
 
 
 def unwrap_playback_payload(payload: dict) -> dict:
-    if not isinstance(payload, dict):
-        return {}
-    data = payload.get("data")
-    if isinstance(data, list):
-        data = data[0] if data and isinstance(data[0], dict) else {}
-    if isinstance(data, dict) and (
-        "manifest" in data or "audioQuality" in data or "manifestMimeType" in data
-    ):
+    data = _jsonapi_data(payload)
+    if "manifest" in data or "audioQuality" in data or "manifestMimeType" in data:
         return data
-    if "manifest" in payload or "audioQuality" in payload or "manifestMimeType" in payload:
+    if isinstance(payload, dict) and (
+        "manifest" in payload or "audioQuality" in payload or "manifestMimeType" in payload
+    ):
         return payload
-    return data if isinstance(data, dict) else {}
+    return data
 
 
 def _rep_score(rep: Representation) -> tuple[int, int, int, int]:
@@ -262,7 +262,7 @@ def session_can_deliver_hires(session_max: object | None) -> bool | None:
     name = normalize_quality_name(session_max)
     if not name:
         return None
-    if name in _HIRES_TIERS or name in {"HIRES_LOSSLESS", "HIRES"}:
+    if name in _HIRES_TIERS or name in _HIFI_ALIAS_TIERS:
         return True
     if name in QUALITY_RANK:
         return False

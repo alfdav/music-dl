@@ -153,6 +153,9 @@ class HiFiApiClient:
                     if not isinstance(payload, dict):
                         continue
                     urls = _tracker_instance_urls(payload.get("streaming"), payload.get("api"))
+                    # An empty tracker payload is a valid, cacheable result —
+                    # pinned by test_phase2_resilience: no fallback to the
+                    # remaining trackers.
                     type(self)._discovery_cache = (now, urls)
                     return list(urls)
                 except (requests.RequestException, ValueError):
@@ -203,13 +206,17 @@ class HiFiApiClient:
                 return response.json()
             except (requests.Timeout, requests.ConnectionError, requests.HTTPError, ValueError) as exc:
                 last_error = exc
-                self._mark_instance_dead(instance)
                 response = getattr(exc, "response", None)
-                if response is not None and response.status_code in {401, 403, 429}:
+                status = getattr(response, "status_code", None)
+                # A 404 means the requested item is absent, not that the
+                # instance is unhealthy — only instance-level failures may
+                # poison the dead pool.
+                if status != 404:
+                    self._mark_instance_dead(instance)
+                if response is not None and status in {401, 403, 429}:
                     break
         if last_error:
             raise requests.RequestException(str(last_error)) from last_error
-        raise requests.RequestException("Hi-Fi API request failed")
 
     def health_check(self) -> str | None:
         live = self.live_instances()

@@ -63,8 +63,6 @@ def test_flattened_codec_folder_is_not_minted(tmp_path: Path) -> None:
     )
 
     assert result == "Danny Frost/Greatest Hits/Winter Garden"
-    assert "[FLAC]" not in result
-    assert not result.startswith("Danny Frost - ")
 
 
 def test_artist_prefixed_album_folder_is_not_minted(tmp_path: Path) -> None:
@@ -122,8 +120,6 @@ def test_flat_album_with_disc_is_not_minted(tmp_path: Path) -> None:
     )
 
     assert result == "Danny Frost/Greatest Hits/CD1/Winter Garden"
-    assert "[FLAC]" not in result
-    assert not result.startswith("Danny Frost - ")
 
 
 def test_prefers_bare_sibling_over_prefixed_when_both_exist(tmp_path: Path) -> None:

@@ -4,21 +4,33 @@ import pathlib
 
 import mutagen
 from mutagen import flac, id3, mp4
-from mutagen.id3 import APIC, SYLT, TALB, TBPM, TCOM, TCOP, TDRC, TIT2, TKEY, TPE1, TPE2, TPOS, TRCK, TSRC, TXXX, USLT, WOAS
+from mutagen.id3 import (
+    APIC,
+    SYLT,
+    TALB,
+    TBPM,
+    TCOM,
+    TCOP,
+    TDRC,
+    TIT2,
+    TKEY,
+    TPE1,
+    TPE2,
+    TPOS,
+    TRCK,
+    TSRC,
+    TXXX,
+    USLT,
+    WOAS,
+)
+
+from tidal_dl.gui.lyrics_local import parse_lrc_text
 
 
 class Metadata:
     """Write metadata tags to a media file.
 
     Supports FLAC, MP3 (ID3), and MP4/M4A containers.
-
-    Attributes:
-        path_file (str | pathlib.Path): Path to the media file.
-        title (str): Track title.
-        album (str): Album name.
-        albumartist (str): Album artist string.
-        artists (str): Track artist string.
-        ... (see __init__ for full list)
     """
 
     path_file: str | pathlib.Path
@@ -110,11 +122,7 @@ class Metadata:
         self.m = mutagen.File(self.path_file)
 
     def _cover(self) -> bool:
-        """Embed the cover image into the file.
-
-        Returns:
-            bool: True if cover was embedded.
-        """
+        """Embed the cover image into the file."""
         if not self.cover_data:
             return False
 
@@ -133,11 +141,7 @@ class Metadata:
         return True
 
     def save(self) -> bool:
-        """Write all tags and cover to the file.
-
-        Returns:
-            bool: True if tags were saved successfully.
-        """
+        """Write all tags and cover to the file."""
         if not self.m.tags:
             self.m.add_tags()
 
@@ -193,7 +197,18 @@ class Metadata:
         self.m.tags.add(TDRC(encoding=3, text=self.date))
         self.m.tags.add(TCOM(encoding=3, text=self.composer))
         self.m.tags.add(TSRC(encoding=3, text=self.isrc))
-        self.m.tags.add(SYLT(encoding=3, desc="text", text=self.lyrics))
+        # SYLT needs (text, timestamp_ms) tuples; a raw string raises ValueError on save.
+        synced_lines = parse_lrc_text(self.lyrics)[0] if self.lyrics else []
+        if synced_lines:
+            self.m.tags.add(
+                SYLT(
+                    encoding=3,
+                    format=2,  # timestamps in milliseconds
+                    type=1,  # lyrics
+                    desc="text",
+                    text=[(line["text"], line["start_ms"]) for line in synced_lines],
+                )
+            )
         self.m.tags.add(USLT(encoding=3, desc="text", text=self.lyrics_unsynced))
         self.m.tags.add(WOAS(text=self.url_share))  # Official Audio Source URL
         self.m.tags.add(TXXX(encoding=3, desc=self.target_upc["MP3"], text=self.upc))

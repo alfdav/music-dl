@@ -53,10 +53,6 @@ export class VoiceManager {
     return this.player;
   }
 
-  getTextChannel(): TextBasedChannel | null {
-    return this.textChannel;
-  }
-
   isConnected(): boolean {
     return (
       this.connection !== null &&
@@ -126,29 +122,47 @@ export class VoiceManager {
     connection.on("stateChange" as any, async (_: any, newState: any) => {
       if (newState.status !== VoiceConnectionStatus.Disconnected) return;
 
+      const giveUp = async () => {
+        // R6: all retries exhausted — report in text channel
+        this.destroyConnection();
+        if (this.textChannel && "send" in this.textChannel) {
+          try {
+            await this.textChannel.send(
+              `Lost voice connection and couldn't reconnect after ${this.maxRetries} attempts. Use /summon to reconnect.`,
+            );
+          } catch {
+            // nothing more to do
+          }
+        }
+      };
+
+      // 4014 = Discord asked us not to reconnect; retrying cannot succeed.
+      if (newState.closeCode === 4014) {
+        await giveUp();
+        return;
+      }
+
       let retries = 0;
       while (retries < this.maxRetries) {
         retries++;
         try {
-          await entersState(connection, VoiceConnectionStatus.Connecting, this.reconnectTimeoutMs);
+          // A disconnected connection recovers via Signalling (network
+          // close) or Connecting (adapter unavailable) — wait for either,
+          // then for Ready. Waiting only for Connecting times out.
+          await Promise.race([
+            entersState(connection, VoiceConnectionStatus.Signalling, this.reconnectTimeoutMs),
+            entersState(connection, VoiceConnectionStatus.Connecting, this.reconnectTimeoutMs),
+          ]);
           await entersState(connection, VoiceConnectionStatus.Ready, this.reconnectTimeoutMs);
           return;
         } catch {
-          // retry
+          // The connection does not resume on its own — nudge it to rejoin
+          // before the next attempt.
+          try { connection.rejoin(); } catch { /* already destroyed */ }
         }
       }
 
-      // R6: all retries exhausted — report in text channel
-      this.destroyConnection();
-      if (this.textChannel && "send" in this.textChannel) {
-        try {
-          await this.textChannel.send(
-            `Lost voice connection and couldn't reconnect after ${this.maxRetries} attempts. Use /summon to reconnect.`,
-          );
-        } catch {
-          // nothing more to do
-        }
-      }
+      await giveUp();
     });
   }
 
@@ -188,6 +202,7 @@ export class Playback {
   private currentTranscoder: AudioTranscoder | null = null;
   private currentVolume = 1.0;
   private stopping = false;
+  private errorAdvanceArmed = false;
   private readonly logger: { error: (...args: unknown[]) => void };
 
   constructor(
@@ -202,11 +217,19 @@ export class Playback {
     // R5-AC3: on track end, advance the queue per repeat mode.
     player.on(AudioPlayerStatus.Idle, (oldState, _newState) => {
       if (oldState.status === AudioPlayerStatus.Idle) return; // not a transition
+      if (this.errorAdvanceArmed) {
+        // A stream error already advanced the queue; @discordjs/voice always
+        // transitions the player to Idle right after emitting "error", and
+        // advancing again here would skip a track.
+        this.errorAdvanceArmed = false;
+        return;
+      }
       void this.handleTrackEnd();
     });
     // R5-AC5: track failure → log + advance.
     player.on("error", (error) => {
       this.logger.error("audio player error:", error);
+      this.errorAdvanceArmed = true; // an Idle transition follows this error
       void this.handleTrackEnd();
     });
   }

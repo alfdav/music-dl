@@ -32,10 +32,7 @@ def sqlite_int64(n: int | None) -> int | None:
     """
     if n is None or isinstance(n, bool) or not isinstance(n, int):
         return None
-    try:
-        unsigned = n % _SQLITE_INT64_MOD
-    except (ArithmeticError, TypeError, ValueError):
-        return None
+    unsigned = n % _SQLITE_INT64_MOD
     if unsigned >= _SQLITE_INT64_SIGN:
         return unsigned - _SQLITE_INT64_MOD
     return unsigned

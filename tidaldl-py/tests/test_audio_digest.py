@@ -174,8 +174,7 @@ class TestStreamBlake2bWav:
         raw = bytearray(wav_a.read_bytes())
         info_payload = b"INFOINAM\x05\x00\x00\x00Track\x00"  # odd subchunk padded inside LIST
         list_chunk = b"LIST" + struct.pack("<I", len(info_payload)) + info_payload
-        if len(info_payload) % 2 == 1:
-            list_chunk += b"\x00"
+        list_chunk += b"\x00" * (len(info_payload) % 2)
         raw.extend(list_chunk)
         raw[4:8] = struct.pack("<I", len(raw) - 8)
         wav_a.write_bytes(bytes(raw))
@@ -460,15 +459,7 @@ class TestLeadingApev2Mp3:
         tag_size = len(item) + 32
         version = struct.pack("<I", 2000)
         count = struct.pack("<I", 1)
-        # header flags: bit29 header, bit31 has header, bit30 no footer optional
-        flags_hdr = struct.pack("<I", (1 << 29) | (1 << 31) | (1 << 30))
-        flags_ftr = struct.pack("<I", (1 << 31) | (1 << 30))  # footer without header bit29
         reserved = b"\x00" * 8
-        header = b"APETAGEX" + version + struct.pack("<I", tag_size) + count + flags_hdr + reserved
-        # no footer when bit30 set — total = 32 + tag_size would double-count footer.
-        # With no-footer flag, size still includes the 32-byte terminating structure?
-        # Hydrogenaudio: "size of the tag including footer but not header".
-        # With "tag has no footer", size is just items. Be conservative: include footer.
         flags_hdr = struct.pack("<I", (1 << 29) | (1 << 31))  # header + has header, has footer
         flags_ftr = struct.pack("<I", (0 << 29) | (1 << 31))  # footer + has header
         header = b"APETAGEX" + version + struct.pack("<I", tag_size) + count + flags_hdr + reserved

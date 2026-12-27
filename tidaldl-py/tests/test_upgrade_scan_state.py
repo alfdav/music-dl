@@ -110,9 +110,6 @@ def _candidate(path):
     }
 
 
-# --- F1 ---------------------------------------------------------------------
-
-
 def test_cancel_during_pacing_wait_sets_cancelled(tmp_path, monkeypatch):
     track_file = tmp_path / "song.m4a"
     track_file.write_bytes(b"x")
@@ -134,9 +131,6 @@ def test_cancel_during_pacing_wait_sets_cancelled(tmp_path, monkeypatch):
     types = [event["type"] for event, _snapshot in events]
     assert "scan_complete" not in types
     assert types[-1] == "scan_cancelled"
-
-
-# --- F2 ---------------------------------------------------------------------
 
 
 def test_terminal_state_and_running_cleared_before_broadcast(tmp_path, monkeypatch):
@@ -193,9 +187,6 @@ def test_error_path_clears_running_before_broadcast(monkeypatch):
     assert snapshot["status"] == "error"
 
 
-# --- F3 ---------------------------------------------------------------------
-
-
 def test_scan_status_does_not_overwrite_scan_started_during_rebuild(monkeypatch):
     _reset_scan_state(status="idle")
     cancel_event = threading.Event()
@@ -236,9 +227,6 @@ def test_scan_status_idle_rebuild_still_populates_state(monkeypatch):
     assert upgrade_api._scan_state["status"] == "complete"
 
 
-# --- F4 ---------------------------------------------------------------------
-
-
 def test_scan_status_reads_state_under_scan_lock(monkeypatch):
     class _LockProbeDict(dict):
         def __init__(self, *args, **kwargs):
@@ -273,9 +261,6 @@ def test_scan_status_reads_state_under_scan_lock(monkeypatch):
     assert resp["status"] == "complete"
     assert resp["checked"] == 1
     assert len(resp["results"]) == 1
-
-
-# --- F5 ---------------------------------------------------------------------
 
 
 def test_cancel_scan_accepts_only_while_running():

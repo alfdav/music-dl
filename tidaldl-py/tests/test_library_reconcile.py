@@ -109,7 +109,7 @@ def test_io_failure_then_success_indexes_in_same_pass(tmp_path: Path) -> None:
     assert str(track) in result.indexed
     row = db.get(str(track))
     assert row is not None
-    assert row["title"] == "01 Song" or row["title"] == "Song" or row["artist"] == "Artist"
+    assert row["title"] in ("01 Song", "Song")
     assert canon_path(str(track)) not in reconciler._io_failed_paths
     assert canon_path(str(track.parent)) not in reconciler._io_failed_dirs
     db.close()

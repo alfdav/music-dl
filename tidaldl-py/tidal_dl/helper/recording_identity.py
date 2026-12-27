@@ -68,10 +68,7 @@ def playable_library_row_for_isrc(db: LibraryDB | None, isrc: str | None) -> dic
     """
     if db is None or not isrc:
         return None
-    try:
-        rows = db.tracks_by_isrc(isrc)
-    except TypeError:
-        rows = db.tracks_by_isrc(isrc)
+    rows = db.tracks_by_isrc(isrc)
     for row in rows:
         path = (row or {}).get("path") or ""
         if path_has_skipped_scan_dir(path):
@@ -274,7 +271,7 @@ def _index_adopted_path(
         try:
             if db.migrate_path(old_str, new_str):
                 return
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.debug("adopt migrate failed %s -> %s", old_str, new_str, exc_info=True)
         try:
             if db.get(old_str):

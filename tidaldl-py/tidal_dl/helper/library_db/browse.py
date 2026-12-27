@@ -267,9 +267,7 @@ class BrowseMixin:
         """
         assert self._conn
 
-        # Cover art is resolved later from the page's tracks. A correlated
-        # cover-art subquery here scanned the path PK once per album
-        # (~500ms local / ~3s on the NAS-backed Mac library).
+        # Cover art is resolved later from the page's tracks.
         downloaded: dict[str, dict] = {}
         for row in self._conn.execute(
             f"""SELECT dh.album,

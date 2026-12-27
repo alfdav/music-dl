@@ -269,7 +269,7 @@ def test_track_url_can_be_queued_for_download_without_search(monkeypatch, client
 
     assert dl.status_code == 200
     assert dl.json()["status"] == "queued"
-    assert dl.json()["count"] >= 1
+    assert dl.json()["count"] == 1
     assert session.searches == []
 
 

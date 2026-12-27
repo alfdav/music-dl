@@ -1938,7 +1938,7 @@ function loadRecentAlbumsExpanded(fetchPage) {
      return loadLibraryRecentAlbumsExpanded;`,
   )(
     fetchPage,
-    12,
+    50,
     h,
     textEl,
     renderRecentAlbumRow,
@@ -3783,11 +3783,14 @@ describe('Tidal album upgrade affordance and cap clarity', () => {
       ...stateOverrides,
     };
 
+    // The sliced block references the shared download-icon const declared at
+    // the top of views.js; pass its literal so the harness matches production.
+    const dlIconSvg = viewsSource.match(/const DL_ICON_SVG = '([^']*)';/)[1];
     const fns = new Function(
       '_navBackControl', 'h', 'textEl', 'api', 'apiTidal', 'artGradient',
       'state', 'audio', 'playTrack', 'toast', 'qualityLabel', 'qualityRank',
       'refreshDlBadge', '_ensureGlobalSSE', 'renderTrackHeader', 'renderTrackRow',
-      'svgIcon', 'ICONS', 'document',
+      'svgIcon', 'ICONS', 'document', 'DL_ICON_SVG',
       `${block}\nreturn { _albumUpgradePlan, _setUpgradeBadge, renderAlbumDetail };`,
     )(
       () => null,
@@ -3809,6 +3812,7 @@ describe('Tidal album upgrade affordance and cap clarity', () => {
       svgIcon,
       ICONS,
       document,
+      dlIconSvg,
     );
     return { ...fns, toasts, h };
   }

@@ -135,9 +135,7 @@ def is_instruction_bearing(path: str) -> bool:
         return True
     if path.startswith("tidaldl-py/docs/") and path.endswith(".md"):
         return True
-    if path.startswith(".github/ISSUE_TEMPLATE/"):
-        return True
-    return False
+    return path.startswith(".github/ISSUE_TEMPLATE/")
 
 
 def doc_files(tracked: list[str]) -> list[str]:
@@ -185,7 +183,7 @@ def _citation_patterns(path: str) -> list[re.Pattern[str]]:
     ``:NNN`` (group 1), ``:NNN-MMM`` range end (group 2), or `` LNNN`` (group 3).
     """
     name = path.rsplit("/", 1)[-1]
-    stem = name[:-3] if name.endswith(".md") else name
+    stem = name.removesuffix(".md")
     patterns: list[re.Pattern[str]] = []
     anchor = r"(?::(\d+)(?:-(\d+))?|\s+L(\d+))?"
 
@@ -284,7 +282,7 @@ def scan_enforcement(
                     "provenance": "ENFORCED",
                     "source": "scan",
                 }
-    # Merge the verified conversion table. Only keep PROVEN-BY-MUTATION when the
+    # Merge the verified conversion table. Only keep MUTATION-PROVEN when the
     # test file really contains a mutation harness.
     for test, doc, lines, declared in VERIFIED_MAPPINGS:
         if doc not in result or test not in test_texts:

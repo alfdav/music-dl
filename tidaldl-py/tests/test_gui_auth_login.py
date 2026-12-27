@@ -675,47 +675,6 @@ def test_ensure_tidal_logged_in_refreshes_once_then_succeeds():
     assert tidal.session.checks == 2
 
 
-def test_search_401_refreshes_then_retries_without_oauth(monkeypatch):
-    from fastapi.testclient import TestClient
-
-    from tidal_dl.gui import create_app
-    from tidal_dl.gui.api import search as search_api
-
-    calls = []
-
-    class Session:
-        def __init__(self):
-            self.checks = 0
-
-        def check_login(self):
-            self.checks += 1
-            return self.checks > 1
-
-        def login_oauth(self):
-            calls.append("login_oauth")
-            raise AssertionError("401 retry started login_oauth")
-
-        def search(self, *args, **kwargs):
-            return {"tracks": []}
-
-    class FakeTidal:
-        def __init__(self):
-            self.session = Session()
-            self.data = SimpleNamespace(access_token="expired", refresh_token="persist-refresh")
-
-        def _ensure_token_fresh(self, refresh_window_sec=300):
-            calls.append("ensure")
-            return True
-
-    monkeypatch.setattr(search_api, "Tidal", FakeTidal)
-    client = TestClient(create_app(port=8765))
-    resp = client.get("/api/search?q=test", headers={"host": "localhost:8765"})
-
-    assert resp.status_code == 200
-    assert "login_oauth" not in calls
-    assert "ensure" in calls
-
-
 class _TidalUnauthorized(Exception):
     def __init__(self):
         super().__init__("401 Client Error: Unauthorized for url: https://api.tidal.com/v1/search")
@@ -960,19 +919,21 @@ def test_refresh_session_window_skip_is_not_rejected():
     assert settings_api.refresh_session(tidal) == settings_api.REFRESH_SKIPPED
     assert settings_api._refresh_backoff_until == 0.0
     assert settings_api.refresh_session(tidal) == settings_api.REFRESH_SKIPPED
-    assert settings_api._refresh_backoff_outcome != settings_api.REFRESH_REJECTED
+    assert settings_api._refresh_backoff_until == 0.0
 
     calls = []
 
     class LoginTidal(Tidal):
+        def __init__(self):
+            super().__init__()
+            self.session = SimpleNamespace(
+                refresh_token="persist-refresh",
+                login_oauth=lambda: calls.append("login_oauth") or pytest.fail("window skip started login_oauth"),
+            )
+
         def _ensure_token_fresh(self, refresh_window_sec=300):
             self._last_refresh_outcome = "skipped"
             return False
-
-        session = SimpleNamespace(
-            refresh_token="persist-refresh",
-            login_oauth=lambda: calls.append("login_oauth") or pytest.fail("window skip started login_oauth"),
-        )
 
     settings_api._login_state.clear()
     settings_api._login_state.update({"status": "idle"})

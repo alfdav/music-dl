@@ -176,16 +176,7 @@ class VerifyResult:
             names.append("version")
         return names
 
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "artist_ok": self.artist_ok,
-            "title_ok": self.title_ok,
-            "duration_ok": self.duration_ok,
-            "isrc_ok": self.isrc_ok,
-            "version_ok": self.version_ok,
-            "confidence": self.confidence,
-            "reasons": list(self.reasons),
-        }
+
 
 
 @dataclass

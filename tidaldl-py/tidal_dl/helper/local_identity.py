@@ -13,7 +13,7 @@ from typing import Any
 
 from tidal_dl.helper.library_scanner import path_has_skipped_scan_dir
 from tidal_dl.helper.path import _album_identity, _strip_codec_brackets, resolve_live_library_path
-from tidal_dl.helper.release_identity import compatible_title, fold, recording_title
+from tidal_dl.helper.release_identity import fold, recording_title
 
 _CATALOG_QUALITY = "_catalog_quality"
 
@@ -73,10 +73,6 @@ def artists_compatible(left: object | None, right: object | None) -> bool:
     if first in credit_members(right) or second in credit_members(left):
         return True
     return first in second or second in first
-
-
-def titles_compatible(left: object | None, right: object | None) -> bool:
-    return compatible_title(str(left or ""), str(right or ""))
 
 
 def _title_variants(*values: object | None) -> set[str]:

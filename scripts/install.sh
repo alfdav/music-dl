@@ -33,10 +33,6 @@ current_os() {
   uname -s
 }
 
-current_arch() {
-  uname -m
-}
-
 release_api_url() {
   if [ "$RELEASE_TAG" = "latest" ]; then
     printf 'https://api.github.com/repos/%s/releases/latest\n' "$REPO"
@@ -181,7 +177,7 @@ install_macos_dmg() {
 install_linux_appimage() {
   local release_json appimage_asset appimage_url version appimage_sha tmpdir appimage_file target
 
-  [ "$(current_arch)" = "x86_64" ] \
+  [ "$(uname -m)" = "x86_64" ] \
     || die "Linux quick install currently supports x86_64 only. Use the Docker installer on this machine:\n  curl -fsSL https://raw.githubusercontent.com/${REPO}/master/scripts/install-docker.sh | bash"
 
   say "Fetching ${RELEASE_TAG} release info"

@@ -91,8 +91,7 @@ def getItem(index: int) -> ApiKey:
     return _API_KEYS["keys"][index]
 
 
-def isItemValid(index: int) -> bool:
-    return getItem(index).get("valid") == "True"
+
 
 
 def first_valid_index() -> int:

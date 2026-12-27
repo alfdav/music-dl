@@ -202,6 +202,22 @@ describe("Playback", () => {
     expect(player.played.length).toBe(1);
   });
 
+  // R5-AC5: @discordjs/voice transitions the player to Idle right after a
+  // stream error — the error handler and the Idle handler must not both
+  // advance, or the queue skips a track.
+  test("player error followed by idle transition advances exactly once", async () => {
+    queue.append([{ id: "a" }, { id: "b" }, { id: "c" }]);
+    await playback.playCurrent();
+    player.played = [];
+
+    player.emitError(new Error("decoder blew up"));
+    player.emitTrackEnd();
+    await new Promise((r) => setTimeout(r, 0));
+
+    expect(queue.current()?.id).toBe("b");
+    expect(player.played.length).toBe(1);
+  });
+
   test("intentional stop does not auto-advance", async () => {
     queue.setRepeat("all");
     queue.append([{ id: "a" }, { id: "b" }]);

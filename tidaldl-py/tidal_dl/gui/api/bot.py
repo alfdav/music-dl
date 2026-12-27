@@ -132,7 +132,7 @@ def _lookup_local_metadata(path: str) -> dict[str, Any]:
     return {"title": Path(path).stem, "artist": "", "duration": 0}
 
 
-def _serialize_tidal_track(track: Any, isrc_index: Any | None = None) -> dict:
+def _serialize_tidal_track(track: Any) -> dict:
     """Turn a tidalapi Track into a bot queue item."""
     from tidal_dl.gui.services.db import library_db
 
@@ -149,19 +149,6 @@ def _serialize_tidal_track(track: Any, isrc_index: Any | None = None) -> dict:
         "local": is_local,
         "duration": track.duration or 0,
         "isrc": isrc,
-    }
-
-
-def _serialize_local_item(path: str) -> dict:
-    """Turn a local audio path into a bot queue item."""
-    meta = _lookup_local_metadata(path)
-    return {
-        "id": _encode_local_id(path),
-        "title": meta["title"],
-        "artist": meta["artist"],
-        "source_type": "local",
-        "local": True,
-        "duration": meta["duration"],
     }
 
 
@@ -423,7 +410,12 @@ def trigger_bot_download(
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Tidal track lookup failed: {exc}") from exc
 
-    queued = request.app.state.download_jobs.enqueue_download([track_id])
+    try:
+        # QualityMismatchError (a ValueError) and any other bad-input error
+        # from the enqueue path must surface as 400, not an unhandled 500.
+        queued = request.app.state.download_jobs.enqueue_download([track_id])
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=f"Could not queue download: {exc}") from exc
     status = queued["status"]
     if status == "already_queued":
         status = "queued"

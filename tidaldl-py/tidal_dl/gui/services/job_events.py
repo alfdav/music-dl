@@ -13,11 +13,6 @@ class JobEventHub:
         self._lock = threading.Lock()
 
     @property
-    def client_count(self) -> int:
-        with self._lock:
-            return len(self._clients)
-
-    @property
     def max_clients(self) -> int:
         return self._max_clients
 

@@ -195,6 +195,8 @@ export class MusicDlClient {
   ): Promise<T> {
     const url = this.baseUrl.replace(/\/$/, "") + path;
     const controller = new AbortController();
+    // Covers headers AND body: the timer stays armed until the JSON body
+    // has been fully read, so a stalled body cannot hang the request.
     const timer = setTimeout(() => controller.abort(), this.timeoutMs);
 
     let response: Response;
@@ -215,12 +217,13 @@ export class MusicDlClient {
         `Backend unreachable: ${(error as Error).message}`,
       );
     }
-    clearTimeout(timer);
 
     if (response.status === 401) {
+      clearTimeout(timer);
       throw new MusicDlError("auth", "Backend rejected bot credentials", 401);
     }
     if (!response.ok) {
+      clearTimeout(timer);
       throw new MusicDlError(
         "backend",
         `Backend returned ${response.status}`,
@@ -231,10 +234,18 @@ export class MusicDlClient {
     try {
       return (await response.json()) as T;
     } catch (error) {
+      if (controller.signal.aborted) {
+        throw new MusicDlError(
+          "unreachable",
+          `Backend timed out after ${this.timeoutMs}ms while reading the response body`,
+        );
+      }
       throw new MusicDlError(
         "parse",
         `Failed to parse backend response: ${(error as Error).message}`,
       );
+    } finally {
+      clearTimeout(timer);
     }
   }
 }

@@ -22,9 +22,6 @@ def _db(tmp_path):
     return db
 
 
-def test_mixed_spelling_is_neither_pure_form():
-    assert MIXED not in (NFC, NFD)
-
 
 def test_get_and_is_known_find_mixed_row(tmp_path):
     db = _db(tmp_path)

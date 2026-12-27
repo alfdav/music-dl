@@ -10,7 +10,6 @@ from typing import Any
 
 _DEFAULT_BIN = "typesafe-music-edition"
 _WELL_KNOWN = (
-    "/home/box/bin/typesafe-music-edition",
     os.path.expanduser("~/bin/typesafe-music-edition"),
 )
 
@@ -30,7 +29,7 @@ def _settings_bin() -> str | None:
         path = getattr(Settings().data, "edition_scorer_path", "") or ""
         path = str(path).strip()
         return path or None
-    except Exception:
+    except Exception:  # noqa: BLE001 — a missing/broken setting must not break probing
         return None
 
 
@@ -55,7 +54,7 @@ def scorer_status() -> str:
     """Binary probe only: ready / missing / n/a. Never mentions the API key."""
     try:
         return "ready" if _resolve_binary() else "missing"
-    except Exception:
+    except Exception:  # noqa: BLE001 — probe failure reports n/a, never raises
         return "n/a"
 
 
@@ -78,6 +77,7 @@ def score_pair(item_a: dict, item_b: dict, *, timeout_s: float = 60) -> dict[str
             capture_output=True,
             text=True,
             timeout=timeout_s,
+            check=False,  # exit code is handled explicitly below
             env=os.environ,
         )
     except subprocess.TimeoutExpired as exc:

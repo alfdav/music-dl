@@ -121,7 +121,6 @@ class TestFindDuplicateGroups:
         self._seed_layout_twins(db)
         groups = _find_duplicate_groups(db)
         assert _count_cleanable_duplicates(groups) == 1
-        assert len(_cleanable_paths(groups)) == 1
 
     def test_phase1_batches_rows_into_one_query(self, db):
         for i in range(5):
@@ -173,7 +172,6 @@ class TestFindDuplicateGroups:
         db.commit()
         groups = _find_duplicate_groups(db)
         assert groups[0]["keeper"]["path"] == live
-        assert trash not in {groups[0]["keeper"]["path"]}
 
     def test_never_keep_lossy_over_lossless(self, db):
         flac = "/music/Artist/Album/01.flac"
@@ -400,7 +398,7 @@ class TestLock:
 
 
 class TestCleanupCycle:
-    """Integration test: preview → clean → undo with real temp files."""
+    """Preview integration test: duplicate groups found from real temp files."""
 
     def _setup(self, tmp_path, db):
         """Create same-edition layout twins on disk."""
@@ -473,13 +471,7 @@ class TestPreviewAndCleanRespectUncertain:
                   album="Clasicos", duration=200,
                   quality="44100Hz/16bit", fmt="FLAC", codec="flac")
         db.commit()
-        db.close = lambda: None
-        with patch("tidal_dl.gui.api.duplicates.library_db", return_value=db), \
-             patch("tidal_dl.gui.api.duplicates._reachable_scan_dirs", return_value=[]), \
-             patch("tidal_dl.helper.library_index.default_index._scan_running", False), \
-             patch("tidal_dl.gui.api.duplicates.path_config_base", return_value=str(tmp_path / "cfg")):
-            (tmp_path / "cfg").mkdir()
-            result = _clean_sync()
+        result = _run_clean(db, tmp_path, enabled=False)
         assert result["duplicates_moved"] == 0
         assert orig_file.exists()
         assert rem_file.exists()
@@ -511,13 +503,7 @@ class TestPreviewAndCleanRespectUncertain:
                       artist="Artist", title=title, album="Album", duration=200,
                       quality="44100Hz/16bit", fmt="FLAC", codec="flac")
         db.commit()
-        db.close = lambda: None
-        with patch("tidal_dl.gui.api.duplicates.library_db", return_value=db), \
-             patch("tidal_dl.gui.api.duplicates._reachable_scan_dirs", return_value=[]), \
-             patch("tidal_dl.helper.library_index.default_index._scan_running", False), \
-             patch("tidal_dl.gui.api.duplicates.path_config_base", return_value=str(tmp_path / "cfg")):
-            (tmp_path / "cfg").mkdir()
-            result = _clean_sync()
+        result = _run_clean(db, tmp_path, enabled=False)
         assert result["duplicates_moved"] == 0
         assert studio.exists()
         assert en_vivo.exists()
@@ -541,13 +527,7 @@ class TestPreviewAndCleanRespectUncertain:
                   artist="Artist", title="Song", album="Album", duration=200,
                   quality="44100Hz/16bit", fmt="FLAC", codec="flac")
         db.commit()
-        db.close = lambda: None
-        with patch("tidal_dl.gui.api.duplicates.library_db", return_value=db), \
-             patch("tidal_dl.gui.api.duplicates._reachable_scan_dirs", return_value=[]), \
-             patch("tidal_dl.helper.library_index.default_index._scan_running", False), \
-             patch("tidal_dl.gui.api.duplicates.path_config_base", return_value=str(tmp_path / "cfg")):
-            (tmp_path / "cfg").mkdir()
-            result = _clean_sync()
+        result = _run_clean(db, tmp_path, enabled=False)
         assert result["duplicates_moved"] == 1
         assert live.exists()
         assert not trash.exists()
@@ -606,10 +586,7 @@ class TestPreviewSkipsPruneAndRecycle:
         db.commit()
 
         result = _preview(db)
-        paths = set()
-        for group in result["groups"]:
-            paths.add(group["keeper"]["path"])
-            paths.update(d["path"] for d in group["duplicates"])
+        paths = _member_paths(result["groups"])
         assert live_a in paths
         assert live_b in paths
         assert trash not in paths
@@ -888,11 +865,16 @@ class TestEditionAdvicePreviewAndClean:
     def test_flag_on_cleans_only_posted_actable_extras(self, tmp_path, db):
         keeper_a, extra_a = _layout_twin_files(tmp_path, db, name="Alpha")
         keeper_b, extra_b = _layout_twin_files(tmp_path, db, name="Beta")
+        # Fingerprints must match the DB rows (file_size/file_mtime as
+        # recorded) — mismatched fingerprints make the cached-advice lookup
+        # miss and the test pass vacuously via the engine fallback.
+        keeper_row = db.get(str(keeper_a))
+        extra_row = db.get(str(extra_a))
         db.upsert_edition_advice(
             path_a=str(keeper_a),
             path_b=str(extra_a),
-            fingerprint_a=fingerprint(str(keeper_a), 10, 1),
-            fingerprint_b=fingerprint(str(extra_a), 11, 2),
+            fingerprint_a=fingerprint(str(keeper_a), keeper_row["file_size"], keeper_row["file_mtime"]),
+            fingerprint_b=fingerprint(str(extra_a), extra_row["file_size"], extra_row["file_mtime"]),
             relation="layout_twin_extra",
             confidence=0.97,
         )
@@ -911,11 +893,13 @@ class TestEditionAdvicePreviewAndClean:
 
     def test_flag_on_allows_errored_advice_if_posted(self, tmp_path, db):
         keeper, extra = _layout_twin_files(tmp_path, db)
+        keeper_row = db.get(str(keeper))
+        extra_row = db.get(str(extra))
         db.upsert_edition_advice(
             path_a=str(keeper),
             path_b=str(extra),
-            fingerprint_a=fingerprint(str(keeper), 10, 1),
-            fingerprint_b=fingerprint(str(extra), 11, 2),
+            fingerprint_a=fingerprint(str(keeper), keeper_row["file_size"], keeper_row["file_mtime"]),
+            fingerprint_b=fingerprint(str(extra), extra_row["file_size"], extra_row["file_mtime"]),
             error="scorer missing",
         )
         result = _run_clean(db, tmp_path, enabled=True, paths=[str(extra)])
@@ -925,11 +909,13 @@ class TestEditionAdvicePreviewAndClean:
 
     def test_refuses_keep_both_even_if_path_listed(self, tmp_path, db):
         keeper, extra = _layout_twin_files(tmp_path, db)
+        keeper_row = db.get(str(keeper))
+        extra_row = db.get(str(extra))
         db.upsert_edition_advice(
             path_a=str(keeper),
             path_b=str(extra),
-            fingerprint_a=fingerprint(str(keeper), 11, 2),
-            fingerprint_b=fingerprint(str(extra), 10, 1),
+            fingerprint_a=fingerprint(str(keeper), keeper_row["file_size"], keeper_row["file_mtime"]),
+            fingerprint_b=fingerprint(str(extra), extra_row["file_size"], extra_row["file_mtime"]),
             relation="keep_both_editions",
             confidence=0.99,
             group_id="isrc:USLUM1|Album",

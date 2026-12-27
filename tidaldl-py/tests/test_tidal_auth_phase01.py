@@ -589,14 +589,16 @@ def test_api_rejects_missing_secret_and_bad_host(tmp_path):
         assert app.state.ui_secret not in index.text
 
 
-def test_redact_filter_preserves_numeric_log_formatting():
+def test_redact_filter_preserves_numeric_log_formatting(caplog):
     import logging
 
     from tidal_dl.helper.redact import RedactingFilter
 
     logger = logging.getLogger("music-dl.redact-test")
     logger.addFilter(RedactingFilter())
-    logger.warning("Cleared stale cleanup lock (age %.0fs) token=%s", 12.4, "super-secret")
+    with caplog.at_level(logging.WARNING, logger="music-dl.redact-test"):
+        logger.warning("Cleared stale cleanup lock (age %.0fs) token=%s", 12.4, "super-secret")
+    assert "age 12s" in caplog.text
 
 
 def test_redact_tokens_from_text():
@@ -710,8 +712,6 @@ def test_bind_all_get_does_not_set_ui_cookie(tmp_path, monkeypatch):
         assert "music_dl_ui" not in index.cookies
         assert "music_dl_ui=" not in index.headers.get("set-cookie", "")
         assert "operator-held-secret" not in index.text
-        stolen = index.cookies.get("music_dl_ui")
-        assert stolen is None
         login = client.post(
             "/api/auth/login",
             json={"confirm": True},

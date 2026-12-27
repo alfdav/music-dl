@@ -2,7 +2,7 @@
 
 import threading
 
-from tidal_dl.download._common import *  # noqa: F403
+from tidal_dl.download._common import *
 
 
 class DownloadCore:
@@ -19,18 +19,8 @@ class DownloadCore:
     ) -> None:
         """Initialize the Download object and its dependencies.
 
-        Args:
-            tidal_obj (Tidal): TIDAL configuration object. Required for:
-                - session: Main TIDAL API session
-                - switch_to_atmos_session(): Dolby Atmos credential switching
-                - restore_normal_session(): Restore original session credentials
-            path_base (str): Base path for downloads.
-            fn_logger (Callable): Logger function or object.
-            skip_existing (bool, optional): Whether to skip existing files. Defaults to False.
-            progress (Progress | None, optional): Rich progress bar. Defaults to None.
-            progress_overall (Progress | None, optional): Overall progress bar. Defaults to None.
-            event_abort (Event | None, optional): Abort event. Defaults to None.
-            event_run (Event | None, optional): Run event. Defaults to None.
+        `tidal_obj` must provide `session`, `switch_to_atmos_session()` and
+        `restore_normal_session()` (Dolby Atmos credential switching).
         """
         self.settings = Settings()
         self.tidal = tidal_obj
@@ -69,7 +59,6 @@ class DownloadCore:
         self._library_db_local = threading.local()
         self._library_db = self._library_db_for_current_thread()
         self._library_db.import_legacy_isrc_index(pathlib.Path(path_config_base()) / "isrc_index.json")
-        self._cleanup_stale_temp_dirs()
 
         if not self.settings.data.path_binary_ffmpeg and (
             self.settings.data.video_convert_mp4 or self.settings.data.extract_flac
@@ -97,39 +86,6 @@ class DownloadCore:
             db.open()
             self._library_db_local.db = db
         return db
-
-    def _cleanup_stale_temp_dirs(self) -> None:
-        """Delete UUID-named temp dirs older than 1 hour, left from interrupted downloads."""
-        import uuid
-
-        tmp_dir = pathlib.Path(tempfile.gettempdir())
-        cutoff = time.time() - 3600
-        cleaned = 0
-
-        for entry in tmp_dir.iterdir():
-            if not entry.is_dir():
-                continue
-            try:
-                uuid.UUID(entry.name)
-            except ValueError:
-                continue
-            try:
-                if entry.stat().st_mtime < cutoff:
-                    shutil.rmtree(entry, ignore_errors=True)
-                    cleaned += 1
-            except OSError:
-                pass
-
-        if cleaned:
-            self.fn_logger.info(f"Cleaned up {cleaned} stale temp dir(s) from previous sessions.")
-
-    def _sync_api_pacer_delays(self) -> None:
-        """Keep the process-wide API pacer aligned with this downloader's 429 backoff."""
-        from tidal_dl.download.api_pacing import shared_pacer
-
-        pacer = shared_pacer()
-        pacer.delay_min = self._adaptive_delay_sec_min
-        pacer.delay_max = self._adaptive_delay_sec_max
 
     def _pace_tidal_api(self, enabled: bool, event_stop: Event | None = None) -> float:
         """Wait between Tidal first/auth API calls. Never called on CDN byte transfer."""
@@ -175,16 +131,7 @@ class DownloadCore:
             )
 
     def extension_guess(self, quality_audio: Quality, metadata_tags: list[str], is_video: bool) -> str:
-        """Guess the file extension for a media item based on quality and type.
-
-        Args:
-            quality_audio (Quality): Audio quality.
-            metadata_tags (list[str]): Metadata tags for the media.
-            is_video (bool): Whether the media is a video.
-
-        Returns:
-            str: Guessed file extension.
-        """
+        """Guess the file extension for a media item based on quality and type."""
         result: str
 
         if is_video:
@@ -198,14 +145,7 @@ class DownloadCore:
         return result
 
     def adjust_quality_audio(self, quality: Quality) -> Quality:
-        """Temporarily set audio quality and return the previous value.
-
-        Args:
-            quality (Quality): New audio quality.
-
-        Returns:
-            Quality: Previous audio quality.
-        """
+        """Temporarily set audio quality and return the previous value."""
         # Save original quality settings
         quality_old = cast(Quality, self.session.audio_quality)
         self.session.audio_quality = quality
@@ -213,24 +153,12 @@ class DownloadCore:
         return quality_old
 
     def adjust_quality_video(self, quality: QualityVideo) -> QualityVideo:
-        """Temporarily set video quality and return the previous value.
-
-        Args:
-            quality (QualityVideo): New video quality.
-
-        Returns:
-            QualityVideo: Previous video quality.
-        """
+        """Temporarily set video quality and return the previous value."""
         quality_old: QualityVideo = self.settings.data.quality_video
 
         self.settings.data.quality_video = quality
 
         return quality_old
-
-    def _run_ffmpeg(self, *args: str) -> None:
-        from tidal_dl.download_ffmpeg import run_ffmpeg
-
-        run_ffmpeg(self.settings.data.path_binary_ffmpeg, *args)
 
     def _video_convert(self, path_file: pathlib.Path) -> pathlib.Path:
         """Convert a TS video file to MP4 using ffmpeg."""

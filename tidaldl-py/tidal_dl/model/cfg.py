@@ -148,8 +148,7 @@ SETTINGS_HELP: dict[str, str] = {
         "Select the target metadata tag ('UPC', 'BARCODE', 'EAN') where to write the UPC information to. "
         "Default: 'UPC'."
     ),
-    "api_rate_limit_batch_size": "Number of albums to process before applying rate limit delay.",
-    "api_rate_limit_delay_sec": "Delay in seconds between batches to avoid API rate limiting.",
+
     "initial_key_format": "Format for Initial Key metadata tag: 'alphanumeric' (default) or 'classic'.",
     "skip_duplicate_isrc": (
         "Skip download if a track with the same ISRC was already downloaded to any path. "
@@ -251,8 +250,7 @@ class Settings(_JsonDataclassMixin):
     filename_delimiter_artist: str = ", "
     filename_delimiter_album_artist: str = ", "
     metadata_target_upc: MetadataTargetUPC = MetadataTargetUPC.UPC
-    api_rate_limit_batch_size: int = 20
-    api_rate_limit_delay_sec: float = 3.0
+
     initial_key_format: InitialKey = InitialKey.ALPHANUMERIC
     skip_duplicate_isrc: bool = True
     duplicate_action: str = "copy"

@@ -263,14 +263,20 @@ def _album_lookup_with_db(artist: str, album: str, albums: list, db) -> dict:
         if title and artist_name
     }
 
-    ranked = sorted(
-        albums,
-        key=lambda a: _album_metadata_score(
-            getattr(a, "name", ""),
-            getattr(getattr(a, "artist", None), "name", ""),
-            album,
-            artist,
+    scored_albums = sorted(
+        (
+            (
+                _album_metadata_score(
+                    getattr(a, "name", ""),
+                    getattr(getattr(a, "artist", None), "name", ""),
+                    album,
+                    artist,
+                ),
+                a,
+            )
+            for a in albums
         ),
+        key=lambda pair: pair[0],
         reverse=True,
     )
 
@@ -279,19 +285,13 @@ def _album_lookup_with_db(artist: str, album: str, albums: list, db) -> dict:
     best_score = float("-inf")
     best_overlap = 0
 
-    for candidate in ranked[:5]:
+    for metadata_score, candidate in scored_albums[:5]:
         try:
             candidate_tracks = candidate.tracks() or []
         except Exception as exc:  # noqa: BLE001
             logger.debug("Candidate tracks lookup failed: %s", exc)
             continue
 
-        metadata_score = _album_metadata_score(
-            getattr(candidate, "name", ""),
-            getattr(getattr(candidate, "artist", None), "name", ""),
-            album,
-            artist,
-        )
         candidate_keys = {
             key
             for track in candidate_tracks

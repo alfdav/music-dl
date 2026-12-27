@@ -10,15 +10,7 @@ class SegmentMixin:
         media: Track | Video,
         stream_manifest: StreamManifest | HiFiStreamManifest | None = None,
     ) -> list[str]:
-        """Extract URLs for the given media item.
-
-        Args:
-            media (Track | Video): The media item to download.
-            stream_manifest (StreamManifest | None, optional): Stream manifest for tracks. Defaults to None.
-
-        Returns:
-            list[str]: List of URLs for the media segments.
-        """
+        """Extract URLs for the given media item."""
         # Get urls for media.
         if isinstance(media, Track):
             if stream_manifest is None:
@@ -43,13 +35,7 @@ class SegmentMixin:
     ) -> tuple[TaskID, float | None, int | None]:
         """Set up the progress bar/task and compute progress total and block size.
 
-        Args:
-            media_name (str): Name of the media item.
-            urls (list[str]): List of segment URLs.
-            progress_to_stdout (bool): Whether to show progress in stdout.
-
-        Returns:
-            tuple[TaskID, int | float | None, int | None]: (TaskID, progress_total, block_size)
+        Returns (TaskID, progress_total, block_size).
         """
         urls_count: int = len(urls)
         progress_total: float | None = None
@@ -68,9 +54,16 @@ class SegmentMixin:
 
                 total_size_in_bytes = int(r.headers.get("content-length", 0))
                 block_size = 1048576
-                progress_total = float(total_size_in_bytes) / float(block_size)
+                if total_size_in_bytes > 0:
+                    progress_total = float(total_size_in_bytes) / float(block_size)
+                else:
+                    # Unknown size: an indeterminate task (total=None), never a
+                    # total=0 task, which rich considers finished before any download.
+                    progress_total = None
             finally:
-                if r:
+                # Truthiness of a Response is `response.ok`, so a 4xx/5xx
+                # response would never be closed by `if r:`.
+                if r is not None:
                     r.close()
         else:
             raise ValueError
@@ -94,36 +87,37 @@ class SegmentMixin:
     ) -> tuple[bool, list[DownloadSegmentResult]]:
         """Download all segments with progress reporting and abort handling.
 
-        Args:
-            urls (list[str]): List of segment URLs.
-            path_base (pathlib.Path): Base path for segment files.
-            block_size (int | None): Block size for streaming.
-            p_task (TaskID): Progress bar task ID.
-            progress_to_stdout (bool): Whether to show progress in stdout.
-            event_stop (Event | None, optional): Event to stop the download. Defaults to None.
-
-        Returns:
-            tuple[bool, list[DownloadSegmentResult]]: (result_segments, list of segment results)
+        Returns (result_segments, list of segment results).
         """
         result_segments: bool = True
         dl_segment_results: list[DownloadSegmentResult] = []
+        attempted_indices: set[int] = set()
 
-        # Download segments until progress is finished.
-        while not self.progress.tasks[p_task].finished:
+        # Download segments until progress is finished. The loop only re-enters
+        # for URLs that produced no result yet (a segment can fail without
+        # advancing progress); a URL that already has a result is never
+        # re-downloaded, so `dl_segment_results` cannot contain duplicates.
+        while not self.progress.tasks[p_task].finished and len(attempted_indices) < len(urls):
+            pending = [(index, url) for index, url in enumerate(urls) if index not in attempted_indices]
             with futures.ThreadPoolExecutor(
                 max_workers=self.settings.data.downloads_simultaneous_per_track_max
             ) as executor:
                 # Dispatch all download tasks to worker threads
-                l_futures: list[futures.Future] = [
-                    executor.submit(self._download_segment, url, path_base, block_size, p_task, progress_to_stdout)
-                    for url in urls
-                ]
+                index_by_future: dict[futures.Future, int] = {}
+                l_futures: list[futures.Future] = []
+                for index, url in pending:
+                    future = executor.submit(
+                        self._download_segment, url, path_base, block_size, p_task, progress_to_stdout
+                    )
+                    index_by_future[future] = index
+                    l_futures.append(future)
 
                 # Report results as they become available
                 for future in futures.as_completed(l_futures):
                     # Retrieve result
                     result_dl_segment: DownloadSegmentResult = future.result()
 
+                    attempted_indices.add(index_by_future[future])
                     dl_segment_results.append(result_dl_segment)
 
                     # Check for a link that was skipped
@@ -156,15 +150,7 @@ class SegmentMixin:
     ) -> tuple[bool, pathlib.Path]:
         """Merge segments, decrypt if needed, and return the final file path.
 
-        Args:
-            result_segments (bool): Whether all segments downloaded successfully.
-            path_file (pathlib.Path): Path to the output file.
-            dl_segment_results (list[DownloadSegmentResult]): List of segment download results.
-            media (Track | Video): The media item.
-            stream_manifest (StreamManifest | None, optional): Stream manifest for tracks. Defaults to None.
-
-        Returns:
-            tuple[bool, pathlib.Path]: (Success, path to downloaded or decrypted file)
+        Returns (Success, path to downloaded or decrypted file).
         """
         tmp_path_file_decrypted: pathlib.Path = path_file
         result_merge: bool = False
@@ -198,14 +184,7 @@ class SegmentMixin:
     ) -> tuple[bool, pathlib.Path]:
         """Download a media item (track or video), handling segments and merging.
 
-        Args:
-            media (Track | Video): The media item to download.
-            path_file (pathlib.Path): Path to the output file.
-            stream_manifest (StreamManifest | None, optional): Stream manifest for tracks. Defaults to None.
-            event_stop (Event | None, optional): Event to stop the download. Defaults to None.
-
-        Returns:
-            tuple[bool, pathlib.Path]: (Success, path to downloaded or decrypted file)
+        Returns (Success, path to downloaded or decrypted file).
         """
         media_name: str = name_builder_item(media)
 
@@ -239,15 +218,7 @@ class SegmentMixin:
         *,
         fsync_fn=os.fsync,
     ) -> bool:
-        """Merge downloaded segments into a single file and clean up segment files.
-
-        Args:
-            path_file (pathlib.Path): Path to the output file.
-            dl_segment_results (list[DownloadSegmentResult]): List of segment download results.
-
-        Returns:
-            bool: True if merge succeeded, False otherwise.
-        """
+        """Merge downloaded segments into a single file and clean up segment files."""
         result: bool = True
         merged_and_synced: bool = False
 
@@ -280,30 +251,18 @@ class SegmentMixin:
     def _download_segment(
         self, url: str, path_base: pathlib.Path, block_size: int | None, p_task: TaskID, progress_to_stdout: bool
     ) -> DownloadSegmentResult:
-        """Download a single segment of a media file.
-
-        Args:
-            url (str): URL of the segment.
-            path_base (pathlib.Path): Base path for segment file.
-            block_size (int | None): Block size for streaming.
-            p_task (TaskID): Progress bar task ID.
-            progress_to_stdout (bool): Whether to show progress in stdout.
-
-        Returns:
-            DownloadSegmentResult: Result of the segment download.
-        """
+        """Download a single segment of a media file."""
         result: bool = False
         path_segment: pathlib.Path = path_base / url_to_filename(url)
         # Calculate the segment ID based on the file name within the URL.
         filename_stem: str = str(path_segment.stem).split("_")[-1]
         # CAUTION: This is a workaround, so BTS (LOW quality) track will work. They usually have only ONE link.
         id_segment: int = int(filename_stem) if filename_stem.isdecimal() else 0
-        error: HTTPError | None = None
 
         # If app is terminated (CTRL+C)
         if self.event_abort.is_set():
             return DownloadSegmentResult(
-                result=False, url=url, path_segment=path_segment, id_segment=id_segment, error=error
+                result=False, url=url, path_segment=path_segment, id_segment=id_segment, error=None
             )
 
         if not self.event_run.is_set():
@@ -350,5 +309,5 @@ class SegmentMixin:
                 self.progress.advance(p_task)
 
         return DownloadSegmentResult(
-            result=result, url=url, path_segment=path_segment, id_segment=id_segment, error=error
+            result=result, url=url, path_segment=path_segment, id_segment=id_segment, error=None
         )

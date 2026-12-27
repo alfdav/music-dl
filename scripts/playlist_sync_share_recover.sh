@@ -297,14 +297,11 @@ write_smbfs_paths() {
 
 strip_trailing_slashes() {
   local p="$1"
-  local prev
   while [ -n "${p}" ]; do
     case "${p}" in
       /) break ;;
       */)
-        prev="${p}"
         p="${p%/}"
-        [ "${p}" = "${prev}" ] && break
         ;;
       *) break ;;
     esac
@@ -425,7 +422,7 @@ probe_share() {
 
 probe_is_denied() {
   case "${PROBE_ERR}" in
-    *"Operation not permitted"* | *"not permitted"*) return 0 ;;
+    *"not permitted"*) return 0 ;;
     *) return 1 ;;
   esac
 }
@@ -486,9 +483,6 @@ find_stray() {
   local cand_parent count found
   STRAY_STATUS="none"
   STRAY_PATH=""
-  if [ "${MOUNT_TABLE_RC}" -ne 0 ]; then
-    return 1
-  fi
   base="${mp##*/}"
   parent="$(path_parent "${mp}")"
   want_share="$(to_lower "${SMB_SHARE}")"

@@ -12,7 +12,6 @@ from tidal_dl.gui.services.edition_scorer import (
     scorer_status,
 )
 
-
 FIXTURE = {
     "relation": "keep_both_editions",
     "confidence": 0.99,
@@ -53,6 +52,7 @@ def test_score_pair_parses_cli_json(monkeypatch):
         "tidal_dl.gui.services.edition_scorer._resolve_binary",
         lambda: "/usr/bin/typesafe-music-edition",
     )
+    monkeypatch.setenv("TYPESAFE_API_KEY", "secret-key-value")
     result = score_pair(_item("A"), _item("B"), timeout_s=12)
     assert result["relation"] == "keep_both_editions"
     assert result["confidence"] == 0.99
@@ -61,7 +61,9 @@ def test_score_pair_parses_cli_json(monkeypatch):
     assert "--a" in calls["cmd"] and "--b" in calls["cmd"]
     dumped_a = json.loads(calls["cmd"][calls["cmd"].index("--a") + 1])
     assert dumped_a["path"] == "/music/A.flac"
-    assert calls["env"].get("TYPESAFE_API_KEY") != "logged"
+    # The API key travels through the environment, never the command line.
+    assert calls["env"].get("TYPESAFE_API_KEY") == "secret-key-value"
+    assert not any("secret-key-value" in part for part in calls["cmd"])
 
 
 def test_missing_binary_raises_unavailable(monkeypatch):

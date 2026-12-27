@@ -24,8 +24,6 @@ from tidal_dl.gui.daemon import (
     write_metadata,
 )
 
-# ── Restart plumbing ──────────────────────────────────────────────────────────
-
 _restart_requested: bool = False
 _server_instance: uvicorn.Server | None = None
 
@@ -34,9 +32,6 @@ def request_restart() -> None:
     """Flag the current run loop iteration for restart."""
     global _restart_requested
     _restart_requested = True
-
-
-# ── Public entry point ────────────────────────────────────────────────────────
 
 
 def _wait_then_open_browser(

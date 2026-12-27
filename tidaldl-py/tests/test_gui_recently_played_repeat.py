@@ -1,7 +1,6 @@
-from pathlib import Path
 
 
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
+
 from tests.gui_js_source import read_gui_js
 
 

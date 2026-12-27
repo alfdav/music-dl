@@ -8,7 +8,6 @@ import re
 import shutil
 import sys
 import unicodedata
-from copy import deepcopy
 from typing import TYPE_CHECKING
 from urllib.parse import unquote, urlsplit
 
@@ -480,16 +479,7 @@ def _format_volumes(
 
 
 def calculate_number_padding(padding_minimum: int, item_position: int, items_max: int) -> str:
-    """Return zero-padded number string.
-
-    Args:
-        padding_minimum (int): Minimum digit width.
-        item_position (int): The item's position.
-        items_max (int): The total count.
-
-    Returns:
-        str: Zero-padded number.
-    """
+    """Return zero-padded number string."""
     if items_max > 0:
         count_digits = max(int(math.log10(items_max)) + 1, padding_minimum)
         return str(item_position).zfill(count_digits)
@@ -500,15 +490,7 @@ def get_format_template(
     media: PathMedia | MediaType,
     settings: "Settings",
 ) -> str | bool:
-    """Return the configured format template for the given media type.
-
-    Args:
-        media: A TIDAL media object or MediaType enum value.
-        settings: Settings object with format_* attributes.
-
-    Returns:
-        str | bool: Template string or False if not recognised.
-    """
+    """Return the configured format template for the given media type, or False."""
     if isinstance(media, Track) or media == MediaType.TRACK:
         return settings.data.format_track
     elif isinstance(media, Album) or media in (MediaType.ALBUM, MediaType.ARTIST):
@@ -828,46 +810,37 @@ def path_file_sanitize(
 
 
 def path_file_uniquify(path_file: pathlib.Path) -> pathlib.Path:
-    """Append a numeric suffix to make the path unique.
-
-    Args:
-        path_file (pathlib.Path): Input path.
-
-    Returns:
-        pathlib.Path: Path with suffix appended if needed.
-    """
+    """Append a numeric suffix to make the path unique."""
     unique_suffix = file_unique_suffix(path_file)
 
     if unique_suffix:
         file_suffix = unique_suffix + path_file.suffix
-        # Check length using the full filename (stem + suffix + extension) to decide
-        # whether to truncate the stem.  The else-branch must also include the
-        # original extension so the output file keeps its type (e.g. .flac).
-        path_file = (
-            path_file.parent / (str(path_file.stem)[: -len(file_suffix)] + file_suffix)
-            if len(str(path_file.parent / (path_file.stem + file_suffix))) > FILENAME_LENGTH_MAX
-            else path_file.parent / (path_file.stem + file_suffix)
-        )
+        # Fit the filename (stem + unique suffix + extension) into
+        # FILENAME_LENGTH_MAX, truncating only as much stem as needed so the
+        # output keeps its type (e.g. .flac).
+        filename = path_file.stem + file_suffix
+        if len(filename) > FILENAME_LENGTH_MAX:
+            filename = path_file.stem[: max(FILENAME_LENGTH_MAX - len(file_suffix), 0)] + file_suffix
+        path_file = path_file.parent / filename
 
     return path_file
 
 
 def file_unique_suffix(path_file: pathlib.Path, separator: str = "_") -> str:
-    """Return a unique numeric suffix for the path, or empty string if not needed.
-
-    Args:
-        path_file (pathlib.Path): Path to uniquify.
-        separator (str): Separator before the numeric suffix.
-
-    Returns:
-        str: Suffix like '_01', or ''.
-    """
+    """Return a unique numeric suffix for the path ("_01"-style), or empty string."""
     threshold_zfill = len(str(UNIQUIFY_THRESHOLD))
     count = 0
-    path_file_tmp = deepcopy(path_file)
+    path_file_tmp = path_file
     unique_suffix = ""
 
-    while check_file_exists(path_file_tmp) and count < UNIQUIFY_THRESHOLD:
+    while count < UNIQUIFY_THRESHOLD:
+        try:
+            exists = check_file_exists(path_file_tmp)
+        except OSError:
+            # A name past NAME_MAX cannot exist — treat as free.
+            exists = False
+        if not exists:
+            break
         count += 1
         unique_suffix = separator + str(count).zfill(threshold_zfill)
         path_file_tmp = path_file.parent / (path_file.stem + unique_suffix + path_file.suffix)
@@ -876,15 +849,7 @@ def file_unique_suffix(path_file: pathlib.Path, separator: str = "_") -> str:
 
 
 def check_file_exists(path_file: pathlib.Path, extension_ignore: bool = False) -> bool:
-    """Check whether a file exists, optionally ignoring the extension.
-
-    Args:
-        path_file (pathlib.Path): Path to check.
-        extension_ignore (bool): Check all audio extensions when True.
-
-    Returns:
-        bool: True if found.
-    """
+    """Check whether a file exists, optionally ignoring the extension."""
     if extension_ignore:
         stem = pathlib.Path(path_file).stem
         parent = pathlib.Path(path_file).parent
@@ -897,12 +862,6 @@ def check_file_exists(path_file: pathlib.Path, extension_ignore: bool = False) -
 
 def url_to_filename(url: str) -> str:
     """Derive a safe filename from a URL.
-
-    Args:
-        url (str): Segment URL.
-
-    Returns:
-        str: Filename component.
 
     Raises:
         ValueError: If the URL contains path traversal characters.

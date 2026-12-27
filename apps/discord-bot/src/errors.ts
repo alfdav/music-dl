@@ -3,6 +3,8 @@
  * User-facing messages that never expose internal details.
  */
 
+import { MusicDlError } from "./musicDlClient";
+
 export enum ErrorKind {
   ResolutionFailed = "RESOLUTION_FAILED",
   BackendUnavailable = "BACKEND_UNAVAILABLE",
@@ -29,6 +31,15 @@ export function userMessage(kind: ErrorKind): string {
 /** Classify a raw error into an ErrorKind. */
 export function classifyError(error: unknown): ErrorKind {
   if (error instanceof Error) {
+    // Typed backend errors know their own class: transport outages are
+    // BackendUnavailable; auth/backend/parse failures are backend-side
+    // problems with no user-facing fix — Unknown, never the misleading
+    // "could not find that track" of ResolutionFailed.
+    if (error instanceof MusicDlError) {
+      return error.code === "unreachable"
+        ? ErrorKind.BackendUnavailable
+        : ErrorKind.Unknown;
+    }
     const msg = error.message.toLowerCase();
     if (msg.includes("econnrefused") || msg.includes("fetch failed") || msg.includes("enotfound")) {
       return ErrorKind.BackendUnavailable;

@@ -619,15 +619,6 @@ def _slot_audio_digests(slot: RecordingSlot) -> dict[str, str]:
     return {kind: next(iter(values)) for kind, values in by_kind.items() if len(values) == 1}
 
 
-def _slot_single_audio_digest(slot: RecordingSlot) -> tuple[str, str] | None:
-    """Return (kind, digest) when the slot carries exactly one comparable digest."""
-    digests = _slot_audio_digests(slot)
-    if len(digests) == 1:
-        kind, value = next(iter(digests.items()))
-        return kind, value
-    return None
-
-
 def _vetoes(left: LocalAlbumGroup, right: LocalAlbumGroup) -> tuple[list[Veto], list[str]]:
     vetoes: list[Veto] = []
     contradictions: list[str] = []

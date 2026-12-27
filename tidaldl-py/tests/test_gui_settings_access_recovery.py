@@ -1,9 +1,9 @@
-from pathlib import Path
 from types import SimpleNamespace
 
 from fastapi.testclient import TestClient
 
 from tests.gui_js_source import read_gui_js
+
 _HOST_HEADER = {"host": "localhost:8765"}
 
 
@@ -20,11 +20,13 @@ def test_settings_status_endpoint_reports_access_and_version(client):
 
 
 def test_hifi_status_does_not_count_unhealthy_fallback_instances(monkeypatch):
+    from typing import ClassVar
+
     from tidal_dl import hifi_api
     from tidal_dl.gui.api import settings as settings_api
 
     class FakeHiFiClient:
-        instances = ["https://one.invalid", "https://two.invalid", "https://three.invalid"]
+        instances: ClassVar[list[str]] = ["https://one.invalid", "https://two.invalid", "https://three.invalid"]
 
         def live_instances(self):
             return []
@@ -146,6 +148,7 @@ def test_update_settings_allows_recovery_fields_while_read_only(monkeypatch, cle
 
 def test_update_settings_rejects_non_recovery_edits_while_read_only(monkeypatch, clear_singletons):
     from fastapi import HTTPException
+
     from tidal_dl.gui.api import settings as settings_api
 
     fake_settings = SimpleNamespace(

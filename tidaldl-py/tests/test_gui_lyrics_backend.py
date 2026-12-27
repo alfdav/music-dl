@@ -83,8 +83,6 @@ def test_empty_unsynced_text_downgrades_to_none(tmp_path, monkeypatch):
 
 
 def test_ambiguous_case_insensitive_sidecars_are_ignored(tmp_path, monkeypatch):
-    from pathlib import Path
-
     from tidal_dl.gui.lyrics_local import read_local_lyrics
 
     class FakeChild:

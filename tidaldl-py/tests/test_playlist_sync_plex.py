@@ -28,7 +28,6 @@ from tidal_dl.download.api_pacing import TidalApiPacer
 from tidal_dl.model.cfg import SETTINGS_HELP
 from tidal_dl.model.cfg import Settings as ModelSettings
 from tidal_dl.playlist_sync.config import PlaylistSyncConfig, load_config
-from tidal_dl.playlist_sync.status import LedgerStatus
 from tidal_dl.playlist_sync.cycle import run_cycle
 from tidal_dl.playlist_sync.ledger import Ledger
 from tidal_dl.playlist_sync.matcher import normalize_playlist_name
@@ -37,6 +36,7 @@ from tidal_dl.playlist_sync.plex_client import PlexClient, PlexError, PlexWriteB
 from tidal_dl.playlist_sync.plex_sink import PlexWriterSink, _folder, _under, build_plex_sink
 from tidal_dl.playlist_sync.plex_token import PlexToken, resolve_plex_token, save_plex_token_file
 from tidal_dl.playlist_sync.sink import NullPlexSink
+from tidal_dl.playlist_sync.status import LedgerStatus
 
 TOKEN = "example-plex-token-value"
 URL = "http://plex.example.invalid:32400"
@@ -359,6 +359,15 @@ def _exists(path: str) -> bool:
     return path.startswith(f"{LOCAL}/")
 
 
+def _two_track_downloads() -> _Downloads:
+    return _Downloads(
+        {
+            1001: DownloadResult(status="completed", path=_local("Example Song")),
+            1002: DownloadResult(status="completed", path=_local("Other Song")),
+        }
+    )
+
+
 def _db_bytes(path: Path) -> bytes:
     blob = path.read_bytes()
     for suffix in ("-wal", "-shm"):
@@ -426,15 +435,6 @@ def test_smart_playlist_is_refused(tmp_path: Path):
     assert sink.list_tracks("Playlist A") == []
     row = _track("tidal", "1001", "Example Song", isrc="XX0000000001", duration=180)
     source = _Source("tidal", [(_playlist("tidal", "pl-a", "Playlist A", "2026-01-01"), [row])])
-    local_file = _local("Example Song")
-
-    def library(track: Track):
-        if track.source_track_id == "1001":
-            from tidal_dl.playlist_sync.models import Candidate
-
-            return [Candidate(id="row-1", title="Example Song", artist=ARTIST, duration=180, isrc="XX0000000001", path=local_file)]
-        return []
-
     downloads = _Downloads()
     report, store, _pacing = _run(
         tmp_path,
@@ -442,7 +442,7 @@ def test_smart_playlist_is_refused(tmp_path: Path):
         sink=sink,
         downloads=downloads,
         ledger=ledger,
-        library=library,
+        library=_local_library,
         file_exists=_exists,
     )
     assert downloads.calls == []
@@ -452,7 +452,6 @@ def test_smart_playlist_is_refused(tmp_path: Path):
     assert stored is not None
     assert stored["status"] != "added"
     assert _mutations(session) == []
-    assert not any(call["method"] in {"POST", "PUT"} for call in session.calls)
 
 
 def test_missing_playlist_is_created_then_appended(tmp_path: Path):
@@ -594,9 +593,6 @@ def test_second_pending_track_does_not_wait_another_timeout(tmp_path: Path):
             return {"title": "Other Song", "artist": OTHER, "duration": 200, "isrc": "XX0000000002"}
         return _tags(path)
 
-    def exists(path: str) -> bool:
-        return path.startswith(f"{LOCAL}/")
-
     report, store, _pacing = _run(
         tmp_path,
         source,
@@ -605,7 +601,7 @@ def test_second_pending_track_does_not_wait_another_timeout(tmp_path: Path):
         ledger=ledger,
         library=lambda _item: [],
         tag_reader=tags,
-        file_exists=exists,
+        file_exists=_exists,
         settings=_cfg(max_per_cycle=5),
     )
     assert [call[0] for call in downloads.calls] == [1001, 1002]
@@ -665,7 +661,6 @@ def _assert_plex_read_halted(report, downloads: _Downloads, session: FakeSession
     assert report.pending_plex == []
     assert all(playlist.to_download == 0 for playlist in report.playlists)
     assert _mutations(session) == []
-    assert not any(call["method"] in {"POST", "PUT", "DELETE"} for call in session.calls)
     dumped = json.dumps(report.to_dict())
     assert TOKEN not in dumped
     assert TOKEN not in caplog.text
@@ -683,12 +678,7 @@ def test_list_tracks_error_halts_as_plex_unavailable(
     server, session, ledger, _client, sink, _clock = _stack(tmp_path)
     server.failures.append(("GET", "/playlists", status))
     source = _two_playlist_source()
-    downloads = _Downloads(
-        {
-            1001: DownloadResult(status="completed", path=_local("Example Song")),
-            1002: DownloadResult(status="completed", path=_local("Other Song")),
-        }
-    )
+    downloads = _two_track_downloads()
     report, _store, _pacing = _run(
         tmp_path,
         source,
@@ -714,12 +704,7 @@ def test_find_401_halts_as_plex_unavailable(
     server, session, ledger, _client, sink, _clock = _stack(tmp_path)
     server.failures.append(("GET", f"/library/sections/{SECTION}/all", 401))
     source = _two_playlist_source()
-    downloads = _Downloads(
-        {
-            1001: DownloadResult(status="completed", path=_local("Example Song")),
-            1002: DownloadResult(status="completed", path=_local("Other Song")),
-        }
-    )
+    downloads = _two_track_downloads()
     report, _store, _pacing = _run(
         tmp_path,
         source,
@@ -778,12 +763,7 @@ def test_append_read_error_halts_as_plex_unavailable(
     server.add_track(rating_key="5001", title="Example Song", artist=ARTIST, file_path=_server("Example Song"))
     server.failures.append(("GET", f"/library/sections/{SECTION}/all", status))
     source = _two_playlist_source()
-    downloads = _Downloads(
-        {
-            1001: DownloadResult(status="completed", path=_local("Example Song")),
-            1002: DownloadResult(status="completed", path=_local("Other Song")),
-        }
-    )
+    downloads = _two_track_downloads()
     report, _store, _pacing = _run(
         tmp_path,
         source,
@@ -971,8 +951,6 @@ def test_token_never_leaks(tmp_path: Path, caplog: pytest.LogCaptureFixture):
         tag_reader=_tags,
         file_exists=_exists,
     )
-    import json
-
     dumped = json.dumps(report.to_dict())
     assert TOKEN not in dumped
     assert TOKEN not in caplog.text
