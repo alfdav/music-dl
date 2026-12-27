@@ -7,6 +7,17 @@ const playerSource = readFileSync(
   'utf8',
 );
 
+const apiSource = readFileSync(
+  join(import.meta.dir, '../tidal_dl/gui/static/api.js'),
+  'utf8',
+);
+
+function loadA11yClick() {
+  const match = apiSource.match(/function a11yClick\(el\) \{[\s\S]*?\n\}/);
+  if (!match) throw new Error('a11yClick helper not found');
+  return new Function(`${match[0]}\nreturn a11yClick;`)();
+}
+
 function loadDecisionHelpers() {
   const helperSource = playerSource.match(
     /function _setupMustBlock\(setupData\) \{[\s\S]*?\n\}\n\nfunction _authStateNeedsExpiredBanner\(authState\) \{[\s\S]*?\n\}/,
@@ -712,6 +723,7 @@ function makeFakeEl(tag, attrs = {}) {
     addEventListener(type, fn) { this.listeners[type] = fn; },
     setAttribute(k, v) { this.attrs[k] = v; },
     getAttribute(k) { return this.attrs[k]; },
+    removeAttribute(k) { delete this.attrs[k]; },
     focus() {
       this.focused = true;
       if (this._doc) this._doc.activeElement = this;
@@ -823,7 +835,7 @@ function loadUpdaterCardHelpers(deps = {}) {
   const names = [
     '_updater', 'document', 'window', 'navigator', 'h', 'textEl', 'toast',
     '_hasTauriApi', '_tauriInvoke', '_savePosition', '_saveQueue', '_openExternal',
-    '_currentAppVersionLabel',
+    '_currentAppVersionLabel', 'a11yClick',
   ];
   const values = [
     updater,
@@ -839,6 +851,7 @@ function loadUpdaterCardHelpers(deps = {}) {
     deps._saveQueue || (() => {}),
     deps._openExternal || (() => {}),
     deps._currentAppVersionLabel || (() => null),
+    deps.a11yClick || loadA11yClick(),
   ];
   const source = playerSource.slice(start, end);
   return new Function(
@@ -848,7 +861,8 @@ return {
   _normalizeUpdaterState, _formatBytes, _formatEta, _updaterEtaSeconds, _formatReleaseDate,
   _updaterDownloadLine, _updaterCardModel, _updaterReportFields, _updaterReportUrl,
   _updaterReportText, _updaterDownloadSamples, _shouldShowUpdaterCard, _updaterRetryAction,
-  _relativeTime, _removeUpdaterCard, _closeUpdaterCard, openUpdaterCard, _renderUpdaterCard,
+  _relativeTime, _removeUpdaterCard, _closeUpdaterCard, openUpdaterCard,
+  _updateUpdaterCardProgress, _renderUpdaterCard,
   reportUpdaterProblem, copyUpdaterReport, _onUpdaterState, checkForUpdates, installUpdate,
   _renderUpdaterIndicator, renderUpdaterSettings,
 };`,
@@ -924,6 +938,10 @@ describe('desktop update message', () => {
     helpers._renderUpdaterCard({ ...ready, notes: null });
     card = doc.getElementById('updater-card');
     expect(fakeByClass(card, 'updater-card-section-label')).toHaveLength(0);
+
+    helpers._renderUpdaterCard({ ...ready, notes: null, current_version: '' });
+    card = doc.getElementById('updater-card');
+    expect(fakeByClass(card, 'updater-card-version')[0].textContent).toBe('v2.4.0');
   });
 
   test('error card shows checks and all-pass message', () => {
@@ -992,6 +1010,37 @@ describe('desktop update message', () => {
     expect(helpers._shouldShowUpdaterCard(next, updater)).toBe(true);
     helpers._renderUpdaterCard(next);
     expect(doc.getElementById('updater-card')).not.toBeNull();
+  });
+
+  test('downloading updates progress in place without replacing the card', () => {
+    const doc = makeFakeDocument();
+    const updater = { laterVersion: null, hiddenDownloadVersion: null, samples: [] };
+    const helpers = loadUpdaterCardHelpers({ document: doc, h: makeFakeH(doc), _updater: updater });
+    const downloading = {
+      status: 'downloading',
+      current_version: '2.3.0',
+      available_version: '2.4.0',
+      progress_pct: 10,
+      downloaded_bytes: 1048576,
+      total_bytes: 52428800,
+    };
+
+    helpers._renderUpdaterCard(downloading);
+    const card = doc.getElementById('updater-card');
+    const bar = fakeByClass(card, 'updater-progress-bar')[0];
+    const line = fakeByClass(card, 'updater-card-line')[0];
+    const hide = walkFake(card).find(e => e.tag === 'button' && e.textContent === 'Hide');
+    expect(bar.style.width).toBe('10%');
+    expect(bar.getAttribute('aria-valuenow')).toBe('10');
+
+    helpers._renderUpdaterCard({ ...downloading, progress_pct: 55, downloaded_bytes: 20 * 1048576 });
+
+    expect(doc.getElementById('updater-card')).toBe(card);
+    expect(walkFake(card).find(e => e.tag === 'button' && e.textContent === 'Hide')).toBe(hide);
+    expect(bar.style.width).toBe('55%');
+    expect(bar.getAttribute('aria-valuenow')).toBe('55');
+    expect(line.textContent).toContain('20 MB of 50 MB');
+    expect(line.textContent).toContain('55%');
   });
 
   test('Hide hides downloading card but not the ready card', () => {
@@ -1104,6 +1153,16 @@ describe('desktop update message', () => {
     expect(fallback).toHaveLength(1);
     expect(fallback[0]).toContain('template=bug-report.yml');
     expect(fallback[0]).toContain('platform=unknown');
+
+    // A throw from _openExternal must not trigger a second open with fallback details.
+    let throws = 0;
+    const throwing = loadUpdaterCardHelpers({
+      _updater: { state: errorState, laterVersion: null, hiddenDownloadVersion: null, samples: [] },
+      _tauriInvoke: () => Promise.resolve({ platform: 'macos', error: 'boom', logs: 'log line' }),
+      _openExternal: () => { throws += 1; throw new Error('open failed'); },
+    });
+    await throwing.reportUpdaterProblem().catch(() => {});
+    expect(throws).toBe(1);
   });
 
   test('copy details writes the report text to the clipboard', async () => {
@@ -1116,14 +1175,20 @@ describe('desktop update message', () => {
       error_message: 'Install failed: boom',
       checks: [{ id: 'disk_space', ok: false, message: 'Not enough free space' }],
     };
+    const doc = makeFakeDocument();
     const helpers = loadUpdaterCardHelpers({
+      document: doc,
+      h: makeFakeH(doc),
       _updater: { state: errorState, laterVersion: null, hiddenDownloadVersion: null, samples: [] },
       _tauriInvoke: () => Promise.resolve({ platform: 'macos', error: 'boom', logs: 'log line' }),
       navigator: { clipboard: { writeText: t => { copied.push(t); return Promise.resolve(); } } },
       toast: (msg, type) => toasts.push([msg, type]),
     });
-
-    await helpers.copyUpdaterReport();
+    helpers._renderUpdaterCard(errorState);
+    const copyLink = fakeByClass(doc.getElementById('updater-card'), 'updater-card-copy')[0];
+    expect(copyLink.textContent).toBe('Copy details');
+    copyLink.click();
+    await new Promise(resolve => setTimeout(resolve, 0));
 
     expect(copied).toHaveLength(1);
     expect(copied[0]).toContain('Checks:');
@@ -1158,6 +1223,14 @@ describe('desktop update message', () => {
     helpers._renderUpdaterIndicator(updater.state);
     nav.querySelector('.updater-nav-badge').click();
     expect(doc.getElementById('updater-card')).not.toBeNull();
+
+    // Keyboard: Enter on the dot opens the card too.
+    helpers._closeUpdaterCard('later', '2.4.0');
+    expect(doc.getElementById('updater-card')).toBeNull();
+    const dot = nav.querySelector('.updater-nav-badge');
+    expect(dot.getAttribute('role')).toBe('button');
+    dot.listeners.keydown({ key: 'Enter', preventDefault() {} });
+    expect(doc.getElementById('updater-card')).not.toBeNull();
   });
 
   test('relative time formats minutes and hours', () => {
@@ -1167,6 +1240,9 @@ describe('desktop update message', () => {
     expect(helpers._relativeTime(1000, 1000 + 5 * 60)).toBe('5 minutes ago');
     expect(helpers._relativeTime(1000, 1000 + 2 * 3600)).toBe('2 hours ago');
     expect(helpers._relativeTime(1000, 1000 + 3 * 86400)).toBe('3 days ago');
+    expect(helpers._relativeTime(1000, 1000 + 60)).toBe('1 minute ago');
+    expect(helpers._relativeTime(1000, 1000 + 3600)).toBe('1 hour ago');
+    expect(helpers._relativeTime(1000, 1000 + 86400)).toBe('1 day ago');
   });
 
   test('settings panel shows status, last checked and Check Now', () => {
@@ -1246,7 +1322,7 @@ describe('desktop update message', () => {
     makeInstall('No staged update available')();
     await new Promise(resolve => setTimeout(resolve, 0));
 
-    expect(toasts).toEqual([['Install failed: No staged update available', 'error']]);
+    expect(toasts).toEqual([["Couldn't install the update. Try again.", 'error']]);
   });
 
   test('only the install buttons call installUpdate', () => {

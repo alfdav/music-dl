@@ -5789,6 +5789,13 @@ body {
   flex-wrap: wrap;
   gap: 8px;
 }
+.updater-card-copy {
+  align-self: flex-start;
+  color: var(--text-secondary);
+  font-size: 0.78rem;
+  text-decoration: underline;
+}
+.updater-card-copy:hover { color: var(--text); }
 .updater-card-foot-note {
   font-size: 0.75rem;
   color: var(--text-muted);

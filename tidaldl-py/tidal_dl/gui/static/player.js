@@ -4213,9 +4213,10 @@ function _relativeTime(unixSec, nowSec) {
   const now = Number.isFinite(nowSec) ? nowSec : Date.now() / 1000;
   const diff = Math.max(0, now - unixSec);
   if (diff < 60) return 'just now';
-  if (diff < 3600) return Math.floor(diff / 60) + ' minutes ago';
-  if (diff < 86400) return Math.floor(diff / 3600) + ' hours ago';
-  return Math.floor(diff / 86400) + ' days ago';
+  const ago = (n, unit) => n + ' ' + unit + (n === 1 ? '' : 's') + ' ago';
+  if (diff < 3600) return ago(Math.floor(diff / 60), 'minute');
+  if (diff < 86400) return ago(Math.floor(diff / 3600), 'hour');
+  return ago(Math.floor(diff / 86400), 'day');
 }
 
 function _removeUpdaterCard(restoreFocus) {
@@ -4223,6 +4224,9 @@ function _removeUpdaterCard(restoreFocus) {
   if (existing) existing.remove();
   _updater.cardEl = null;
   _updater.cardPrimaryEl = null;
+  _updater.cardBar = null;
+  _updater.cardLine = null;
+  _updater.cardVersion = null;
   if (!restoreFocus) return;
   const prev = _updater.cardReturnFocus;
   _updater.cardReturnFocus = null;
@@ -4241,6 +4245,22 @@ function openUpdaterCard() {
   _renderUpdaterCard(_updater.state);
 }
 
+function _updateUpdaterCardProgress(state) {
+  const pct = Number.isFinite(state.progress_pct)
+    ? Math.max(0, Math.min(100, state.progress_pct))
+    : 0;
+  _updater.cardBar.style.width = pct + '%';
+  if (Number.isFinite(state.total_bytes) && state.total_bytes > 0) {
+    _updater.cardBar.setAttribute('aria-valuenow', String(Math.round(pct)));
+  } else if (typeof _updater.cardBar.removeAttribute === 'function') {
+    _updater.cardBar.removeAttribute('aria-valuenow');
+  }
+  _updater.cardLine.textContent = _updaterDownloadLine(
+    state,
+    _updaterEtaSeconds(_updater.samples, state.total_bytes),
+  );
+}
+
 function _renderUpdaterCard(us) {
   const existing = document.getElementById('updater-card');
   if (!_shouldShowUpdaterCard(us, _updater)) {
@@ -4250,11 +4270,23 @@ function _renderUpdaterCard(us) {
   const state = us || {};
   const model = _updaterCardModel(state);
   const version = state.available_version || '';
+  if (existing && state.status === 'downloading'
+      && existing.getAttribute('data-state') === 'downloading'
+      && _updater.cardVersion === version
+      && _updater.cardBar && _updater.cardLine) {
+    // Progress events arrive several times a second: keep the node, its
+    // buttons and focus in place instead of rebuilding the card.
+    _updateUpdaterCardProgress(state);
+    return;
+  }
   const opened = !existing;
   if (opened && document.activeElement && document.activeElement !== document.body) {
     _updater.cardReturnFocus = document.activeElement;
   }
   if (existing) existing.remove();
+  _updater.cardBar = null;
+  _updater.cardLine = null;
+  _updater.cardVersion = version;
 
   const card = h('div', {
     id: 'updater-card',
@@ -4268,7 +4300,8 @@ function _renderUpdaterCard(us) {
   title.id = 'updater-card-title';
   card.appendChild(title);
   if (model.meta) card.appendChild(textEl('div', model.meta, 'updater-card-meta'));
-  card.appendChild(textEl('div', 'v' + (state.current_version || '—') + ' → v' + version, 'updater-card-version'));
+  const versionPill = (state.current_version ? 'v' + state.current_version + ' → ' : '') + 'v' + version;
+  card.appendChild(textEl('div', versionPill, 'updater-card-version'));
 
   let primary = null;
   if (state.status === 'ready_to_install') {
@@ -4306,24 +4339,19 @@ function _renderUpdaterCard(us) {
     foot.appendChild(actions);
     card.appendChild(foot);
   } else if (state.status === 'downloading') {
-    const pct = Number.isFinite(state.progress_pct)
-      ? Math.max(0, Math.min(100, state.progress_pct))
-      : 0;
-    const barAttrs = {
+    const bar = h('div', {
       className: 'updater-progress-bar',
       role: 'progressbar',
       'aria-valuemin': '0',
       'aria-valuemax': '100',
-      style: { width: pct + '%' },
-    };
-    if (Number.isFinite(state.total_bytes) && state.total_bytes > 0) {
-      barAttrs['aria-valuenow'] = String(Math.round(pct));
-    }
-    card.appendChild(h('div', { className: 'updater-progress-wrap' }, h('div', barAttrs)));
-    const eta = _updaterEtaSeconds(_updater.samples, state.total_bytes);
+      style: { width: '0%' },
+    });
+    card.appendChild(h('div', { className: 'updater-progress-wrap' }, bar));
     const line = h('div', { className: 'updater-card-line', 'aria-live': 'polite' });
-    line.textContent = _updaterDownloadLine(state, eta);
     card.appendChild(line);
+    _updater.cardBar = bar;
+    _updater.cardLine = line;
+    _updateUpdaterCardProgress(state);
     const actions = h('div', { className: 'updater-card-actions' });
     const hide = h('button', { className: 'updater-btn-check updater-card-btn-ghost', type: 'button' });
     hide.textContent = 'Hide';
@@ -4350,7 +4378,7 @@ function _renderUpdaterCard(us) {
       }
       card.appendChild(ul);
     }
-    if (checks.every(check => check.ok)) {
+    if (checks.length && checks.every(check => check.ok)) {
       const line = h('div', { className: 'updater-card-line', 'aria-live': 'polite' });
       line.textContent = 'The usual causes are ruled out. Reporting this helps us find the real one.';
       card.appendChild(line);
@@ -4376,6 +4404,13 @@ function _renderUpdaterCard(us) {
     actions.appendChild(notNow);
     foot.appendChild(actions);
     if (model.canReport) {
+      const copy = h('a', { className: 'updater-card-copy', href: '#' });
+      copy.textContent = 'Copy details';
+      copy.addEventListener('click', e => {
+        e.preventDefault();
+        copyUpdaterReport();
+      });
+      foot.appendChild(copy);
       foot.appendChild(textEl('div', 'Report opens GitHub with these results filled in.', 'updater-card-foot-note'));
     }
     card.appendChild(foot);
@@ -4390,8 +4425,8 @@ function _renderUpdaterCard(us) {
 function reportUpdaterProblem() {
   if (!_hasTauriApi()) return Promise.resolve();
   return _tauriInvoke('get_update_report_details')
-    .then(details => _openExternal(_updaterReportUrl(_updater.state, details)))
-    .catch(() => _openExternal(_updaterReportUrl(_updater.state, { platform: 'unknown', error: '', logs: '' })));
+    .catch(() => ({ platform: 'unknown', error: '', logs: '' }))
+    .then(details => _openExternal(_updaterReportUrl(_updater.state, details)));
 }
 
 function copyUpdaterReport() {
@@ -4428,7 +4463,7 @@ function installUpdate() {
     // The failed state event already shows a persistent card for install
     // failures, so only toast other errors.
     if (String(e).startsWith('Install failed:')) return;
-    toast('Install failed: ' + e, 'error');
+    toast("Couldn't install the update. Try again.", 'error');
   });
 }
 
@@ -4445,6 +4480,7 @@ function _renderUpdaterIndicator(us) {
     const dot = h('span', { className: 'nav-badge updater-nav-badge', role: 'button', tabindex: '0', title: 'Update status' });
     dot.textContent = '1';
     dot.addEventListener('click', () => openUpdaterCard());
+    if (typeof a11yClick === 'function') a11yClick(dot);
     settingsNav.appendChild(dot);
   }
 }
