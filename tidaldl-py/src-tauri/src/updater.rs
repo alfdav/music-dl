@@ -1,5 +1,5 @@
 use std::sync::Mutex;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use log::info;
 use serde::{Deserialize, Serialize};
@@ -22,6 +22,14 @@ pub enum UpdatePhase {
     UnsupportedInstallContext,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct UpdateCheck {
+    pub id: String,
+    pub ok: bool,
+    pub message: String,
+    pub hint: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UpdaterState {
     pub phase: UpdatePhase,
@@ -31,6 +39,18 @@ pub struct UpdaterState {
     pub error: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub progress_pct: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notes: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub release_date: Option<String>,
+    #[serde(default)]
+    pub downloaded_bytes: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total_bytes: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_checked_at: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub checks: Option<Vec<UpdateCheck>>,
 }
 
 impl Default for UpdaterState {
@@ -40,8 +60,29 @@ impl Default for UpdaterState {
             version: None,
             error: None,
             progress_pct: None,
+            notes: None,
+            release_date: None,
+            downloaded_bytes: 0,
+            total_bytes: None,
+            last_checked_at: None,
+            checks: None,
         }
     }
+}
+
+/// True when a byte-counter state emit is due: the first chunk, or 250 ms
+/// since the last byte emit.
+pub fn emit_bytes_due(last_emit: Option<Instant>, now: Instant) -> bool {
+    last_emit.map_or(true, |last| {
+        now.saturating_duration_since(last) >= Duration::from_millis(250)
+    })
+}
+
+fn now_unix_secs() -> i64 {
+    SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
 }
 
 /// Managed wrapper for shared updater state.
@@ -156,9 +197,7 @@ pub async fn install_update(
         &shared,
         UpdaterState {
             phase: UpdatePhase::Installing,
-            version: None,
-            error: None,
-            progress_pct: None,
+            ..Default::default()
         },
     );
 
@@ -216,7 +255,7 @@ fn install_failure_state(
         phase: UpdatePhase::Error,
         version,
         error: Some(error),
-        progress_pct: None,
+        ..Default::default()
     }
 }
 
@@ -232,9 +271,8 @@ async fn do_check(app: AppHandle, shared: &UpdaterSharedState, staged: &StagedUp
             shared,
             UpdaterState {
                 phase: UpdatePhase::UnsupportedInstallContext,
-                version: None,
                 error: Some(msg),
-                progress_pct: None,
+                ..Default::default()
             },
         );
         return;
@@ -245,9 +283,7 @@ async fn do_check(app: AppHandle, shared: &UpdaterSharedState, staged: &StagedUp
         shared,
         UpdaterState {
             phase: UpdatePhase::Checking,
-            version: None,
-            error: None,
-            progress_pct: None,
+            ..Default::default()
         },
     );
 
@@ -260,9 +296,9 @@ async fn do_check(app: AppHandle, shared: &UpdaterSharedState, staged: &StagedUp
                 shared,
                 UpdaterState {
                     phase: UpdatePhase::Error,
-                    version: None,
                     error: Some(format!("Updater init error: {e}")),
-                    progress_pct: None,
+                    last_checked_at: Some(now_unix_secs()),
+                    ..Default::default()
                 },
             );
             return;
@@ -272,6 +308,13 @@ async fn do_check(app: AppHandle, shared: &UpdaterSharedState, staged: &StagedUp
     match updater.check().await {
         Ok(Some(update)) => {
             let version = update.version.clone();
+            let notes = update.body.clone();
+            // Update::date is Option<OffsetDateTime>; send RFC3339 for the UI.
+            let release_date = update.date.and_then(|d| {
+                d.format(&time::format_description::well_known::Rfc3339)
+                    .ok()
+            });
+            let last_checked_at = Some(now_unix_secs());
             info!("updater: update available — v{version}");
             set_state(
                 &app,
@@ -279,8 +322,10 @@ async fn do_check(app: AppHandle, shared: &UpdaterSharedState, staged: &StagedUp
                 UpdaterState {
                     phase: UpdatePhase::UpdateAvailable,
                     version: Some(version.clone()),
-                    error: None,
-                    progress_pct: None,
+                    notes: notes.clone(),
+                    release_date: release_date.clone(),
+                    last_checked_at,
+                    ..Default::default()
                 },
             );
 
@@ -291,13 +336,18 @@ async fn do_check(app: AppHandle, shared: &UpdaterSharedState, staged: &StagedUp
                 UpdaterState {
                     phase: UpdatePhase::Downloading,
                     version: Some(version.clone()),
-                    error: None,
                     progress_pct: Some(0),
+                    notes: notes.clone(),
+                    release_date: release_date.clone(),
+                    last_checked_at,
+                    ..Default::default()
                 },
             );
 
             let mut bytes_so_far: usize = 0;
             let mut last_progress_pct: Option<u8> = Some(0);
+            let mut total_bytes: Option<u64> = None;
+            let mut last_emit: Option<Instant> = None;
             match update
                 .download(
                     |chunk_len, content_len| {
@@ -305,23 +355,31 @@ async fn do_check(app: AppHandle, shared: &UpdaterSharedState, staged: &StagedUp
                         if bytes_so_far % (512 * 1024) < chunk_len {
                             info!("updater: downloaded {} KB", bytes_so_far / 1024);
                         }
-                        if let Some(total) = content_len {
-                            if total > 0 {
-                                let pct = ((bytes_so_far as u64 * 100) / total).min(100) as u8;
-                                if Some(pct) != last_progress_pct {
-                                    last_progress_pct = Some(pct);
-                                    set_state(
-                                        &app,
-                                        shared,
-                                        UpdaterState {
-                                            phase: UpdatePhase::Downloading,
-                                            version: Some(version.clone()),
-                                            error: None,
-                                            progress_pct: Some(pct),
-                                        },
-                                    );
-                                }
+                        let total = content_len.filter(|&t| t > 0);
+                        total_bytes = total;
+                        let pct = total.map(|t| ((bytes_so_far as u64 * 100) / t).min(100) as u8);
+                        let pct_changed = pct.is_some() && pct != last_progress_pct;
+                        let now = Instant::now();
+                        if pct_changed || emit_bytes_due(last_emit, now) {
+                            if pct_changed {
+                                last_progress_pct = pct;
                             }
+                            last_emit = Some(now);
+                            set_state(
+                                &app,
+                                shared,
+                                UpdaterState {
+                                    phase: UpdatePhase::Downloading,
+                                    version: Some(version.clone()),
+                                    progress_pct: last_progress_pct,
+                                    notes: notes.clone(),
+                                    release_date: release_date.clone(),
+                                    downloaded_bytes: bytes_so_far as u64,
+                                    total_bytes: total,
+                                    last_checked_at,
+                                    ..Default::default()
+                                },
+                            );
                         }
                     },
                     || {
@@ -332,6 +390,7 @@ async fn do_check(app: AppHandle, shared: &UpdaterSharedState, staged: &StagedUp
             {
                 Ok(bytes) => {
                     info!("updater: download complete, staged for install");
+                    let downloaded_bytes = bytes.len() as u64;
                     *staged.0.lock().unwrap() = Some((update, bytes));
                     set_state(
                         &app,
@@ -339,8 +398,13 @@ async fn do_check(app: AppHandle, shared: &UpdaterSharedState, staged: &StagedUp
                         UpdaterState {
                             phase: UpdatePhase::ReadyToInstall,
                             version: Some(version),
-                            error: None,
                             progress_pct: Some(100),
+                            notes,
+                            release_date,
+                            downloaded_bytes,
+                            total_bytes,
+                            last_checked_at,
+                            ..Default::default()
                         },
                     );
                 }
@@ -353,7 +417,8 @@ async fn do_check(app: AppHandle, shared: &UpdaterSharedState, staged: &StagedUp
                             phase: UpdatePhase::Error,
                             version: Some(version),
                             error: Some(format!("Download failed: {e}")),
-                            progress_pct: None,
+                            last_checked_at: Some(now_unix_secs()),
+                            ..Default::default()
                         },
                     );
                 }
@@ -366,9 +431,8 @@ async fn do_check(app: AppHandle, shared: &UpdaterSharedState, staged: &StagedUp
                 shared,
                 UpdaterState {
                     phase: UpdatePhase::UpToDate,
-                    version: None,
-                    error: None,
-                    progress_pct: None,
+                    last_checked_at: Some(now_unix_secs()),
+                    ..Default::default()
                 },
             );
         }
@@ -379,9 +443,9 @@ async fn do_check(app: AppHandle, shared: &UpdaterSharedState, staged: &StagedUp
                 shared,
                 UpdaterState {
                     phase: UpdatePhase::Error,
-                    version: None,
                     error: Some(format!("Check failed: {e}")),
-                    progress_pct: None,
+                    last_checked_at: Some(now_unix_secs()),
+                    ..Default::default()
                 },
             );
         }
@@ -746,8 +810,8 @@ mod tests {
             *shared.0.lock().unwrap() = UpdaterState {
                 phase: UpdatePhase::ReadyToInstall,
                 version: Some("2.1.0".into()),
-                error: None,
                 progress_pct: Some(100),
+                ..Default::default()
             };
         });
         assert_eq!(checks, 1);
@@ -767,6 +831,31 @@ mod tests {
         let step = run_auto_check_step(&shared, 2, || checks += 1);
         assert_eq!(checks, 0);
         assert_eq!(step, None);
+    }
+
+    #[test]
+    fn byte_emits_are_throttled_to_250ms() {
+        let t0 = std::time::Instant::now();
+        assert!(emit_bytes_due(None, t0));
+        assert!(!emit_bytes_due(Some(t0), t0 + Duration::from_millis(100)));
+        assert!(emit_bytes_due(Some(t0), t0 + Duration::from_millis(250)));
+    }
+
+    #[test]
+    fn updater_state_serializes_new_fields_and_omits_none() {
+        let state = UpdaterState {
+            notes: Some("- Fixed thing".to_string()),
+            downloaded_bytes: 12,
+            total_bytes: Some(38),
+            last_checked_at: Some(100),
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&state).unwrap();
+        assert!(json.contains("\"notes\":\"- Fixed thing\""));
+        assert!(json.contains("\"downloaded_bytes\":12"));
+        assert!(json.contains("\"total_bytes\":38"));
+        assert!(!json.contains("release_date"));
+        assert!(!json.contains("checks"));
     }
 
     #[test]
