@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -111,6 +112,37 @@ def build_manifest(
     }
 
 
+def extract_release_notes(changelog: str, version: str) -> str:
+    if version == "Unreleased":
+        heading = re.compile(r"^## Unreleased\s*$")
+    else:
+        tag = version if version.startswith("v") else f"v{version}"
+        heading = re.compile(rf"^## {re.escape(tag)}\b.*$")
+    lines = changelog.splitlines()
+    for index, line in enumerate(lines):
+        if heading.match(line):
+            body: list[str] = []
+            for following in lines[index + 1 :]:
+                if following.startswith("## "):
+                    break
+                body.append(following)
+            section = "\n".join(body).strip()
+            if not section:
+                raise ValueError(f"Release notes for {version} are empty")
+            return section
+    raise ValueError(f"No changelog section for {version}")
+
+
+def plain_notes(section: str) -> str:
+    text = re.sub(r"\s*\(\[#\d+\]\([^)]+\)\)", "", section)
+    text = text.replace("**", "")
+    text = re.sub(r"\s*,\s*(?=[.,]|$)", "", text)
+    text = re.sub(r"\s+\.", ".", text)
+    text = re.sub(r" {2,}", " ", text)
+    lines = [line.rstrip() for line in text.splitlines()]
+    return "\n".join(lines).strip("\n")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -129,7 +161,19 @@ def main() -> None:
     manifest.add_argument("--pub-date")
     manifest.add_argument("--output", type=Path, required=True)
 
+    notes = subparsers.add_parser("notes")
+    notes.add_argument("--changelog", type=Path, required=True)
+    notes.add_argument("--version", required=True)
+
     args = parser.parse_args()
+    if args.command == "notes":
+        try:
+            print(plain_notes(extract_release_notes(args.changelog.read_text(encoding="utf-8"), args.version)))
+        except (OSError, ValueError) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            raise SystemExit(2)
+        return
+
     if args.command == "prepare":
         version = apply_edge_version(args.root, args.run_number, args.endpoint)
         if args.output:

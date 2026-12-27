@@ -1,6 +1,9 @@
 import json
+import subprocess
 import sys
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -9,6 +12,8 @@ from scripts.edge_channel import (
     apply_edge_version,
     build_manifest,
     edge_version,
+    extract_release_notes,
+    plain_notes,
     python_edge_version,
 )
 
@@ -124,3 +129,36 @@ def test_build_manifest_maps_updater_artifacts_to_tauri_platforms(tmp_path):
         "url": "https://github.com/alfdav/music-dl/releases/download/edge/music-dl_1.6.2-42_x64_en-US.msi",
         "signature": "windows-signature",
     }
+
+
+def test_extract_release_notes_returns_only_that_version():
+    changelog = "# Changelog\n\n## Unreleased\n- New thing.\n\n## v1.8.2 (2026-12-24)\n- Fixed thing ([#253](https://x/pull/253)).\n\n## v1.8.1 (2026-12-14)\n- Old thing.\n"
+    section = extract_release_notes(changelog, "v1.8.2")
+    assert "Fixed thing" in section
+    assert "Old thing" not in section
+    assert "New thing" not in section
+
+
+def test_extract_release_notes_missing_version_raises():
+    with pytest.raises(ValueError):
+        extract_release_notes("## Unreleased\n- a\n", "v9.9.9")
+
+
+def test_extract_release_notes_unreleased():
+    section = extract_release_notes("## Unreleased\n- Pending item.\n\n## v1.0.0 (2026-01-01)\n- old\n", "Unreleased")
+    assert section.strip() == "- Pending item."
+
+
+def test_plain_notes_strips_links_and_bold():
+    out = plain_notes("- **Verify audio** works ([#253](https://github.com/x/pull/253)), ([#254](https://github.com/x/pull/254)).  ")
+    assert out == "- Verify audio works."
+
+
+def test_notes_cli_missing_version_exits_nonzero(tmp_path):
+    changelog = tmp_path / "updatelog.md"
+    changelog.write_text("## Unreleased\n- a\n")
+    result = subprocess.run(
+        [sys.executable, "scripts/edge_channel.py", "notes", "--changelog", str(changelog), "--version", "v9.9.9"],
+        capture_output=True, text=True,
+    )
+    assert result.returncode == 2
