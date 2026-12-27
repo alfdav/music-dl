@@ -494,7 +494,8 @@ fn redact_url_queries(s: &str) -> String {
 }
 
 /// `(?i)\b(token|secret|password|passwd|api[_-]?key|access_token|refresh_token|authorization)\s*[:=]\s*\S+`
-/// -> `$1=[REDACTED]`. A `Bearer` value is left alone: `redact_bearer` owns it.
+/// -> `$1=[REDACTED]`. The `authorization` key masks its whole value (rest of line); other keys
+/// mask one token, and a `Bearer` value is left alone since `redact_bearer` owns it.
 fn redact_key_values(s: &str) -> String {
     let b = s.as_bytes();
     let mut out = String::with_capacity(s.len());
@@ -515,16 +516,35 @@ fn redact_key_values(s: &str) -> String {
                         j += 1;
                     }
                     let val_start = j;
-                    while j < b.len() && !b[j].is_ascii_whitespace() {
-                        j += 1;
-                    }
-                    if j > val_start && !s[val_start..j].eq_ignore_ascii_case("bearer") {
-                        out.push_str(&s[last..i]);
-                        out.push_str(&s[i..i + key.len()]);
-                        out.push_str("=[REDACTED]");
-                        last = j;
-                        i = j;
-                        continue;
+                    if key.eq_ignore_ascii_case("authorization") {
+                        // Authorization carries a scheme plus credential: mask the rest of the
+                        // line, except an already-redacted `Bearer [REDACTED]` from `redact_bearer`.
+                        if !starts_with_ignore_ascii_case(s, val_start, "Bearer [REDACTED]") {
+                            while j < b.len() && b[j] != b'\n' {
+                                j += 1;
+                            }
+                            if j > val_start {
+                                out.push_str(&s[last..i]);
+                                out.push_str(&s[i..i + key.len()]);
+                                out.push_str("=[REDACTED]");
+                                last = j;
+                                i = j;
+                                continue;
+                            }
+                        }
+                    } else {
+                        while j < b.len() && !b[j].is_ascii_whitespace() {
+                            j += 1;
+                        }
+                        // A `Bearer` value is left alone: `redact_bearer` owns it.
+                        if j > val_start && !s[val_start..j].eq_ignore_ascii_case("bearer") {
+                            out.push_str(&s[last..i]);
+                            out.push_str(&s[i..i + key.len()]);
+                            out.push_str("=[REDACTED]");
+                            last = j;
+                            i = j;
+                            continue;
+                        }
                     }
                 }
             }
@@ -1371,6 +1391,14 @@ mod tests {
         assert!(!out.contains("hunter2"));
         assert!(!out.contains("zzz"));
         assert!(!out.contains("deadbeefdeadbeef"));
+    }
+
+    #[test]
+    fn redact_update_text_masks_whole_authorization_value() {
+        let out = redact_update_text("Authorization: Basic dXNlcjpwYXNz", None);
+        assert!(out.contains("Authorization=[REDACTED]"));
+        assert!(!out.contains("dXNlcjpwYXNz"));
+        assert!(!out.contains("Basic"));
     }
 
     #[test]
