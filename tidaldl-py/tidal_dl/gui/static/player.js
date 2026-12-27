@@ -3963,7 +3963,7 @@ function _sidecarWaitThenReload() {
   _sidecar.reloadTimer = setTimeout(poll, 1000);
 }
 
-const _updater = { state: null, settingsEl: null, webUpdate: null, laterVersion: null, toastEl: null };
+const _updater = { state: null, settingsEl: null, webUpdate: null, laterVersion: null, hiddenDownloadVersion: null, samples: [], cardEl: null, cardPrimaryEl: null, cardReturnFocus: null };
 
 function _isTauri() {
   return !!(window.__TAURI__ || window.__TAURI_INTERNALS__);
@@ -4169,55 +4169,237 @@ function _updaterReportText(us, details) {
   return lines.join('\n');
 }
 
+function _updaterDownloadSamples(samples, us) {
+  if (!us || us.status !== 'downloading') return [];
+  const bytes = Number.isFinite(us.downloaded_bytes) ? us.downloaded_bytes : 0;
+  const list = Array.isArray(samples) ? samples.slice(-4) : [];
+  if (list.length && bytes < list[list.length - 1].bytes) list.length = 0;
+  if (!list.length || list[list.length - 1].bytes !== bytes) list.push({ bytes, t: Date.now() });
+  return list.slice(-5);
+}
+
 function _onUpdaterState(us) {
   const normalized = _normalizeUpdaterState(us);
   _updater.state = normalized;
+  if (normalized && normalized.status !== 'downloading') _updater.hiddenDownloadVersion = null;
+  _updater.samples = _updaterDownloadSamples(_updater.samples, normalized);
   _renderUpdaterIndicator(normalized);
-  _renderDesktopUpdateToast(normalized);
+  _renderUpdaterCard(normalized);
   if (_updater.settingsEl) renderUpdaterSettings(_updater.settingsEl, normalized);
 }
 
-function _desktopUpdatePrompt(us, laterVersion) {
-  if (!us) return null;
+function _shouldShowUpdaterCard(us, updater) {
+  if (!us) return false;
+  const u = updater || {};
   const version = us.available_version || '';
-  let prompt = null;
-  if (us.status === 'ready_to_install') {
-    prompt = { version, text: 'v' + version + ' is ready to install', action: 'Restart & Install' };
-  } else if (us.status === 'error' && (us.error_message || '').startsWith('Install failed:')) {
-    prompt = { version, text: us.error_message, action: 'Try Again' };
+  switch (us.status) {
+    case 'ready_to_install':
+    case 'installing':
+    case 'error':
+      return !(version && u.laterVersion === version);
+    case 'downloading':
+      return !(version && u.hiddenDownloadVersion === version);
+    default:
+      return false;
   }
-  if (!prompt) return null;
-  if (version && version === laterVersion) return null;
-  return prompt;
 }
 
-function _renderDesktopUpdateToast(us) {
-  const prompt = _desktopUpdatePrompt(us, _updater.laterVersion);
-  if (_updater.toastEl) {
-    _updater.toastEl.remove();
-    _updater.toastEl = null;
-  }
-  if (!prompt) return;
+function _updaterRetryAction(us) {
+  return us && String(us.error_message || '').startsWith('Install failed:') ? 'install' : 'check';
+}
 
-  const t = h('div', { className: 'toast toast-update' });
-  t.appendChild(textEl('span', prompt.text, ''));
-  const installBtn = h('button', { className: 'toast-update-link', type: 'button' });
-  installBtn.textContent = prompt.action;
-  installBtn.addEventListener('click', e => {
-    e.stopPropagation();
-    installUpdate();
+function _relativeTime(unixSec, nowSec) {
+  if (!Number.isFinite(unixSec)) return '';
+  const now = Number.isFinite(nowSec) ? nowSec : Date.now() / 1000;
+  const diff = Math.max(0, now - unixSec);
+  if (diff < 60) return 'just now';
+  if (diff < 3600) return Math.floor(diff / 60) + ' minutes ago';
+  if (diff < 86400) return Math.floor(diff / 3600) + ' hours ago';
+  return Math.floor(diff / 86400) + ' days ago';
+}
+
+function _removeUpdaterCard(restoreFocus) {
+  const existing = document.getElementById('updater-card');
+  if (existing) existing.remove();
+  _updater.cardEl = null;
+  _updater.cardPrimaryEl = null;
+  if (!restoreFocus) return;
+  const prev = _updater.cardReturnFocus;
+  _updater.cardReturnFocus = null;
+  if (prev && typeof prev.focus === 'function' && prev.isConnected !== false) prev.focus();
+}
+
+function _closeUpdaterCard(reason, version) {
+  if (reason === 'hide') _updater.hiddenDownloadVersion = version || null;
+  else _updater.laterVersion = version || null;
+  _removeUpdaterCard(true);
+}
+
+function openUpdaterCard() {
+  _updater.laterVersion = null;
+  _updater.hiddenDownloadVersion = null;
+  _renderUpdaterCard(_updater.state);
+}
+
+function _renderUpdaterCard(us) {
+  const existing = document.getElementById('updater-card');
+  if (!_shouldShowUpdaterCard(us, _updater)) {
+    _removeUpdaterCard(true);
+    return;
+  }
+  const state = us || {};
+  const model = _updaterCardModel(state);
+  const version = state.available_version || '';
+  const opened = !existing;
+  if (opened && document.activeElement && document.activeElement !== document.body) {
+    _updater.cardReturnFocus = document.activeElement;
+  }
+  if (existing) existing.remove();
+
+  const card = h('div', {
+    id: 'updater-card',
+    className: 'updater-card' + (state.status === 'error' ? ' updater-card--error' : ''),
+    role: 'dialog',
+    'aria-labelledby': 'updater-card-title',
+    'data-state': state.status || '',
   });
-  t.appendChild(installBtn);
-  const laterBtn = h('button', { className: 'toast-update-dismiss', type: 'button' });
-  laterBtn.textContent = 'Later';
-  laterBtn.addEventListener('click', () => {
-    _updater.laterVersion = prompt.version || null;
-    t.remove();
-    if (_updater.toastEl === t) _updater.toastEl = null;
-  });
-  t.appendChild(laterBtn);
-  toastSticky(t);
-  _updater.toastEl = t;
+  if (model.kicker) card.appendChild(textEl('div', model.kicker, 'updater-card-kicker'));
+  const title = textEl('h2', model.title || '', 'updater-card-title');
+  title.id = 'updater-card-title';
+  card.appendChild(title);
+  if (model.meta) card.appendChild(textEl('div', model.meta, 'updater-card-meta'));
+  card.appendChild(textEl('div', 'v' + (state.current_version || '—') + ' → v' + version, 'updater-card-version'));
+
+  let primary = null;
+  if (state.status === 'ready_to_install') {
+    const notes = String(state.notes || '').split('\n')
+      .map(line => line.trim())
+      .filter(line => line.startsWith('- '))
+      .map(line => line.slice(2).trim());
+    if (notes.length) {
+      card.appendChild(textEl('p', "What's new", 'updater-card-section-label'));
+      const ul = h('ul', { className: 'updater-card-notes' });
+      for (const note of notes) ul.appendChild(textEl('li', note, ''));
+      card.appendChild(ul);
+    }
+    const releaseUrl = 'https://github.com/alfdav/music-dl/releases/tag/v' + version;
+    const more = h('a', { className: 'updater-card-more', href: releaseUrl });
+    more.textContent = 'See all changes';
+    more.addEventListener('click', e => {
+      e.preventDefault();
+      _openExternal(releaseUrl);
+    });
+    card.appendChild(more);
+    const foot = h('div', { className: 'updater-card-foot' });
+    if (Number.isFinite(state.total_bytes) && state.total_bytes > 0) {
+      foot.appendChild(textEl('span', _formatBytes(state.total_bytes) + ' · downloaded', 'updater-card-size'));
+    }
+    const actions = h('div', { className: 'updater-card-actions' });
+    primary = h('button', { className: 'updater-btn-install', type: 'button' });
+    primary.textContent = model.primaryLabel || 'Restart & Update';
+    primary.addEventListener('click', () => installUpdate());
+    actions.appendChild(primary);
+    const later = h('button', { className: 'updater-btn-check updater-card-btn-ghost', type: 'button' });
+    later.textContent = 'Later';
+    later.addEventListener('click', () => _closeUpdaterCard('later', version));
+    actions.appendChild(later);
+    foot.appendChild(actions);
+    card.appendChild(foot);
+  } else if (state.status === 'downloading') {
+    const pct = Number.isFinite(state.progress_pct)
+      ? Math.max(0, Math.min(100, state.progress_pct))
+      : 0;
+    const barAttrs = {
+      className: 'updater-progress-bar',
+      role: 'progressbar',
+      'aria-valuemin': '0',
+      'aria-valuemax': '100',
+      style: { width: pct + '%' },
+    };
+    if (Number.isFinite(state.total_bytes) && state.total_bytes > 0) {
+      barAttrs['aria-valuenow'] = String(Math.round(pct));
+    }
+    card.appendChild(h('div', { className: 'updater-progress-wrap' }, h('div', barAttrs)));
+    const eta = _updaterEtaSeconds(_updater.samples, state.total_bytes);
+    const line = h('div', { className: 'updater-card-line', 'aria-live': 'polite' });
+    line.textContent = _updaterDownloadLine(state, eta);
+    card.appendChild(line);
+    const actions = h('div', { className: 'updater-card-actions' });
+    const hide = h('button', { className: 'updater-btn-check updater-card-btn-ghost', type: 'button' });
+    hide.textContent = 'Hide';
+    hide.addEventListener('click', () => _closeUpdaterCard('hide', version));
+    actions.appendChild(hide);
+    card.appendChild(actions);
+  } else if (state.status === 'installing') {
+    card.appendChild(h('div', { className: 'updater-progress-wrap' },
+      h('div', { className: 'updater-progress-bar updater-progress-bar--indeterminate' })));
+    const line = h('div', { className: 'updater-card-line', 'aria-live': 'polite' });
+    line.textContent = "Don't close the app. This takes a few seconds.";
+    card.appendChild(line);
+  } else if (state.status === 'error') {
+    const checks = Array.isArray(state.checks) ? state.checks : [];
+    if (checks.length) {
+      const ul = h('ul', { className: 'updater-card-checks' });
+      for (const check of checks) {
+        const ok = !!check.ok;
+        const li = h('li', { className: 'updater-check ' + (ok ? 'updater-check--ok' : 'updater-check--bad') });
+        li.appendChild(textEl('span', ok ? '✓' : '✕', 'updater-check-icon'));
+        li.appendChild(textEl('span', check.message || check.id || '', 'updater-check-text'));
+        if (check.hint) li.appendChild(textEl('span', check.hint, 'updater-check-hint'));
+        ul.appendChild(li);
+      }
+      card.appendChild(ul);
+    }
+    if (checks.every(check => check.ok)) {
+      const line = h('div', { className: 'updater-card-line', 'aria-live': 'polite' });
+      line.textContent = 'The usual causes are ruled out. Reporting this helps us find the real one.';
+      card.appendChild(line);
+    }
+    const foot = h('div', { className: 'updater-card-foot' });
+    const actions = h('div', { className: 'updater-card-actions' });
+    primary = h('button', { className: 'updater-btn-install', type: 'button' });
+    primary.textContent = model.primaryLabel || 'Try Again';
+    primary.addEventListener('click', () => {
+      if (_updaterRetryAction(state) === 'install') installUpdate();
+      else checkForUpdates();
+    });
+    actions.appendChild(primary);
+    if (model.canReport) {
+      const reportBtn = h('button', { className: 'updater-btn-check', type: 'button' });
+      reportBtn.textContent = 'Report a problem';
+      reportBtn.addEventListener('click', () => reportUpdaterProblem());
+      actions.appendChild(reportBtn);
+    }
+    const notNow = h('button', { className: 'updater-btn-check updater-card-btn-ghost', type: 'button' });
+    notNow.textContent = 'Not now';
+    notNow.addEventListener('click', () => _closeUpdaterCard('later', version));
+    actions.appendChild(notNow);
+    foot.appendChild(actions);
+    if (model.canReport) {
+      foot.appendChild(textEl('div', 'Report opens GitHub with these results filled in.', 'updater-card-foot-note'));
+    }
+    card.appendChild(foot);
+  }
+
+  document.body.appendChild(card);
+  _updater.cardEl = card;
+  _updater.cardPrimaryEl = primary;
+  if (opened && primary && typeof primary.focus === 'function') primary.focus();
+}
+
+function reportUpdaterProblem() {
+  if (!_hasTauriApi()) return Promise.resolve();
+  return _tauriInvoke('get_update_report_details')
+    .then(details => _openExternal(_updaterReportUrl(_updater.state, details)))
+    .catch(() => _openExternal(_updaterReportUrl(_updater.state, { platform: 'unknown', error: '', logs: '' })));
+}
+
+function copyUpdaterReport() {
+  if (!_hasTauriApi()) return Promise.resolve();
+  return _tauriInvoke('get_update_report_details')
+    .then(details => navigator.clipboard.writeText(_updaterReportText(_updater.state, details)))
+    .then(() => toast('Details copied', 'success'))
+    .catch(() => toast('Could not copy details', 'error'));
 }
 
 function initUpdater() {
@@ -4243,7 +4425,7 @@ function installUpdate() {
   _savePosition();
   _saveQueue();
   _tauriInvoke('install_update').then(_onUpdaterState).catch(e => {
-    // The failed state event already shows a persistent message for install
+    // The failed state event already shows a persistent card for install
     // failures, so only toast other errors.
     if (String(e).startsWith('Install failed:')) return;
     toast('Install failed: ' + e, 'error');
@@ -4254,14 +4436,15 @@ function _renderUpdaterIndicator(us) {
   const settingsNav = document.querySelector('[data-view="settings"]');
   if (!settingsNav) return;
   const existing = settingsNav.querySelector('.updater-nav-badge');
-  const active = us && ['update_available', 'downloading', 'ready_to_install'].includes(us.status);
+  const active = us && ['downloading', 'ready_to_install', 'error'].includes(us.status);
   if (!active) {
     if (existing) existing.remove();
     return;
   }
   if (!existing) {
-    const dot = h('span', { className: 'nav-badge updater-nav-badge' });
+    const dot = h('span', { className: 'nav-badge updater-nav-badge', role: 'button', tabindex: '0', title: 'Update status' });
     dot.textContent = '1';
+    dot.addEventListener('click', () => openUpdaterCard());
     settingsNav.appendChild(dot);
   }
 }
@@ -4273,50 +4456,38 @@ function renderUpdaterSettings(container, us) {
   const wrap = h('div', { className: 'updater-settings' });
   wrap.appendChild(textEl('div', 'About / Updates', 'updater-settings-title'));
   wrap.appendChild(textEl('div', 'Current version: ' + (us.current_version || '—'), 'updater-version'));
+  const row = (label, valueEl) => h('div', { className: 'updater-row' },
+    textEl('span', label, 'updater-row-label'), valueEl);
 
-  // Status text
   let statusText = '';
-  let statusClass = 'updater-status';
   switch (us.status) {
-    case 'idle': statusText = ''; break;
-    case 'checking': statusText = 'Checking for updates…'; break;
-    case 'up_to_date': statusText = 'You are on the latest version.'; statusClass += ' updater-status--success'; break;
-    case 'update_available': statusText = 'Update v' + (us.available_version || '') + ' is available.'; break;
+    case 'checking': statusText = 'Checking…'; break;
+    case 'up_to_date': statusText = "You're up to date."; break;
+    case 'update_available': statusText = 'Version ' + (us.available_version || '') + ' is available'; break;
     case 'downloading': statusText = 'Downloading… ' + (us.progress_pct || 0) + '%'; break;
-    case 'ready_to_install': statusText = 'v' + (us.available_version || '') + ' is ready to install.'; statusClass += ' updater-status--success'; break;
+    case 'ready_to_install': statusText = 'Version ' + (us.available_version || '') + ' is ready'; break;
     case 'installing': statusText = 'Installing…'; break;
-    case 'error': statusText = us.error_message || 'An error occurred.'; statusClass += ' updater-status--error'; break;
-    case 'unsupported_install_context': statusText = 'Auto-update only works after you move music-dl.app into Applications.'; statusClass += ' updater-status--error'; break;
+    case 'error':
+    case 'unsupported_install_context': statusText = 'Update paused'; break;
   }
-  if (statusText) {
-    const sEl = textEl('div', statusText, '');
-    sEl.className = statusClass;
-    wrap.appendChild(sEl);
-  }
+  wrap.appendChild(row('Status', textEl('span', statusText || '—', 'updater-row-value')));
 
-  if (us.status === 'downloading') {
-    const pct = us.progress_pct || 0;
-    wrap.appendChild(h('div', { className: 'updater-progress-wrap' },
-      h('div', { className: 'updater-progress-bar', style: { width: pct + '%' } })
-    ));
-  }
+  const lastChecked = us.last_checked_at ? _relativeTime(us.last_checked_at) : '—';
+  wrap.appendChild(row('Last checked', textEl('span', lastChecked, 'updater-row-value')));
 
-  // Check button
   const busy = us.status === 'checking' || us.status === 'downloading' || us.status === 'installing';
   const actions = h('div', { className: 'updater-settings-actions' });
-  const btn = h('button', { className: 'updater-btn-check', type: 'button', disabled: busy },
-    document.createTextNode(busy ? 'Please wait…' : 'Check for Updates')
-  );
-  btn.onclick = () => { if (!busy) checkForUpdates(); };
-  actions.appendChild(btn);
-
-  const installFailed = us.status === 'error' && (us.error_message || '').startsWith('Install failed:');
-  if (us.status === 'ready_to_install' || installFailed) {
-    const installBtn = h('button', { className: 'updater-btn-install', type: 'button' }, installFailed ? 'Try Again' : 'Restart & Install');
+  const checkBtn = h('button', { className: 'updater-btn-check', type: 'button', disabled: busy });
+  checkBtn.textContent = 'Check Now';
+  checkBtn.onclick = () => { if (!busy) checkForUpdates(); };
+  actions.appendChild(checkBtn);
+  if (us.status === 'ready_to_install') {
+    const installBtn = h('button', { className: 'updater-btn-install', type: 'button' });
+    installBtn.textContent = 'Restart & Update';
     installBtn.onclick = () => installUpdate();
     actions.appendChild(installBtn);
   }
-  wrap.appendChild(actions);
+  wrap.appendChild(row('Check for updates', actions));
 
   container.appendChild(wrap);
 }

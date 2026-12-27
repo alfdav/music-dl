@@ -682,16 +682,53 @@ describe('web update decisions', () => {
 function makeFakeEl(tag, attrs = {}) {
   return {
     tag,
+    id: attrs.id || '',
     className: attrs.className || '',
     textContent: '',
     children: [],
     listeners: {},
     removed: false,
-    appendChild(child) { this.children.push(child); return child; },
+    attrs: {},
+    style: {},
+    parentNode: null,
+    focused: false,
+    get firstChild() { return this.children[0] || null; },
+    appendChild(child) {
+      this.children.push(child);
+      if (child && typeof child === 'object') {
+        child.parentNode = this;
+        if (this._doc) {
+          child._doc = this._doc;
+          if (child.id) this._doc._elements.set(child.id, child);
+        }
+      }
+      return child;
+    },
+    removeChild(child) {
+      const i = this.children.indexOf(child);
+      if (i >= 0) this.children.splice(i, 1);
+      return child;
+    },
     addEventListener(type, fn) { this.listeners[type] = fn; },
-    remove() { this.removed = true; },
+    setAttribute(k, v) { this.attrs[k] = v; },
+    getAttribute(k) { return this.attrs[k]; },
+    focus() {
+      this.focused = true;
+      if (this._doc) this._doc.activeElement = this;
+    },
+    remove() {
+      this.removed = true;
+      if (this.parentNode) {
+        const i = this.parentNode.children.indexOf(this);
+        if (i >= 0) this.parentNode.children.splice(i, 1);
+        this.parentNode = null;
+      }
+      if (this._doc && this.id) this._doc._elements.delete(this.id);
+    },
     click(ev) {
-      if (this.listeners.click) this.listeners.click(ev || { stopPropagation() {} });
+      if (this.listeners.click) {
+        this.listeners.click(ev || { preventDefault() {}, stopPropagation() {} });
+      }
     },
   };
 }
@@ -702,28 +739,120 @@ function makeFakeTextEl(tag, text, className) {
   return el;
 }
 
-function loadDesktopUpdateToast(updater, installUpdate) {
-  const helperSource = playerSource.match(
-    /function _desktopUpdatePrompt\(us, laterVersion\) \{[\s\S]*?\n\}\n\nfunction _renderDesktopUpdateToast\(us\) \{[\s\S]*?\n\}/,
-  );
-  if (!helperSource) throw new Error('Desktop update toast helpers not found');
+function makeFakeDocument() {
+  const elements = new Map();
+  const doc = {
+    _elements: elements,
+    body: null,
+    activeElement: null,
+    settingsNav: null,
+    createTextNode(text) { return { textContent: text }; },
+    getElementById(id) { return elements.get(id) || null; },
+    querySelector(sel) {
+      return sel === '[data-view="settings"]' ? doc.settingsNav : null;
+    },
+  };
+  const body = makeFakeEl('body');
+  body._doc = doc;
+  body.appendChild = function (child) {
+    this.children.push(child);
+    child.parentNode = this;
+    child._doc = doc;
+    if (child.id) elements.set(child.id, child);
+    return child;
+  };
+  doc.body = body;
+  return doc;
+}
 
-  const shown = [];
-  const render = new Function(
-    '_updater',
-    'h',
-    'textEl',
-    'toastSticky',
-    'installUpdate',
-    `${helperSource[0]}\nreturn _renderDesktopUpdateToast;`,
-  )(
+function makeFakeH(doc) {
+  return function h(tag, attrs, ...children) {
+    const el = makeFakeEl(tag, attrs || {});
+    if (attrs) {
+      for (const [k, v] of Object.entries(attrs)) {
+        if (k === 'style' && typeof v === 'object') Object.assign(el.style, v);
+        else if (k === 'className' || k === 'id') continue;
+        else if (typeof v === 'boolean') { if (v) el.setAttribute(k, ''); }
+        else el.setAttribute(k, v);
+      }
+    }
+    for (const c of children) {
+      if (typeof c === 'string') {
+        const t = makeFakeEl('#text');
+        t.textContent = c;
+        el.appendChild(t);
+      } else if (c) {
+        el.appendChild(c);
+      }
+    }
+    if (doc) el._doc = doc;
+    return el;
+  };
+}
+
+function walkFake(el, out = []) {
+  if (!el || typeof el !== 'object') return out;
+  out.push(el);
+  for (const child of el.children || []) walkFake(child, out);
+  return out;
+}
+
+function fakeByClass(root, cls) {
+  return walkFake(root).filter(e => (e.className || '').split(/\s+/).includes(cls));
+}
+
+function fakeText(root) {
+  return walkFake(root).map(e => e.textContent || '').join('\n');
+}
+
+function loadUpdaterCardHelpers(deps = {}) {
+  const start = playerSource.indexOf('function _normalizeUpdaterState(us) {');
+  const end = playerSource.indexOf('\nfunction _renderWebUpdaterPanel(', start);
+  if (start < 0 || end < 0) throw new Error('Updater helpers not found');
+
+  const updater = deps._updater || {
+    state: null,
+    settingsEl: null,
+    webUpdate: null,
+    laterVersion: null,
+    hiddenDownloadVersion: null,
+    samples: [],
+  };
+  const doc = deps.document || makeFakeDocument();
+  const h = deps.h || makeFakeH(doc);
+  const names = [
+    '_updater', 'document', 'window', 'navigator', 'h', 'textEl', 'toast',
+    '_hasTauriApi', '_tauriInvoke', '_savePosition', '_saveQueue', '_openExternal',
+    '_currentAppVersionLabel',
+  ];
+  const values = [
     updater,
-    makeFakeEl,
-    makeFakeTextEl,
-    el => { shown.push(el); return el; },
-    installUpdate,
-  );
-  return { render, shown };
+    doc,
+    deps.window || {},
+    deps.navigator || {},
+    h,
+    deps.textEl || makeFakeTextEl,
+    deps.toast || (() => {}),
+    deps._hasTauriApi || (() => true),
+    deps._tauriInvoke || (() => Promise.resolve()),
+    deps._savePosition || (() => {}),
+    deps._saveQueue || (() => {}),
+    deps._openExternal || (() => {}),
+    deps._currentAppVersionLabel || (() => null),
+  ];
+  const source = playerSource.slice(start, end);
+  return new Function(
+    ...names,
+    `${source}
+return {
+  _normalizeUpdaterState, _formatBytes, _formatEta, _updaterEtaSeconds, _formatReleaseDate,
+  _updaterDownloadLine, _updaterCardModel, _updaterReportFields, _updaterReportUrl,
+  _updaterReportText, _updaterDownloadSamples, _shouldShowUpdaterCard, _updaterRetryAction,
+  _relativeTime, _removeUpdaterCard, _closeUpdaterCard, openUpdaterCard, _renderUpdaterCard,
+  reportUpdaterProblem, copyUpdaterReport, _onUpdaterState, checkForUpdates, installUpdate,
+  _renderUpdaterIndicator, renderUpdaterSettings,
+};`,
+  )(...values);
 }
 
 function loadInstallUpdate(updater, deps = {}) {
@@ -753,79 +882,345 @@ function loadInstallUpdate(updater, deps = {}) {
 describe('desktop update message', () => {
   const ready = {
     status: 'ready_to_install',
+    current_version: '2.3.0',
     available_version: '2.4.0',
+    notes: '- Fixed thing\n- Another',
+    total_bytes: 52428800,
     error_message: '',
   };
 
-  test('ready update shows Restart & Install and Later', () => {
-    const updater = { laterVersion: null, toastEl: null };
-    let installs = 0;
-    const { render, shown } = loadDesktopUpdateToast(updater, () => { installs += 1; });
+  test('ready card shows what is new and one primary action', () => {
+    const doc = makeFakeDocument();
+    const helpers = loadUpdaterCardHelpers({ document: doc, h: makeFakeH(doc) });
 
-    render(ready);
+    helpers._renderUpdaterCard(ready);
 
-    expect(shown).toHaveLength(1);
-    expect(shown[0].className).toContain('toast-update');
-    const buttons = shown[0].children.filter(c => c.tag === 'button');
-    expect(buttons.map(b => b.textContent)).toEqual(['Restart & Install', 'Later']);
-    buttons[0].click();
-    expect(installs).toBe(1);
+    const card = doc.getElementById('updater-card');
+    expect(card).not.toBeNull();
+    expect(card.className).toContain('updater-card');
+    expect(card.getAttribute('role')).toBe('dialog');
+    expect(card.getAttribute('aria-labelledby')).toBe('updater-card-title');
+    expect(card.getAttribute('data-state')).toBe('ready_to_install');
+    expect(fakeByClass(card, 'updater-card-title')[0].textContent).toBe('Version 2.4.0 is ready');
+    expect(fakeByClass(card, 'updater-card-version')[0].textContent).toBe('v2.3.0 → v2.4.0');
+    expect(fakeByClass(card, 'updater-card-section-label')[0].textContent).toBe("What's new");
+    const notes = fakeByClass(card, 'updater-card-notes')[0].children;
+    expect(notes.map(n => n.textContent)).toEqual(['Fixed thing', 'Another']);
+    expect(fakeByClass(card, 'updater-card-size')[0].textContent).toBe('50 MB · downloaded');
+    const buttons = walkFake(card).filter(e => e.tag === 'button');
+    expect(buttons.map(b => b.textContent)).toEqual(['Restart & Update', 'Later']);
+    expect(buttons[0].focused).toBe(true);
   });
 
-  test('Later hides the message until the next version or next start', () => {
-    const updater = { laterVersion: null, toastEl: null };
-    const { render, shown } = loadDesktopUpdateToast(updater, () => {});
+  test('card omits the notes section when notes are empty', () => {
+    const doc = makeFakeDocument();
+    const helpers = loadUpdaterCardHelpers({ document: doc, h: makeFakeH(doc) });
 
-    render(ready);
-    shown[0].children.find(c => c.textContent === 'Later').click();
-    expect(updater.laterVersion).toBe('2.4.0');
-    expect(shown[0].removed).toBe(true);
+    helpers._renderUpdaterCard({ ...ready, notes: '' });
+    let card = doc.getElementById('updater-card');
+    expect(fakeByClass(card, 'updater-card-section-label')).toHaveLength(0);
+    expect(fakeByClass(card, 'updater-card-notes')).toHaveLength(0);
 
-    render(ready);
-    expect(shown).toHaveLength(1);
-
-    render({ ...ready, available_version: '2.5.0' });
-    expect(shown).toHaveLength(2);
-
-    // Next start: a fresh updater has no remembered version.
-    const nextStart = { laterVersion: null, toastEl: null };
-    const restarted = loadDesktopUpdateToast(nextStart, () => {});
-    restarted.render(ready);
-    expect(restarted.shown).toHaveLength(1);
+    helpers._renderUpdaterCard({ ...ready, notes: null });
+    card = doc.getElementById('updater-card');
+    expect(fakeByClass(card, 'updater-card-section-label')).toHaveLength(0);
   });
 
-  test('failed install says so and offers Try Again', () => {
-    const updater = { laterVersion: null, toastEl: null };
-    let installs = 0;
-    const { render, shown } = loadDesktopUpdateToast(updater, () => { installs += 1; });
-
-    render({
+  test('error card shows checks and all-pass message', () => {
+    const doc = makeFakeDocument();
+    const helpers = loadUpdaterCardHelpers({ document: doc, h: makeFakeH(doc) });
+    const errorBase = {
       status: 'error',
+      current_version: '2.3.0',
       available_version: '2.4.0',
       error_message: 'Install failed: permission denied',
-    });
+    };
 
-    expect(shown).toHaveLength(1);
-    expect(shown[0].children[0].textContent).toBe('Install failed: permission denied');
-    const buttons = shown[0].children.filter(c => c.tag === 'button');
-    expect(buttons.map(b => b.textContent)).toEqual(['Try Again', 'Later']);
-    buttons[0].click();
-    expect(installs).toBe(1);
+    helpers._renderUpdaterCard({
+      ...errorBase,
+      checks: [{ id: 'location', ok: true, message: 'App is in Applications' }],
+    });
+    let card = doc.getElementById('updater-card');
+    expect(card.className).toContain('updater-card--error');
+    expect(fakeText(card)).toContain('The usual causes are ruled out. Reporting this helps us find the real one.');
+    expect(fakeByClass(card, 'updater-check--ok')).toHaveLength(1);
+    expect(fakeByClass(card, 'updater-check-icon')[0].textContent).toBe('✓');
+
+    helpers._renderUpdaterCard({
+      ...errorBase,
+      checks: [{
+        id: 'disk_space',
+        ok: false,
+        message: 'Not enough free space',
+        hint: 'Free up space, then try again.',
+      }],
+    });
+    card = doc.getElementById('updater-card');
+    expect(fakeByClass(card, 'updater-check--bad')).toHaveLength(1);
+    expect(fakeByClass(card, 'updater-check-icon')[0].textContent).toBe('✕');
+    expect(fakeText(card)).toContain('Not enough free space');
+    expect(fakeByClass(card, 'updater-check-hint')[0].textContent).toBe('Free up space, then try again.');
+    expect(fakeText(card)).not.toContain('The usual causes are ruled out');
+    const buttons = walkFake(card).filter(e => e.tag === 'button');
+    expect(buttons.map(b => b.textContent)).toEqual(['Try Again', 'Report a problem', 'Not now']);
+    expect(fakeByClass(card, 'updater-card-foot-note')[0].textContent)
+      .toBe('Report opens GitHub with these results filled in.');
   });
 
-  test('other errors and states show no message', () => {
-    const updater = { laterVersion: null, toastEl: null };
-    const { render, shown } = loadDesktopUpdateToast(updater, () => {});
+  test('Later hides the card for that version and new version reopens it', () => {
+    const doc = makeFakeDocument();
+    const updater = { laterVersion: null, hiddenDownloadVersion: null, samples: [] };
+    const helpers = loadUpdaterCardHelpers({ document: doc, h: makeFakeH(doc), _updater: updater });
+    const trigger = makeFakeEl('button');
+    trigger._doc = doc;
+    doc.activeElement = trigger;
 
-    render({ status: 'error', available_version: '2.4.0', error_message: 'Download failed: timeout' });
-    render({ status: 'downloading', available_version: '2.4.0', error_message: '' });
-    render({ status: 'up_to_date', available_version: '', error_message: '' });
+    helpers._renderUpdaterCard(ready);
+    expect(doc.getElementById('updater-card')).not.toBeNull();
+    walkFake(doc.getElementById('updater-card'))
+      .find(e => e.tag === 'button' && e.textContent === 'Later').click();
 
-    expect(shown).toHaveLength(0);
+    expect(updater.laterVersion).toBe('2.4.0');
+    expect(doc.getElementById('updater-card')).toBeNull();
+    expect(trigger.focused).toBe(true);
+    expect(helpers._shouldShowUpdaterCard(ready, updater)).toBe(false);
+
+    helpers._renderUpdaterCard(ready);
+    expect(doc.getElementById('updater-card')).toBeNull();
+
+    const next = { ...ready, available_version: '2.5.0' };
+    expect(helpers._shouldShowUpdaterCard(next, updater)).toBe(true);
+    helpers._renderUpdaterCard(next);
+    expect(doc.getElementById('updater-card')).not.toBeNull();
+  });
+
+  test('Hide hides downloading card but not the ready card', () => {
+    const doc = makeFakeDocument();
+    const updater = { laterVersion: null, hiddenDownloadVersion: null, samples: [] };
+    const helpers = loadUpdaterCardHelpers({ document: doc, h: makeFakeH(doc), _updater: updater });
+    const downloading = {
+      status: 'downloading',
+      current_version: '2.3.0',
+      available_version: '2.4.0',
+      progress_pct: 42,
+      downloaded_bytes: 1048576,
+      total_bytes: 52428800,
+    };
+
+    helpers._renderUpdaterCard(downloading);
+    let card = doc.getElementById('updater-card');
+    const bar = fakeByClass(card, 'updater-progress-bar')[0];
+    expect(bar.style.width).toBe('42%');
+    expect(bar.getAttribute('role')).toBe('progressbar');
+    expect(bar.getAttribute('aria-valuenow')).toBe('42');
+    expect(bar.getAttribute('aria-valuemin')).toBe('0');
+    expect(bar.getAttribute('aria-valuemax')).toBe('100');
+    expect(fakeByClass(card, 'updater-card-line')[0].getAttribute('aria-live')).toBe('polite');
+    expect(walkFake(card).filter(e => e.tag === 'button').map(b => b.textContent)).toEqual(['Hide']);
+
+    walkFake(card).find(e => e.tag === 'button' && e.textContent === 'Hide').click();
+    expect(updater.hiddenDownloadVersion).toBe('2.4.0');
+    expect(doc.getElementById('updater-card')).toBeNull();
+    expect(helpers._shouldShowUpdaterCard(downloading, updater)).toBe(false);
+
+    const readyState = { status: 'ready_to_install', available_version: '2.4.0', current_version: '2.3.0' };
+    expect(helpers._shouldShowUpdaterCard(readyState, updater)).toBe(true);
+
+    updater.hiddenDownloadVersion = null;
+    helpers._renderUpdaterCard({ ...downloading, total_bytes: null });
+    card = doc.getElementById('updater-card');
+    expect(fakeByClass(card, 'updater-progress-bar')[0].getAttribute('aria-valuenow')).toBeUndefined();
+  });
+
+  test('retry action installs after install failure and re-checks after download failure', () => {
+    const doc = makeFakeDocument();
+    const invoked = [];
+    const updater = { laterVersion: null, hiddenDownloadVersion: null, samples: [] };
+    const helpers = loadUpdaterCardHelpers({
+      document: doc,
+      h: makeFakeH(doc),
+      _updater: updater,
+      _tauriInvoke: cmd => { invoked.push(cmd); return Promise.resolve(); },
+    });
+
+    expect(helpers._updaterRetryAction({ error_message: 'Install failed: permission denied' })).toBe('install');
+    expect(helpers._updaterRetryAction({ error_message: 'Download failed: timeout' })).toBe('check');
+    expect(helpers._updaterRetryAction({})).toBe('check');
+
+    helpers._renderUpdaterCard({
+      status: 'error',
+      current_version: '2.3.0',
+      available_version: '2.4.0',
+      error_message: 'Install failed: permission denied',
+      checks: [],
+    });
+    walkFake(doc.getElementById('updater-card'))
+      .find(e => e.tag === 'button' && e.textContent === 'Try Again').click();
+    expect(invoked).toEqual(['install_update']);
+
+    helpers._renderUpdaterCard({
+      status: 'error',
+      current_version: '2.3.0',
+      available_version: '2.4.0',
+      error_message: 'Download failed: timeout',
+      checks: [],
+    });
+    walkFake(doc.getElementById('updater-card'))
+      .find(e => e.tag === 'button' && e.textContent === 'Try Again').click();
+    expect(invoked).toEqual(['install_update', 'check_for_updates']);
+  });
+
+  test('report button opens the prefilled GitHub url', async () => {
+    const errorState = {
+      status: 'error',
+      current_version: '2.3.0',
+      available_version: '2.4.0',
+      error_message: 'Install failed: boom',
+      checks: [{ id: 'location', ok: true, message: 'App is in Applications' }],
+    };
+    const opened = [];
+    const helpers = loadUpdaterCardHelpers({
+      _updater: { state: errorState, laterVersion: null, hiddenDownloadVersion: null, samples: [] },
+      _tauriInvoke: () => Promise.resolve({ platform: 'macos', error: 'boom', logs: 'log line' }),
+      _openExternal: url => opened.push(url),
+    });
+
+    await helpers.reportUpdaterProblem();
+
+    expect(opened).toHaveLength(1);
+    expect(opened[0]).toContain('https://github.com/alfdav/music-dl/issues/new');
+    expect(opened[0]).toContain('template=bug-report.yml');
+    expect(opened[0]).toContain('platform=macos');
+
+    const fallback = [];
+    const failing = loadUpdaterCardHelpers({
+      _updater: { state: errorState, laterVersion: null, hiddenDownloadVersion: null, samples: [] },
+      _tauriInvoke: () => Promise.reject(new Error('no ipc')),
+      _openExternal: url => fallback.push(url),
+    });
+
+    await failing.reportUpdaterProblem();
+
+    expect(fallback).toHaveLength(1);
+    expect(fallback[0]).toContain('template=bug-report.yml');
+    expect(fallback[0]).toContain('platform=unknown');
+  });
+
+  test('copy details writes the report text to the clipboard', async () => {
+    const copied = [];
+    const toasts = [];
+    const errorState = {
+      status: 'error',
+      current_version: '2.3.0',
+      available_version: '2.4.0',
+      error_message: 'Install failed: boom',
+      checks: [{ id: 'disk_space', ok: false, message: 'Not enough free space' }],
+    };
+    const helpers = loadUpdaterCardHelpers({
+      _updater: { state: errorState, laterVersion: null, hiddenDownloadVersion: null, samples: [] },
+      _tauriInvoke: () => Promise.resolve({ platform: 'macos', error: 'boom', logs: 'log line' }),
+      navigator: { clipboard: { writeText: t => { copied.push(t); return Promise.resolve(); } } },
+      toast: (msg, type) => toasts.push([msg, type]),
+    });
+
+    await helpers.copyUpdaterReport();
+
+    expect(copied).toHaveLength(1);
+    expect(copied[0]).toContain('Checks:');
+    expect(toasts).toEqual([['Details copied', 'success']]);
+  });
+
+  test('nav dot shows for downloading, ready and error and opens the card on click', () => {
+    const doc = makeFakeDocument();
+    const updater = { state: null, laterVersion: null, hiddenDownloadVersion: null, samples: [] };
+    const helpers = loadUpdaterCardHelpers({ document: doc, h: makeFakeH(doc), _updater: updater });
+    const nav = makeFakeEl('div');
+    nav.querySelector = sel => nav.children.find(
+      c => (c.className || '').split(/\s+/).includes(sel.replace('.', '')),
+    ) || null;
+    doc.settingsNav = nav;
+
+    for (const status of ['downloading', 'ready_to_install', 'error']) {
+      helpers._renderUpdaterIndicator({ status, available_version: '2.4.0' });
+      const dot = nav.querySelector('.updater-nav-badge');
+      expect(dot).not.toBeNull();
+      expect(dot.textContent).toBe('1');
+    }
+
+    helpers._renderUpdaterIndicator({ status: 'up_to_date' });
+    expect(nav.querySelector('.updater-nav-badge')).toBeNull();
+
+    updater.state = {
+      status: 'ready_to_install',
+      current_version: '2.3.0',
+      available_version: '2.4.0',
+    };
+    helpers._renderUpdaterIndicator(updater.state);
+    nav.querySelector('.updater-nav-badge').click();
+    expect(doc.getElementById('updater-card')).not.toBeNull();
+  });
+
+  test('relative time formats minutes and hours', () => {
+    const helpers = loadUpdaterCardHelpers();
+
+    expect(helpers._relativeTime(1000, 1030)).toBe('just now');
+    expect(helpers._relativeTime(1000, 1000 + 5 * 60)).toBe('5 minutes ago');
+    expect(helpers._relativeTime(1000, 1000 + 2 * 3600)).toBe('2 hours ago');
+    expect(helpers._relativeTime(1000, 1000 + 3 * 86400)).toBe('3 days ago');
+  });
+
+  test('settings panel shows status, last checked and Check Now', () => {
+    const doc = makeFakeDocument();
+    const container = makeFakeEl('div');
+    container._doc = doc;
+    const helpers = loadUpdaterCardHelpers({
+      document: doc,
+      h: makeFakeH(doc),
+      _updater: { state: null, settingsEl: null, laterVersion: null, hiddenDownloadVersion: null, samples: [] },
+    });
+    const now = Math.floor(Date.now() / 1000);
+
+    helpers.renderUpdaterSettings(container, {
+      status: 'ready_to_install',
+      current_version: '2.3.0',
+      available_version: '2.4.0',
+      last_checked_at: now - 600,
+    });
+    let text = fakeText(container);
+    expect(text).toContain('About / Updates');
+    expect(text).toContain('Current version: 2.3.0');
+    expect(text).toContain('Version 2.4.0 is ready');
+    expect(text).toContain('10 minutes ago');
+    let buttons = walkFake(container).filter(e => e.tag === 'button');
+    expect(buttons.map(b => b.textContent)).toEqual(['Check Now', 'Restart & Update']);
+    expect(buttons[0].getAttribute('disabled')).toBeUndefined();
+
+    helpers.renderUpdaterSettings(container, {
+      status: 'downloading',
+      current_version: '2.3.0',
+      available_version: '2.4.0',
+      progress_pct: 30,
+      last_checked_at: now - 30,
+    });
+    text = fakeText(container);
+    expect(text).toContain('Downloading… 30%');
+    expect(text).toContain('just now');
+    buttons = walkFake(container).filter(e => e.tag === 'button');
+    expect(buttons.map(b => b.textContent)).toEqual(['Check Now']);
+    expect(buttons[0].getAttribute('disabled')).toBe('');
+
+    helpers.renderUpdaterSettings(container, {
+      status: 'error',
+      current_version: '2.3.0',
+      available_version: '2.4.0',
+      error_message: 'Install failed: x',
+      last_checked_at: null,
+    });
+    expect(fakeText(container)).toContain('Update paused');
   });
 
   test('install saves queue and position before invoking install', () => {
-    const updater = { laterVersion: '2.4.0', toastEl: null };
+    const updater = { laterVersion: '2.4.0', hiddenDownloadVersion: null };
     const calls = [];
     const install = loadInstallUpdate(updater, {
       _savePosition: () => calls.push('savePosition'),
@@ -840,7 +1235,7 @@ describe('desktop update message', () => {
   });
 
   test('failed install state event replaces the catch toast', async () => {
-    const updater = { laterVersion: null, toastEl: null };
+    const updater = { laterVersion: null, hiddenDownloadVersion: null };
     const toasts = [];
     const makeInstall = rejection => loadInstallUpdate(updater, {
       _tauriInvoke: () => Promise.reject(rejection),
@@ -856,7 +1251,7 @@ describe('desktop update message', () => {
 
   test('only the install buttons call installUpdate', () => {
     const calls = playerSource.match(/(?<!function )installUpdate\(\)/g) || [];
-    expect(calls).toHaveLength(2);
+    expect(calls).toHaveLength(3);
   });
 });
 
