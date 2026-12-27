@@ -137,7 +137,7 @@ def plain_notes(section: str) -> str:
     text = re.sub(r"\s*\(\[#\d+\]\([^)]+\)\)", "", section)
     text = text.replace("**", "")
     text = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", text)
-    text = re.sub(r"\s*,\s*(?=[.,]|$)", "", text)
+    text = re.sub(r"\s*,\s*(?=[.,]|$)", "", text, flags=re.M)
     text = re.sub(r"\s+\.", ".", text)
     text = re.sub(r" {2,}", " ", text)
     lines = [line.rstrip() for line in text.splitlines()]

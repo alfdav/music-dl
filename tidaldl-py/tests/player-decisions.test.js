@@ -835,7 +835,7 @@ function loadUpdaterCardHelpers(deps = {}) {
   const names = [
     '_updater', 'document', 'window', 'navigator', 'h', 'textEl', 'toast',
     '_hasTauriApi', '_tauriInvoke', '_savePosition', '_saveQueue', '_openExternal',
-    '_currentAppVersionLabel', 'a11yClick',
+    '_currentAppVersionLabel', 'a11yClick', '_copyText',
   ];
   const values = [
     updater,
@@ -852,6 +852,7 @@ function loadUpdaterCardHelpers(deps = {}) {
     deps._openExternal || (() => {}),
     deps._currentAppVersionLabel || (() => null),
     deps.a11yClick || loadA11yClick(),
+    deps._copyText || (() => {}),
   ];
   const source = playerSource.slice(start, end);
   return new Function(
@@ -1214,7 +1215,7 @@ describe('desktop update message', () => {
     expect(throws).toBe(1);
   });
 
-  test('copy details writes the report text to the clipboard', async () => {
+  test('copy details uses the shared clipboard helper and toasts on failure', async () => {
     const copied = [];
     const toasts = [];
     const errorState = {
@@ -1230,7 +1231,7 @@ describe('desktop update message', () => {
       h: makeFakeH(doc),
       _updater: { state: errorState, laterVersion: null, hiddenDownloadVersion: null, samples: [] },
       _tauriInvoke: () => Promise.resolve({ platform: 'macos', error: 'boom', logs: 'log line' }),
-      navigator: { clipboard: { writeText: t => { copied.push(t); return Promise.resolve(); } } },
+      _copyText: (text, msg) => { copied.push([text, msg]); },
       toast: (msg, type) => toasts.push([msg, type]),
     });
     helpers._renderUpdaterCard(errorState);
@@ -1240,8 +1241,53 @@ describe('desktop update message', () => {
     await new Promise(resolve => setTimeout(resolve, 0));
 
     expect(copied).toHaveLength(1);
-    expect(copied[0]).toContain('Checks:');
-    expect(toasts).toEqual([['Details copied', 'success']]);
+    expect(copied[0][0]).toContain('Checks:');
+    expect(copied[0][1]).toBe('Details copied');
+    expect(toasts).toEqual([]);
+
+    const failedToasts = [];
+    const failing = loadUpdaterCardHelpers({
+      _updater: { state: errorState, laterVersion: null, hiddenDownloadVersion: null, samples: [] },
+      _tauriInvoke: () => Promise.reject(new Error('no ipc')),
+      toast: (msg, type) => failedToasts.push([msg, type]),
+    });
+    await failing.copyUpdaterReport();
+    expect(failedToasts).toEqual([['Could not copy details', 'error']]);
+  });
+
+  test('empty-version error card has no pill, plain report title and Not now sticks', () => {
+    const doc = makeFakeDocument();
+    const updater = { laterVersion: null, hiddenDownloadVersion: null, samples: [] };
+    const helpers = loadUpdaterCardHelpers({ document: doc, h: makeFakeH(doc), _updater: updater });
+    const state = {
+      status: 'error',
+      current_version: '2.3.0',
+      available_version: '',
+      error_message: 'Check failed: network timeout',
+      checks: [{ id: 'error_clue', ok: false, message: "Couldn't reach the update server" }],
+    };
+
+    helpers._renderUpdaterCard(state);
+    let card = doc.getElementById('updater-card');
+    expect(card).not.toBeNull();
+    expect(fakeByClass(card, 'updater-card-version')).toHaveLength(0);
+    expect(fakeText(card)).not.toContain('→ v');
+
+    const fields = helpers._updaterReportFields(state, { platform: 'macOS (arm64)' });
+    expect(fields.title).toBe('Update failed on macOS (arm64)');
+    expect(fields.title).not.toContain('Update to');
+
+    walkFake(card).find(e => e.tag === 'button' && e.textContent === 'Not now').click();
+    expect(updater.laterVersion).toBe('error|Check failed: network timeout');
+    expect(helpers._shouldShowUpdaterCard(state, updater)).toBe(false);
+    helpers._renderUpdaterCard(state);
+    expect(doc.getElementById('updater-card')).toBeNull();
+
+    const otherError = { ...state, error_message: 'Check failed: dns error' };
+    expect(helpers._shouldShowUpdaterCard(otherError, updater)).toBe(true);
+    helpers._renderUpdaterCard(otherError);
+    card = doc.getElementById('updater-card');
+    expect(card).not.toBeNull();
   });
 
   test('nav dot shows for downloading, ready and error and opens the card on click', () => {
@@ -3271,8 +3317,10 @@ describe('updater helpers', () => {
     expect(decodeURIComponent(url)).toContain('Checks: location ok; writable failed — The app folder can\'t be updated');
   });
 
-  test('bytes format by unit', () => {
+  test('bytes format by unit and round up at unit boundaries', () => {
     expect(formatBytes(0)).toBe('0 MB');
+    expect(formatBytes(512)).toBe('1 KB');
+    expect(formatBytes(1048575)).toBe('1 MB');
     expect(formatBytes(512 * 1024)).toBe('512 KB');
     expect(formatBytes(12 * 1048576)).toBe('12 MB');
     expect(formatBytes(12.4 * 1048576)).toBe('12.4 MB');
@@ -3287,14 +3335,15 @@ describe('updater helpers', () => {
     expect(formatEta(125)).toBe('about 2 minutes left');
   });
 
-  test('release date formats valid date and passes unknown through', () => {
-    expect(formatReleaseDate('2026-12-24T12:00:00')).toBe('December 24');
+  test('release date formats the UTC date and passes unknown through', () => {
+    expect(formatReleaseDate('2026-12-24T00:30:00Z')).toBe('December 24');
+    expect(formatReleaseDate('2026-12-24T23:30:00Z')).toBe('December 24');
     expect(formatReleaseDate('soon')).toBe('soon');
     expect(formatReleaseDate('')).toBe(null);
   });
 
   test('card copy covers ready, downloading, installing and idle states', () => {
-    const ready = cardModel({ status: 'ready_to_install', available_version: '1.9.0', release_date: '2026-12-24T12:00:00' });
+    const ready = cardModel({ status: 'ready_to_install', available_version: '1.9.0', release_date: '2026-12-24T12:00:00Z' });
     expect(ready.kicker).toBe('Update ready');
     expect(ready.title).toBe('Version 1.9.0 is ready');
     expect(ready.meta).toBe('Released December 24');

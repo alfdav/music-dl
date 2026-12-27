@@ -5673,7 +5673,8 @@ body {
   flex-wrap: wrap;
   gap: 10px;
 }
-.updater-settings .updater-btn-install {
+.updater-settings .updater-btn-install,
+.updater-card .updater-btn-install {
   padding: 8px 20px;
   border: none;
   border-radius: var(--radius-sm);
@@ -5685,7 +5686,8 @@ body {
   cursor: pointer;
   transition: opacity 0.15s;
 }
-.updater-settings .updater-btn-install:hover { opacity: 0.85; }
+.updater-settings .updater-btn-install:hover,
+.updater-card .updater-btn-install:hover { opacity: 0.85; }
 
 /* Update card (desktop) */
 .updater-card {
@@ -5846,19 +5848,6 @@ body {
   color: var(--text-muted);
   font-size: 0.8rem;
 }
-.updater-card .updater-btn-install {
-  padding: 8px 20px;
-  border: none;
-  border-radius: var(--radius-sm);
-  background: var(--accent);
-  color: var(--bg);
-  font-family: var(--sans);
-  font-size: 0.85rem;
-  font-weight: 600;
-  cursor: pointer;
-  transition: opacity 0.15s;
-}
-.updater-card .updater-btn-install:hover { opacity: 0.85; }
 .updater-card-btn-ghost {
   background: transparent;
   border-color: transparent;

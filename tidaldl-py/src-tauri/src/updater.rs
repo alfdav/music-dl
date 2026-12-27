@@ -127,8 +127,10 @@ pub fn format_bytes(n: u64) -> String {
         let s = s.strip_suffix(".0").unwrap_or(&s);
         format!("{s} {unit}")
     }
-    if n < MIB {
-        format!("{} KB", n / 1024)
+    if n == 0 {
+        "0 KB".to_string()
+    } else if n.div_ceil(1024) < 1024 {
+        format!("{} KB", n.div_ceil(1024))
     } else if n < GIB {
         one_decimal(n as f64 / MIB as f64, "MB")
     } else {
@@ -142,13 +144,52 @@ pub fn free_disk_space(path: &std::path::Path) -> Option<u64> {
 
 pub fn dir_is_writable(path: &std::path::Path) -> bool {
     let probe = path.join(format!(".music-dl-write-test-{}", std::process::id()));
-    match std::fs::OpenOptions::new().write(true).create_new(true).open(&probe) {
+    match std::fs::OpenOptions::new().write(true).create(true).truncate(true).open(&probe) {
         Ok(_) => {
             let _ = std::fs::remove_file(&probe);
             true
         }
         Err(_) => false,
     }
+}
+
+/// Folder the update is written to: the folder that holds the `.app` bundle
+/// on macOS, the folder that holds the AppImage on Linux, else the exe's folder.
+fn install_target_dir_for(
+    exe: &std::path::Path,
+    appimage: Option<&std::ffi::OsStr>,
+    os: &str,
+) -> Option<std::path::PathBuf> {
+    if os == "macos" {
+        if let Some(bundle) = exe
+            .ancestors()
+            .find(|a| a.extension().is_some_and(|e| e.eq_ignore_ascii_case("app")))
+        {
+            return bundle.parent().map(|p| p.to_path_buf());
+        }
+        return exe.parent().map(|p| p.to_path_buf());
+    }
+    if os == "linux" {
+        if let Some(img) = appimage.filter(|p| !p.is_empty()) {
+            if let Some(parent) = std::path::Path::new(img).parent() {
+                return Some(parent.to_path_buf());
+            }
+        }
+    }
+    exe.parent().map(|p| p.to_path_buf())
+}
+
+fn install_target_dir(exe: &std::path::Path) -> Option<std::path::PathBuf> {
+    let appimage = std::env::var_os("APPIMAGE");
+    install_target_dir_for(exe, appimage.as_deref(), std::env::consts::OS)
+}
+
+fn disk_space_hint(free: u64, needed: u64) -> String {
+    format!(
+        "{} free — the update needs about {}. Free up space, then try again.",
+        format_bytes(free),
+        format_bytes(needed)
+    )
 }
 
 pub fn location_check(ok: bool) -> UpdateCheck {
@@ -180,14 +221,7 @@ pub fn run_update_checks(ctx: &UpdateCheckContext) -> Vec<UpdateCheck> {
             } else {
                 "Not enough free space".to_string()
             },
-            hint: if ok {
-                None
-            } else {
-                Some(format!(
-                    "{free_s} free — the update needs about {}. Free up space, then try again.",
-                    format_bytes(needed)
-                ))
-            },
+            hint: if ok { None } else { Some(disk_space_hint(free, needed)) },
         });
     }
     if let Some(ok) = ctx.writable_ok {
@@ -215,11 +249,7 @@ pub fn run_update_checks(ctx: &UpdateCheckContext) -> Vec<UpdateCheck> {
             ErrorClue::NoSpace => (
                 "Not enough free space",
                 match (ctx.free_bytes, ctx.needed_bytes) {
-                    (Some(free), Some(needed)) => Some(format!(
-                        "{} free — the update needs about {}. Free up space, then try again.",
-                        format_bytes(free),
-                        format_bytes(needed)
-                    )),
+                    (Some(free), Some(needed)) => Some(disk_space_hint(free, needed)),
                     _ => None,
                 },
             ),
@@ -242,8 +272,8 @@ pub fn run_update_checks(ctx: &UpdateCheckContext) -> Vec<UpdateCheck> {
     checks
 }
 
-/// Build the plain-English checks for a failed update. Uses the executable's
-/// folder as the place the update will be written.
+/// Build the plain-English checks for a failed update. Probes the folder the
+/// update will be written to, not the executable's own folder.
 fn build_checks(
     raw_error: &str,
     staged_len: Option<usize>,
@@ -251,7 +281,7 @@ fn build_checks(
 ) -> Vec<UpdateCheck> {
     let exe_dir = std::env::current_exe()
         .ok()
-        .and_then(|p| p.parent().map(|d| d.to_path_buf()));
+        .and_then(|p| install_target_dir(&p));
     #[cfg(target_os = "macos")]
     let location_ok = Some(check_install_context().is_ok());
     #[cfg(not(target_os = "macos"))]
@@ -510,7 +540,8 @@ fn redact_key_values(s: &str) -> String {
                 .find(|k| starts_with_ignore_ascii_case(s, i, k))
             {
                 let mut j = i + key.len();
-                // Only spaces/tabs: a newline ends the line, so the skip must not cross it.
+                // Only spaces/tabs between the key and its separator; the one newline
+                // crossed after the separator is handled below.
                 while j < b.len() && (b[j] == b' ' || b[j] == b'\t') {
                     j += 1;
                 }
@@ -659,6 +690,11 @@ pub fn redact_update_text(text: &str, home: Option<&str>) -> String {
     redact_long_runs(&s)
 }
 
+/// Redact before capping so a cut mid-line cannot leave part of a path or secret.
+fn redacted_log_tail(contents: &str, home: Option<&str>) -> String {
+    tail_lines(&redact_update_text(contents, home), 20, 4000)
+}
+
 #[tauri::command]
 pub async fn get_update_report_details(
     _app: AppHandle,
@@ -670,9 +706,7 @@ pub async fn get_update_report_details(
     let logs = crate::desktop_log_file()
         .ok()
         .and_then(|path| std::fs::read_to_string(path).ok())
-        .map(|contents| {
-            redact_update_text(&tail_lines(&contents, 20, 4000), home.as_deref())
-        });
+        .map(|contents| redacted_log_tail(&contents, home.as_deref()));
     Ok(UpdateReportDetails {
         platform: update_platform(),
         error,
@@ -715,17 +749,18 @@ pub async fn install_update(
     // Give sidecar time to die (brief blocking sleep is acceptable here)
     std::thread::sleep(Duration::from_secs(2));
 
+    let version = update.version.clone();
     set_state(
         &app,
         &shared,
         UpdaterState {
             phase: UpdatePhase::Installing,
+            version: Some(version.clone()),
             ..Default::default()
         },
     );
 
     // Install and restart
-    let version = update.version.clone();
     let staged_len = bytes.len();
     if let Err(e) = update.install(&bytes) {
         info!("updater: install failed");
@@ -1437,10 +1472,72 @@ mod tests {
 
     #[test]
     fn format_bytes_uses_plain_units() {
+        assert_eq!(format_bytes(0), "0 KB");
+        assert_eq!(format_bytes(100), "1 KB");
         assert_eq!(format_bytes(512 * 1024), "512 KB");
+        assert_eq!(format_bytes(1024 * 1024 - 1), "1 MB");
         assert_eq!(format_bytes(120 * 1024 * 1024), "120 MB");
         assert_eq!(format_bytes(1536 * 1024 * 1024), "1.5 GB");
         assert_eq!(format_bytes(2 * 1024 * 1024 * 1024), "2 GB");
+    }
+
+    #[test]
+    fn install_target_dir_picks_the_folder_the_update_replaces() {
+        use std::ffi::OsStr;
+        use std::path::Path;
+        assert_eq!(
+            install_target_dir_for(
+                Path::new("/Applications/Music DL.app/Contents/MacOS/music-dl"),
+                None,
+                "macos",
+            ),
+            Some(Path::new("/Applications").to_path_buf()),
+        );
+        assert_eq!(
+            install_target_dir_for(
+                Path::new("/Users/sam/Applications/Music DL.app/Contents/MacOS/music-dl"),
+                Some(OsStr::new("/tmp/.mount_abc/music-dl.AppImage")),
+                "macos",
+            ),
+            Some(Path::new("/Users/sam/Applications").to_path_buf()),
+        );
+        assert_eq!(
+            install_target_dir_for(Path::new("/usr/bin/music-dl"), None, "macos"),
+            Some(Path::new("/usr/bin").to_path_buf()),
+        );
+        assert_eq!(
+            install_target_dir_for(
+                Path::new("/tmp/.mount_abc/music-dl"),
+                Some(OsStr::new("/home/sam/Apps/music-dl.AppImage")),
+                "linux",
+            ),
+            Some(Path::new("/home/sam/Apps").to_path_buf()),
+        );
+        assert_eq!(
+            install_target_dir_for(Path::new("/usr/bin/music-dl"), Some(OsStr::new("")), "linux"),
+            Some(Path::new("/usr/bin").to_path_buf()),
+        );
+        assert_eq!(
+            install_target_dir_for(
+                Path::new("C:/Program Files/Music DL/music-dl.exe"),
+                Some(OsStr::new("/tmp/x.AppImage")),
+                "windows",
+            ),
+            Some(Path::new("C:/Program Files/Music DL").to_path_buf()),
+        );
+    }
+
+    #[test]
+    fn report_log_tail_redacts_before_capping_so_cut_lines_do_not_leak() {
+        let secret = format!("password={}", "hunter2".repeat(600));
+        let tail = redacted_log_tail(&secret, None);
+        assert!(tail.contains("password=[REDACTED]"));
+        assert!(!tail.contains("hunter2"));
+
+        let deep = format!("/Users/sam/{}/file", "dir/".repeat(1000));
+        let tail = redacted_log_tail(&deep, Some("/Users/sam"));
+        assert!(!tail.contains("Users"));
+        assert!(!tail.contains("sam/"));
     }
 
     #[test]

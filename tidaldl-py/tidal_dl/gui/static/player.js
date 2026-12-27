@@ -4003,7 +4003,10 @@ function _normalizeUpdaterState(us) {
 function _formatBytes(n) {
   const bytes = Number.isFinite(n) && n > 0 ? n : 0;
   if (bytes === 0) return '0 MB';
-  if (bytes < 1048576) return Math.round(bytes / 1024) + ' KB';
+  if (bytes < 1048576) {
+    const kb = Math.ceil(bytes / 1024);
+    if (kb < 1024) return kb + ' KB';
+  }
   const gb = bytes >= 1073741824;
   const value = Math.round((bytes / (gb ? 1073741824 : 1048576)) * 10) / 10;
   return value.toFixed(value % 1 === 0 ? 0 : 1) + (gb ? ' GB' : ' MB');
@@ -4033,7 +4036,7 @@ function _formatReleaseDate(value) {
   if (Number.isNaN(date.getTime())) return value;
   const months = ['January', 'February', 'March', 'April', 'May', 'June',
     'July', 'August', 'September', 'October', 'November', 'December'];
-  return months[date.getMonth()] + ' ' + date.getDate();
+  return months[date.getUTCMonth()] + ' ' + date.getUTCDate();
 }
 
 function _updaterDownloadLine(us, etaSeconds) {
@@ -4111,14 +4114,15 @@ function _updaterReportFields(us, details, platformOverride) {
   const installFailed = state.status === 'error' && String(state.error_message || '').startsWith('Install failed:');
   const checks = Array.isArray(state.checks) ? state.checks : [];
   const summary = checks.map(c => (c.ok ? c.id + ' ok' : c.id + ' failed — ' + c.message)).join('; ');
+  const titlePrefix = version ? 'Update to ' + version : 'Update';
   return {
     title: state.status === 'error'
-      ? 'Update to ' + version + ' failed on ' + platform
-      : 'Update to ' + version + ' did not install',
+      ? titlePrefix + ' failed on ' + platform
+      : titlePrefix + ' did not install',
     version: state.current_version || '',
     platform,
     lastAction: installFailed ? 'Clicked "Restart & Update"' : 'Update checked automatically',
-    expected: 'App restarts on version ' + version + '.',
+    expected: version ? 'App restarts on version ' + version + '.' : 'App restarts after the update.',
     actual: [info.error || '', summary ? 'Checks: ' + summary : ''].filter(Boolean).join('\n\n'),
     logs: info.logs || '',
   };
@@ -4189,6 +4193,12 @@ function _onUpdaterState(us) {
   if (_updater.settingsEl) renderUpdaterSettings(_updater.settingsEl, normalized);
 }
 
+function _updaterCardKey(us) {
+  const state = us || {};
+  const version = state.available_version || '';
+  return version || (state.status || '') + '|' + (state.error_message || '');
+}
+
 function _shouldShowUpdaterCard(us, updater) {
   if (!us) return false;
   const u = updater || {};
@@ -4196,8 +4206,10 @@ function _shouldShowUpdaterCard(us, updater) {
   switch (us.status) {
     case 'ready_to_install':
     case 'installing':
-    case 'error':
-      return !(version && u.laterVersion === version);
+    case 'error': {
+      const key = _updaterCardKey(us);
+      return !(key && u.laterVersion === key);
+    }
     case 'downloading':
       return !(version && u.hiddenDownloadVersion === version);
     case 'unsupported_install_context':
@@ -4318,8 +4330,10 @@ function _renderUpdaterCard(us) {
   title.id = 'updater-card-title';
   card.appendChild(title);
   if (model.meta) card.appendChild(textEl('div', model.meta, 'updater-card-meta'));
-  const versionPill = (state.current_version ? 'v' + state.current_version + ' → ' : '') + 'v' + version;
-  card.appendChild(textEl('div', versionPill, 'updater-card-version'));
+  const versionPill = version
+    ? (state.current_version ? 'v' + state.current_version + ' → ' : '') + 'v' + version
+    : null;
+  if (versionPill) card.appendChild(textEl('div', versionPill, 'updater-card-version'));
 
   let primary = null;
   if (state.status === 'ready_to_install') {
@@ -4352,7 +4366,7 @@ function _renderUpdaterCard(us) {
     actions.appendChild(primary);
     const later = h('button', { className: 'updater-btn-check updater-card-btn-ghost', type: 'button' });
     later.textContent = 'Later';
-    later.addEventListener('click', () => _closeUpdaterCard('later', version));
+    later.addEventListener('click', () => _closeUpdaterCard('later', _updaterCardKey(state)));
     actions.appendChild(later);
     foot.appendChild(actions);
     card.appendChild(foot);
@@ -4402,12 +4416,12 @@ function _renderUpdaterCard(us) {
     if (model.canReport) {
       const reportBtn = h('button', { className: 'updater-btn-check', type: 'button' });
       reportBtn.textContent = 'Report a problem';
-      reportBtn.addEventListener('click', () => reportUpdaterProblem());
+      reportBtn.addEventListener('click', () => reportUpdaterProblem().catch(() => {}));
       actions.appendChild(reportBtn);
     }
     const notNow = h('button', { className: 'updater-btn-check updater-card-btn-ghost', type: 'button' });
     notNow.textContent = 'Not now';
-    notNow.addEventListener('click', () => _closeUpdaterCard('later', version));
+    notNow.addEventListener('click', () => _closeUpdaterCard('later', _updaterCardKey(state)));
     actions.appendChild(notNow);
     foot.appendChild(actions);
     if (model.canReport) {
@@ -4448,8 +4462,7 @@ function reportUpdaterProblem() {
 function copyUpdaterReport() {
   if (!_hasTauriApi()) return Promise.resolve();
   return _tauriInvoke('get_update_report_details')
-    .then(details => navigator.clipboard.writeText(_updaterReportText(_updater.state, details)))
-    .then(() => toast('Details copied', 'success'))
+    .then(details => _copyText(_updaterReportText(_updater.state, details), 'Details copied'))
     .catch(() => toast('Could not copy details', 'error'));
 }
 

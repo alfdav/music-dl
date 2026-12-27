@@ -154,6 +154,11 @@ def test_plain_notes_strips_links_and_bold():
     assert out == "- Verify audio works."
 
 
+def test_plain_notes_strips_trailing_comma_at_end_of_line():
+    out = plain_notes("- Fixed the updater,\n- Kept the queue.")
+    assert out == "- Fixed the updater\n- Kept the queue."
+
+
 def test_plain_notes_unwraps_inline_links():
     out = plain_notes("- Failed reads are retried. Fixes [#246](https://github.com/x/issues/246).")
     assert out == "- Failed reads are retried. Fixes #246."
