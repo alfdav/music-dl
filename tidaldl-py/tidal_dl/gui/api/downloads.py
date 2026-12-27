@@ -193,6 +193,7 @@ def delete_track(req: DeleteTrackRequest) -> dict:
                 )
                 # A failed Finder delete must not fall through to the DB
                 # removal below — the row would vanish while the file stays.
+                # codeql[py/path-injection] — file_path is validated above.
                 if result.returncode != 0 or file_path.exists():
                     raise HTTPException(status_code=500, detail="Failed to delete file")
             else:

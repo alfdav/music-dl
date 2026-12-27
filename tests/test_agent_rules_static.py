@@ -212,12 +212,12 @@ INNERHTML_ALLOWLIST: dict[tuple[str, str], str] = {
         "play/pause button: ICONS.pause / ICONS.play constants",
     ("views.js", "shuffleBtn.innerHTML = '<svg width=\"14\" height=\"14\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" style=\"vertical-align:-2px;margin-right:4px\"><polyline points=\"16 3 21 3 21 8\"/><line x1=\"4\" y1=\"20\" x2=\"21\" y2=\"3\"/><polyline points=\"21 16 21 21 16 21\"/><line x1=\"15\" y1=\"15\" x2=\"21\" y2=\"21\"/><line x1=\"4\" y1=\"4\" x2=\"9\" y2=\"9\"/></svg>Shuffle';"):
         "shuffle button: static SVG literal + literal label",
-    ("views.js", "dlBtn.innerHTML = '<svg width=\"14\" height=\"14\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" style=\"vertical-align:-2px;margin-right:4px\"><path d=\"M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4\"/><polyline points=\"7 10 12 15 17 10\"/><line x1=\"12\" y1=\"15\" x2=\"12\" y2=\"3\"/></svg>Download Album';"):
-        "download button: static SVG literal + literal label",
-    ("views.js", "dlBtn.innerHTML = '<svg width=\"14\" height=\"14\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" style=\"vertical-align:-2px;margin-right:4px\"><path d=\"M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4\"/><polyline points=\"7 10 12 15 17 10\"/><line x1=\"12\" y1=\"15\" x2=\"12\" y2=\"3\"/></svg>Download Missing';"):
-        "download button: static SVG literal + literal label",
-    ("views.js", "dlBtn.innerHTML = '<svg width=\"14\" height=\"14\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" style=\"vertical-align:-2px;margin-right:4px\"><path d=\"M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4\"/><polyline points=\"7 10 12 15 17 10\"/><line x1=\"12\" y1=\"15\" x2=\"12\" y2=\"3\"/></svg>Download ' + missingCount + ' Missing';"):
-        "download button: static SVG literal + numeric missingCount",
+    ("views.js", "dlBtn.innerHTML = DL_ICON_SVG + 'Download Album';"):
+        "download button: DL_ICON_SVG static SVG constant + literal label",
+    ("views.js", "dlBtn.innerHTML = DL_ICON_SVG + 'Download Missing';"):
+        "download button: DL_ICON_SVG static SVG constant + literal label",
+    ("views.js", "dlBtn.innerHTML = DL_ICON_SVG + 'Download ' + missingCount + ' Missing';"):
+        "download button: DL_ICON_SVG static SVG constant + numeric missingCount",
     ("views.js", "iconWrap.innerHTML = ICONS.music;"):
         "empty-state icon: ICONS.music constant",
 }
@@ -276,7 +276,7 @@ def test_innerhtml_allowlist_entries_are_static_and_current():
         if ".innerHTML" not in snippet:
             problems.append(f"{name}: no .innerHTML in snippet ({reason}): {snippet[:60]}")
             continue
-        if not any(token in snippet for token in ("<svg", "ICONS.", "_ctxIcons", "pathsMarkup")):
+        if not any(token in snippet for token in ("<svg", "ICONS.", "_ctxIcons", "pathsMarkup", "DL_ICON_SVG")):
             problems.append(f"{name}: not static SVG markup ({reason}): {snippet[:60]}")
     assert not problems, "Stale or non-static innerHTML allowlist entries:\n" + "\n".join(problems)
 
