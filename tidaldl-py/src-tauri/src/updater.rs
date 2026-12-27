@@ -507,19 +507,49 @@ fn redact_key_values(s: &str) -> String {
                 .find(|k| starts_with_ignore_ascii_case(s, i, k))
             {
                 let mut j = i + key.len();
-                while j < b.len() && b[j].is_ascii_whitespace() {
+                // Only spaces/tabs: a newline ends the line, so the skip must not cross it.
+                while j < b.len() && (b[j] == b' ' || b[j] == b'\t') {
                     j += 1;
                 }
                 if j < b.len() && (b[j] == b':' || b[j] == b'=') {
                     j += 1;
-                    while j < b.len() && b[j].is_ascii_whitespace() {
+                    while j < b.len() && (b[j] == b' ' || b[j] == b'\t') {
                         j += 1;
                     }
                     let val_start = j;
                     if key.eq_ignore_ascii_case("authorization") {
                         // Authorization carries a scheme plus credential: mask the rest of the
-                        // line, except an already-redacted `Bearer [REDACTED]` from `redact_bearer`.
-                        if !starts_with_ignore_ascii_case(s, val_start, "Bearer [REDACTED]") {
+                        // line. An already-redacted `Bearer [REDACTED]` from `redact_bearer` is
+                        // kept, but anything after it on the line is dropped.
+                        let bearer_redacted = "Bearer [REDACTED]";
+                        if starts_with_ignore_ascii_case(s, val_start, bearer_redacted) {
+                            let keep_end = val_start + bearer_redacted.len();
+                            j = keep_end;
+                            // Drop trailing tokens on the line until one rules 3-5 own (URL,
+                            // long run, sensitive key=value), which are then redacted in place.
+                            loop {
+                                while j < b.len() && (b[j] == b' ' || b[j] == b'\t') {
+                                    j += 1;
+                                }
+                                if j >= b.len() || b[j] == b'\n' {
+                                    break;
+                                }
+                                let tok_start = j;
+                                while j < b.len() && !b[j].is_ascii_whitespace() {
+                                    j += 1;
+                                }
+                                if is_owned_by_later_rules(&s[tok_start..j]) {
+                                    j = tok_start;
+                                    break;
+                                }
+                            }
+                            if j > keep_end {
+                                out.push_str(&s[last..keep_end]);
+                                last = j;
+                                i = j;
+                                continue;
+                            }
+                        } else {
                             while j < b.len() && b[j] != b'\n' {
                                 j += 1;
                             }
@@ -553,6 +583,22 @@ fn redact_key_values(s: &str) -> String {
     }
     out.push_str(&s[last..]);
     out
+}
+
+/// True when a whitespace-delimited token is redacted by URL-query, key=value, or long-run rules.
+fn is_owned_by_later_rules(tok: &str) -> bool {
+    if tok.starts_with("http://") || tok.starts_with("https://") {
+        return true;
+    }
+    if tok.len() >= 32 && tok.bytes().all(is_long_run_char) {
+        return true;
+    }
+    match tok.find(['=', ':']) {
+        Some(pos) => SENSITIVE_KEYS
+            .iter()
+            .any(|k| k.eq_ignore_ascii_case(&tok[..pos])),
+        None => false,
+    }
 }
 
 /// `[A-Za-z0-9+/=_-]{32,}` -> `[REDACTED]`
@@ -1399,6 +1445,21 @@ mod tests {
         assert!(out.contains("Authorization=[REDACTED]"));
         assert!(!out.contains("dXNlcjpwYXNz"));
         assert!(!out.contains("Basic"));
+    }
+
+    #[test]
+    fn redact_update_text_drops_trailing_text_after_redacted_bearer() {
+        let out = redact_update_text("Authorization: Bearer tok extra", None);
+        assert!(out.contains("Bearer [REDACTED]"));
+        assert!(!out.contains("extra"));
+    }
+
+    #[test]
+    fn redact_update_text_key_value_skip_stops_at_newline() {
+        let out = redact_update_text("Authorization:\nfoo=bar", None);
+        assert!(out.contains("foo=bar"));
+        let out = redact_update_text("password:\nfoo=bar", None);
+        assert!(out.contains("foo=bar"));
     }
 
     #[test]
