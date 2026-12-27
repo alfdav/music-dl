@@ -341,6 +341,261 @@ pub async fn get_updater_state(
     Ok(state.0.lock().unwrap().clone())
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct UpdateReportDetails {
+    pub platform: String,
+    pub error: Option<String>,
+    pub logs: Option<String>,
+}
+
+fn update_platform() -> String {
+    let os = match std::env::consts::OS {
+        "macos" => "macOS",
+        "windows" => "Windows",
+        "linux" => "Linux",
+        other => other,
+    };
+    let arch = match std::env::consts::ARCH {
+        "aarch64" => "arm64",
+        "x86_64" => "x86_64",
+        other => other,
+    };
+    format!("{os} ({arch})")
+}
+
+fn home_dir_string() -> Option<String> {
+    #[cfg(windows)]
+    let var = "USERPROFILE";
+    #[cfg(not(windows))]
+    let var = "HOME";
+    std::env::var(var).ok().filter(|h| !h.is_empty())
+}
+
+/// Last `max_lines` lines of `text`, capped to the last `max_chars` chars.
+pub fn tail_lines(text: &str, max_lines: usize, max_chars: usize) -> String {
+    let lines: Vec<&str> = text.lines().collect();
+    let start = lines.len().saturating_sub(max_lines);
+    let joined = lines[start..].join("\n");
+    let count = joined.chars().count();
+    if count <= max_chars {
+        joined
+    } else {
+        joined.chars().skip(count - max_chars).collect()
+    }
+}
+
+const REDACTED: &str = "[REDACTED]";
+const SENSITIVE_KEYS: [&str; 10] = [
+    "token",
+    "secret",
+    "password",
+    "passwd",
+    "api_key",
+    "api-key",
+    "apikey",
+    "access_token",
+    "refresh_token",
+    "authorization",
+];
+
+fn is_word_char(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
+}
+
+fn starts_with_ignore_ascii_case(s: &str, at: usize, pat: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() >= at + pat.len() && b[at..at + pat.len()].eq_ignore_ascii_case(pat.as_bytes())
+}
+
+/// `(?i)\bBearer\s+[A-Za-z0-9._\-~+/=]+` -> `Bearer [REDACTED]`
+fn redact_bearer(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = String::with_capacity(s.len());
+    let (mut i, mut last) = (0, 0);
+    while i < b.len() {
+        if starts_with_ignore_ascii_case(s, i, "bearer")
+            && (i == 0 || !is_word_char(b[i - 1]))
+            && b.get(i + 6).is_some_and(|c| c.is_ascii_whitespace())
+        {
+            let mut j = i + 6;
+            while j < b.len() && b[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            let tok_start = j;
+            while j < b.len() && is_bearer_token_char(b[j]) {
+                j += 1;
+            }
+            if j > tok_start {
+                out.push_str(&s[last..i]);
+                out.push_str("Bearer [REDACTED]");
+                last = j;
+                i = j;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    out.push_str(&s[last..]);
+    out
+}
+
+fn is_bearer_token_char(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b'~' | b'+' | b'/' | b'=')
+}
+
+/// `(https?://[^\s?"']+)\?[^\s"']*` -> `$1?[REDACTED]`
+fn redact_url_queries(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = String::with_capacity(s.len());
+    let (mut i, mut last) = (0, 0);
+    while i < b.len() {
+        let scheme_len = if b[i..].starts_with(b"https://") {
+            8
+        } else if b[i..].starts_with(b"http://") {
+            7
+        } else {
+            i += 1;
+            continue;
+        };
+        let mut j = i + scheme_len;
+        let mut q = None;
+        while j < b.len() {
+            let c = b[j];
+            if c.is_ascii_whitespace() || c == b'"' || c == b'\'' {
+                break;
+            }
+            if c == b'?' {
+                q = Some(j);
+                break;
+            }
+            j += 1;
+        }
+        if let Some(qpos) = q {
+            if qpos > i + scheme_len {
+                let mut end = qpos + 1;
+                while end < b.len() {
+                    let c = b[end];
+                    if c.is_ascii_whitespace() || c == b'"' || c == b'\'' {
+                        break;
+                    }
+                    end += 1;
+                }
+                out.push_str(&s[last..=qpos]);
+                out.push_str(REDACTED);
+                last = end;
+                i = end;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    out.push_str(&s[last..]);
+    out
+}
+
+/// `(?i)\b(token|secret|password|passwd|api[_-]?key|access_token|refresh_token|authorization)\s*[:=]\s*\S+`
+/// -> `$1=[REDACTED]`. A `Bearer` value is left alone: `redact_bearer` owns it.
+fn redact_key_values(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = String::with_capacity(s.len());
+    let (mut i, mut last) = (0, 0);
+    while i < b.len() {
+        if i == 0 || !is_word_char(b[i - 1]) {
+            if let Some(key) = SENSITIVE_KEYS
+                .iter()
+                .find(|k| starts_with_ignore_ascii_case(s, i, k))
+            {
+                let mut j = i + key.len();
+                while j < b.len() && b[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+                if j < b.len() && (b[j] == b':' || b[j] == b'=') {
+                    j += 1;
+                    while j < b.len() && b[j].is_ascii_whitespace() {
+                        j += 1;
+                    }
+                    let val_start = j;
+                    while j < b.len() && !b[j].is_ascii_whitespace() {
+                        j += 1;
+                    }
+                    if j > val_start && !s[val_start..j].eq_ignore_ascii_case("bearer") {
+                        out.push_str(&s[last..i]);
+                        out.push_str(&s[i..i + key.len()]);
+                        out.push_str("=[REDACTED]");
+                        last = j;
+                        i = j;
+                        continue;
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    out.push_str(&s[last..]);
+    out
+}
+
+/// `[A-Za-z0-9+/=_-]{32,}` -> `[REDACTED]`
+fn redact_long_runs(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = String::with_capacity(s.len());
+    let mut i = 0;
+    while i < b.len() {
+        if is_long_run_char(b[i]) {
+            let start = i;
+            while i < b.len() && is_long_run_char(b[i]) {
+                i += 1;
+            }
+            if i - start >= 32 {
+                out.push_str(REDACTED);
+            } else {
+                out.push_str(&s[start..i]);
+            }
+        } else {
+            let ch = s[i..].chars().next().unwrap();
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+    }
+    out
+}
+
+fn is_long_run_char(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'=' | b'_' | b'-')
+}
+
+pub fn redact_update_text(text: &str, home: Option<&str>) -> String {
+    let s = match home {
+        Some(h) if !h.is_empty() => text.replace(h, "~"),
+        _ => text.to_string(),
+    };
+    let s = redact_bearer(&s);
+    let s = redact_url_queries(&s);
+    let s = redact_key_values(&s);
+    redact_long_runs(&s)
+}
+
+#[tauri::command]
+pub async fn get_update_report_details(
+    _app: AppHandle,
+    shared: State<'_, UpdaterSharedState>,
+) -> Result<UpdateReportDetails, String> {
+    let error = shared.0.lock().unwrap().error.clone();
+    let home = home_dir_string();
+    let error = error.map(|e| redact_update_text(&e, home.as_deref()));
+    let logs = crate::desktop_log_file()
+        .ok()
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .map(|contents| {
+            redact_update_text(&tail_lines(&contents, 20, 4000), home.as_deref())
+        });
+    Ok(UpdateReportDetails {
+        platform: update_platform(),
+        error,
+        logs,
+    })
+}
+
 #[tauri::command]
 pub async fn check_for_updates(
     app: AppHandle,
@@ -1102,6 +1357,27 @@ mod tests {
         assert_eq!(format_bytes(120 * 1024 * 1024), "120 MB");
         assert_eq!(format_bytes(1536 * 1024 * 1024), "1.5 GB");
         assert_eq!(format_bytes(2 * 1024 * 1024 * 1024), "2 GB");
+    }
+
+    #[test]
+    fn redact_update_text_scrubs_home_secrets_queries_and_blobs() {
+        let raw = "/Users/sam/Library/Logs failed: Authorization: Bearer abc.def-123 https://x.test/dl?token=zzz password=hunter2 deadbeefdeadbeefdeadbeefdeadbeef00";
+        let out = redact_update_text(raw, Some("/Users/sam"));
+        assert!(out.starts_with("~/Library/Logs"));
+        assert!(out.contains("Bearer [REDACTED]"));
+        assert!(out.contains("https://x.test/dl?[REDACTED]"));
+        assert!(out.contains("password=[REDACTED]"));
+        assert!(out.contains("[REDACTED]"));
+        assert!(!out.contains("hunter2"));
+        assert!(!out.contains("zzz"));
+        assert!(!out.contains("deadbeefdeadbeef"));
+    }
+
+    #[test]
+    fn tail_lines_keeps_last_lines_and_caps_chars() {
+        let text = "one\ntwo\nthree\nfour\n";
+        assert_eq!(tail_lines(text, 2, 100), "three\nfour");
+        assert!(tail_lines(&"x".repeat(500), 5, 100).len() <= 100);
     }
 
     #[test]
