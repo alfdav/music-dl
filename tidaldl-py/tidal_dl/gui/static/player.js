@@ -3991,7 +3991,182 @@ function _normalizeUpdaterState(us) {
     available_version: us.available_version || us.version || '',
     error_message: us.error_message || us.error || '',
     progress_pct: us.progress_pct || 0,
+    notes: us.notes ?? null,
+    release_date: us.release_date ?? null,
+    downloaded_bytes: us.downloaded_bytes ?? 0,
+    total_bytes: us.total_bytes ?? null,
+    last_checked_at: us.last_checked_at ?? null,
+    checks: us.checks ?? null,
   };
+}
+
+function _formatBytes(n) {
+  const bytes = Number.isFinite(n) && n > 0 ? n : 0;
+  if (bytes === 0) return '0 MB';
+  if (bytes < 1048576) return Math.round(bytes / 1024) + ' KB';
+  const gb = bytes >= 1073741824;
+  const value = Math.round((bytes / (gb ? 1073741824 : 1048576)) * 10) / 10;
+  return value.toFixed(value % 1 === 0 ? 0 : 1) + (gb ? ' GB' : ' MB');
+}
+
+function _formatEta(seconds) {
+  if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds < 0) return null;
+  if (seconds < 1) return 'less than a second left';
+  if (seconds < 60) return 'about ' + Math.round(seconds) + ' seconds left';
+  return 'about ' + Math.round(seconds / 60) + ' minutes left';
+}
+
+function _updaterEtaSeconds(samples, totalBytes) {
+  if (!Array.isArray(samples) || samples.length < 2) return null;
+  if (!Number.isFinite(totalBytes) || totalBytes <= 0) return null;
+  const first = samples[0];
+  const latest = samples[samples.length - 1];
+  const seconds = (latest.t - first.t) / 1000;
+  const bytes = latest.bytes - first.bytes;
+  if (seconds <= 0 || bytes <= 0) return null;
+  return (totalBytes - latest.bytes) / (bytes / seconds);
+}
+
+function _formatReleaseDate(value) {
+  if (!value) return null;
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  const months = ['January', 'February', 'March', 'April', 'May', 'June',
+    'July', 'August', 'September', 'October', 'November', 'December'];
+  return months[date.getMonth()] + ' ' + date.getDate();
+}
+
+function _updaterDownloadLine(us, etaSeconds) {
+  const state = us || {};
+  const downloaded = Number.isFinite(state.downloaded_bytes) && state.downloaded_bytes > 0 ? state.downloaded_bytes : 0;
+  const total = Number.isFinite(state.total_bytes) && state.total_bytes > 0 ? state.total_bytes : null;
+  const parts = [];
+  if (total) {
+    parts.push(_formatBytes(downloaded) + ' of ' + _formatBytes(total));
+    const pct = Number.isFinite(state.progress_pct) && state.progress_pct > 0 ? Math.round(state.progress_pct) : 0;
+    if (pct > 0) parts.push(pct + '%');
+  } else {
+    parts.push(_formatBytes(downloaded) + ' downloaded');
+  }
+  const eta = _formatEta(etaSeconds);
+  if (eta) parts.push(eta);
+  return parts.join(' · ');
+}
+
+function _updaterCardModel(us) {
+  const state = us || {};
+  const version = state.available_version || '';
+  const model = { kicker: null, title: null, meta: null, canReport: false, primaryLabel: null, showChecks: false };
+  switch (state.status) {
+    case 'downloading':
+      model.kicker = 'Updating';
+      model.title = 'Getting version ' + version;
+      model.meta = 'You can keep using the app';
+      break;
+    case 'ready_to_install': {
+      const released = _formatReleaseDate(state.release_date);
+      model.kicker = 'Update ready';
+      model.title = 'Version ' + version + ' is ready';
+      model.meta = released ? 'Released ' + released : null;
+      break;
+    }
+    case 'installing':
+      model.kicker = 'Almost done';
+      model.title = 'Finishing the update';
+      model.meta = 'The app will restart by itself in a moment.';
+      break;
+    case 'error': {
+      const checks = Array.isArray(state.checks) ? state.checks : [];
+      const failing = checks.find(c => c.ok === false && c.id !== 'error_clue');
+      const clue = checks.find(c => c.ok === false && c.id === 'error_clue');
+      model.kicker = 'Update paused';
+      model.title = (failing || clue || {}).message || "Couldn't install the update";
+      model.meta = 'Your app and library are unchanged.';
+      model.canReport = true;
+      model.primaryLabel = clue && String(clue.hint || '').includes('Download it again') ? 'Download again' : 'Try Again';
+      model.showChecks = true;
+      break;
+    }
+    case 'unsupported_install_context':
+      model.kicker = 'Update paused';
+      model.title = 'Move the app to your Applications folder';
+      model.meta = 'Updates can only be installed from Applications.';
+      model.showChecks = true;
+      break;
+    case 'checking':
+      model.title = 'Checking for updates…';
+      break;
+    case 'up_to_date':
+      model.title = "You're up to date.";
+      break;
+  }
+  return model;
+}
+
+function _updaterReportFields(us, details, platformOverride) {
+  const state = us || {};
+  const info = details || {};
+  const platform = platformOverride || info.platform || 'unknown';
+  const version = state.available_version || '';
+  const installFailed = state.status === 'error' && String(state.error_message || '').startsWith('Install failed:');
+  const checks = Array.isArray(state.checks) ? state.checks : [];
+  const summary = checks.map(c => (c.ok ? c.id + ' ok' : c.id + ' failed — ' + c.message)).join('; ');
+  return {
+    title: state.status === 'error'
+      ? 'Update to ' + version + ' failed on ' + platform
+      : 'Update to ' + version + ' did not install',
+    version: state.current_version || '',
+    platform,
+    lastAction: installFailed ? 'Clicked "Restart & Update"' : 'Update checked automatically',
+    expected: 'App restarts on version ' + version + '.',
+    actual: [info.error || '', summary ? 'Checks: ' + summary : ''].filter(Boolean).join('\n\n'),
+    logs: info.logs || '',
+  };
+}
+
+function _updaterReportUrl(us, details, platformOverride) {
+  const fields = _updaterReportFields(us, details, platformOverride);
+  const base = 'https://github.com/alfdav/music-dl/issues/new'
+    + '?template=bug-report.yml'
+    + '&title=' + encodeURIComponent(fields.title)
+    + '&version=' + encodeURIComponent(fields.version)
+    + '&app-mode=' + encodeURIComponent('Installer/updater')
+    + '&platform=' + encodeURIComponent(fields.platform)
+    + '&install-path=' + encodeURIComponent('Updated from an older version')
+    + '&last-action=' + encodeURIComponent(fields.lastAction)
+    + '&expected=' + encodeURIComponent(fields.expected)
+    + '&actual=' + encodeURIComponent(fields.actual);
+  const withLogs = logs => base + '&logs=' + encodeURIComponent(logs);
+  let url = withLogs(fields.logs);
+  if (url.length >= 7000) {
+    // Drop lines from the top until the full URL fits under 7000 characters.
+    const lines = fields.logs.split('\n');
+    let lo = 0;
+    let hi = lines.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (withLogs(lines.slice(mid).join('\n')).length >= 7000) lo = mid + 1;
+      else hi = mid;
+    }
+    url = withLogs(lines.slice(lo).join('\n'));
+  }
+  return url;
+}
+
+function _updaterReportText(us, details) {
+  const fields = _updaterReportFields(us, details);
+  const lines = [
+    'Title: ' + fields.title,
+    'Version: ' + fields.version,
+    'App mode: Installer/updater',
+    'Platform: ' + fields.platform,
+    'Install/update path: Updated from an older version',
+    'Last action: ' + fields.lastAction,
+    'Expected: ' + fields.expected,
+    'Actual: ' + fields.actual,
+  ];
+  if (fields.logs) lines.push('Logs:\n' + fields.logs);
+  return lines.join('\n');
 }
 
 function _onUpdaterState(us) {

@@ -2672,3 +2672,137 @@ describe('home insight fan keyboard guard', () => {
     expect(handler.indexOf('_homeInsightFanOpen()')).toBeLessThan(handler.indexOf("case 'ArrowRight'"));
   });
 });
+
+function loadUpdaterHelpers() {
+  const helperSource = playerSource.match(
+    /function _formatBytes\(n\) \{[\s\S]*?\n\}\n\nfunction _updaterReportText\(us, details\) \{[\s\S]*?\n\}/,
+  );
+  if (!helperSource) throw new Error('Updater helpers not found');
+
+  return new Function(
+    `${helperSource[0]}\nreturn { _formatBytes, _formatEta, _updaterEtaSeconds, _formatReleaseDate, _updaterDownloadLine, _updaterCardModel, _updaterReportUrl, _updaterReportText };`,
+  )();
+}
+
+describe('updater helpers', () => {
+  const {
+    _formatBytes: formatBytes,
+    _formatEta: formatEta,
+    _updaterEtaSeconds: etaSeconds,
+    _formatReleaseDate: formatReleaseDate,
+    _updaterDownloadLine: line,
+    _updaterCardModel: cardModel,
+    _updaterReportUrl: reportUrl,
+    _updaterReportText: reportText,
+  } = loadUpdaterHelpers();
+
+  test('download line uses real bytes and ETA when total is known', () => {
+    const us = { status: 'downloading', downloaded_bytes: 12 * 1048576, total_bytes: 38 * 1048576, progress_pct: 32 };
+    expect(line(us, 20)).toBe('12 MB of 38 MB · 32% · about 20 seconds left');
+  });
+
+  test('download line omits percent and ETA when total is unknown', () => {
+    const us = { status: 'downloading', downloaded_bytes: 12 * 1048576, total_bytes: null, progress_pct: 0 };
+    expect(line(us, null)).toBe('12 MB downloaded');
+    expect(line(us, null)).not.toContain('NaN');
+  });
+
+  test('eta comes from first and last sample', () => {
+    const samples = [{ bytes: 0, t: 0 }, { bytes: 4 * 1048576, t: 2000 }];
+    expect(etaSeconds(samples, 38 * 1048576)).toBeCloseTo(17, 5);
+    expect(etaSeconds([{ bytes: 0, t: 0 }], 38 * 1048576)).toBe(null);
+  });
+
+  test('error card title is the first failing check and report is offered', () => {
+    const us = { status: 'error', available_version: '1.9.0', error_message: 'Install failed: No space left on device',
+      checks: [{ id: 'location', ok: true, message: 'App is in the Applications folder' },
+               { id: 'disk_space', ok: false, message: 'Not enough free space', hint: '120 MB free — the update needs about 160 MB. Free up space, then try again.' }] };
+    const model = cardModel(us);
+    expect(model.title).toBe('Not enough free space');
+    expect(model.canReport).toBe(true);
+    expect(model.primaryLabel).toBe('Try Again');
+  });
+
+  test('damaged download relabels primary button and unsupported context hides report', () => {
+    const damaged = { status: 'error', available_version: '1.9.0', error_message: 'Install failed: signature verification failed',
+      checks: [{ id: 'error_clue', ok: false, message: 'The download looked damaged', hint: 'Download it again to get a fresh copy.' }] };
+    expect(cardModel(damaged).primaryLabel).toBe('Download again');
+    const unsupported = { status: 'unsupported_install_context', checks: [{ id: 'location', ok: false, message: 'Move the app to your Applications folder, then try again.' }] };
+    expect(cardModel(unsupported).canReport).toBe(false);
+    expect(cardModel(unsupported).title).toBe('Move the app to your Applications folder');
+  });
+
+  test('report url encodes fields and keeps under 7000 chars with a huge log tail', () => {
+    const us = { status: 'error', current_version: '1.8.2', available_version: '1.9.0', error_message: 'Install failed: boom', checks: [] };
+    const details = { platform: 'macOS (arm64)', error: 'Install failed: boom', logs: 'line\n'.repeat(5000) };
+    const url = reportUrl(us, details);
+    expect(url.length).toBeLessThan(7000);
+    expect(url).toContain('app-mode=Installer%2Fupdater');
+    expect(url).toContain('install-path=Updated%20from%20an%20older%20version');
+    expect(url).toContain('version=1.8.2');
+    expect(decodeURIComponent(url)).toContain('&logs=line');
+  });
+
+  test('report url carries the redacted error text and check summary', () => {
+    const us = { status: 'error', current_version: '1.8.2', available_version: '1.9.0', error_message: 'Install failed: ~/x',
+      checks: [{ id: 'location', ok: true, message: 'App is in the Applications folder' },
+               { id: 'writable', ok: false, message: "The app folder can't be updated", hint: 'Check its permissions or move the app to Applications.' }] };
+    const url = reportUrl(us, { platform: 'macOS (arm64)', error: 'Install failed: ~/x', logs: '' });
+    expect(decodeURIComponent(url)).toContain('Checks: location ok; writable failed — The app folder can\'t be updated');
+  });
+
+  test('bytes format by unit', () => {
+    expect(formatBytes(0)).toBe('0 MB');
+    expect(formatBytes(512 * 1024)).toBe('512 KB');
+    expect(formatBytes(12 * 1048576)).toBe('12 MB');
+    expect(formatBytes(12.4 * 1048576)).toBe('12.4 MB');
+    expect(formatBytes(1.2 * 1073741824)).toBe('1.2 GB');
+  });
+
+  test('eta copy handles bad input, seconds and minutes', () => {
+    expect(formatEta(null)).toBe(null);
+    expect(formatEta(-1)).toBe(null);
+    expect(formatEta(0.4)).toBe('less than a second left');
+    expect(formatEta(20)).toBe('about 20 seconds left');
+    expect(formatEta(125)).toBe('about 2 minutes left');
+  });
+
+  test('release date formats valid date and passes unknown through', () => {
+    expect(formatReleaseDate('2026-12-24T12:00:00')).toBe('December 24');
+    expect(formatReleaseDate('soon')).toBe('soon');
+    expect(formatReleaseDate('')).toBe(null);
+  });
+
+  test('card copy covers ready, downloading, installing and idle states', () => {
+    const ready = cardModel({ status: 'ready_to_install', available_version: '1.9.0', release_date: '2026-12-24T12:00:00' });
+    expect(ready.kicker).toBe('Update ready');
+    expect(ready.title).toBe('Version 1.9.0 is ready');
+    expect(ready.meta).toBe('Released December 24');
+    expect(ready.canReport).toBe(false);
+    expect(cardModel({ status: 'ready_to_install', available_version: '1.9.0' }).meta).toBe(null);
+    const downloading = cardModel({ status: 'downloading', available_version: '1.9.0' });
+    expect(downloading.kicker).toBe('Updating');
+    expect(downloading.title).toBe('Getting version 1.9.0');
+    expect(downloading.meta).toBe('You can keep using the app');
+    expect(cardModel({ status: 'installing' }).title).toBe('Finishing the update');
+    expect(cardModel({ status: 'checking' }).title).toBe('Checking for updates…');
+    expect(cardModel({ status: 'up_to_date' }).title).toBe("You're up to date.");
+  });
+
+  test('report title, last action and plain text carry the fields', () => {
+    const us = { status: 'error', current_version: '1.8.2', available_version: '1.9.0', error_message: 'Install failed: boom', checks: [] };
+    const details = { platform: 'macOS (arm64)', error: 'Install failed: boom', logs: 'tail line' };
+    const decoded = decodeURIComponent(reportUrl(us, details));
+    expect(decoded).toContain('title=Update to 1.9.0 failed on macOS (arm64)');
+    expect(decoded).toContain('last-action=Clicked "Restart & Update"');
+    expect(decoded).toContain('expected=App restarts on version 1.9.0.');
+    const text = reportText(us, details);
+    expect(text).toContain('Version: 1.8.2');
+    expect(text).toContain('Install failed: boom');
+    expect(text).toContain('tail line');
+    const check = { status: 'checking', current_version: '1.8.2', available_version: '1.9.0', error_message: 'Download failed: timeout' };
+    const checkUrl = decodeURIComponent(reportUrl(check, { platform: 'Linux (x86_64)', error: 'Download failed: timeout', logs: '' }));
+    expect(checkUrl).toContain('title=Update to 1.9.0 did not install');
+    expect(checkUrl).toContain('last-action=Update checked automatically');
+  });
+});
