@@ -178,11 +178,12 @@ def delete_track(req: DeleteTrackRequest) -> dict:
     file_path = _validated_library_path(req.path)
 
     # Delete from disk. file_path is validated by validate_audio_path above.
-    # codeql[py/path-injection]
-    if file_path.exists():
+    # Suppression must sit ON the flagged line — comments on their own line
+    # above are not honored by CodeQL (the previous placement left alerts
+    # #23/#30 open on master, and the moved lines failed this PR's check).
+    if file_path.exists():  # codeql[py/path-injection] — validated above
         try:
-            # codeql[py/path-injection]
-            os.remove(str(file_path))
+            os.remove(str(file_path))  # codeql[py/path-injection] — validated above
         except OSError:
             if platform.system() == "Darwin":
                 posix = str(file_path).replace('"', '\\"')
