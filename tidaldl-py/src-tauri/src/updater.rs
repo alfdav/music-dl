@@ -144,11 +144,13 @@ pub fn free_disk_space(path: &std::path::Path) -> Option<u64> {
 
 pub fn dir_is_writable(path: &std::path::Path) -> bool {
     let probe = path.join(format!(".music-dl-write-test-{}", std::process::id()));
-    match std::fs::OpenOptions::new().write(true).create(true).truncate(true).open(&probe) {
+    match std::fs::OpenOptions::new().write(true).create_new(true).open(&probe) {
         Ok(_) => {
             let _ = std::fs::remove_file(&probe);
             true
         }
+        // A stale probe from a prior crash already proves the folder accepts new files.
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => true,
         Err(_) => false,
     }
 }
@@ -1525,6 +1527,18 @@ mod tests {
             ),
             Some(Path::new("C:/Program Files/Music DL").to_path_buf()),
         );
+    }
+
+    #[test]
+    fn dir_is_writable_treats_existing_probe_as_writable_without_touching_it() {
+        let dir = std::env::temp_dir().join(format!("music-dl-write-test-dir-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let probe = dir.join(format!(".music-dl-write-test-{}", std::process::id()));
+        std::fs::write(&probe, "keep me").unwrap();
+        assert!(dir_is_writable(&dir));
+        assert_eq!(std::fs::read_to_string(&probe).unwrap(), "keep me");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
