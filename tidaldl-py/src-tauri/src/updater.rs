@@ -1497,11 +1497,11 @@ mod tests {
         );
         assert_eq!(
             install_target_dir_for(
-                Path::new("/Users/sam/Applications/Music DL.app/Contents/MacOS/music-dl"),
+                Path::new("/Users/example/Applications/Music DL.app/Contents/MacOS/music-dl"),
                 Some(OsStr::new("/tmp/.mount_abc/music-dl.AppImage")),
                 "macos",
             ),
-            Some(Path::new("/Users/sam/Applications").to_path_buf()),
+            Some(Path::new("/Users/example/Applications").to_path_buf()),
         );
         assert_eq!(
             install_target_dir_for(Path::new("/usr/bin/music-dl"), None, "macos"),
@@ -1510,10 +1510,10 @@ mod tests {
         assert_eq!(
             install_target_dir_for(
                 Path::new("/tmp/.mount_abc/music-dl"),
-                Some(OsStr::new("/home/sam/Apps/music-dl.AppImage")),
+                Some(OsStr::new("/home/example/Apps/music-dl.AppImage")),
                 "linux",
             ),
-            Some(Path::new("/home/sam/Apps").to_path_buf()),
+            Some(Path::new("/home/example/Apps").to_path_buf()),
         );
         assert_eq!(
             install_target_dir_for(Path::new("/usr/bin/music-dl"), Some(OsStr::new("")), "linux"),
@@ -1548,16 +1548,16 @@ mod tests {
         assert!(tail.contains("password=[REDACTED]"));
         assert!(!tail.contains("hunter2"));
 
-        let deep = format!("/Users/sam/{}/file", "dir/".repeat(1000));
-        let tail = redacted_log_tail(&deep, Some("/Users/sam"));
+        let deep = format!("/Users/example/{}/file", "dir/".repeat(1000));
+        let tail = redacted_log_tail(&deep, Some("/Users/example"));
         assert!(!tail.contains("Users"));
-        assert!(!tail.contains("sam/"));
+        assert!(!tail.contains("example/"));
     }
 
     #[test]
     fn redact_update_text_scrubs_home_secrets_queries_and_blobs() {
-        let raw = "/Users/sam/Library/Logs failed: Authorization: Bearer abc.def-123 https://x.test/dl?token=zzz password=hunter2 deadbeefdeadbeefdeadbeefdeadbeef00";
-        let out = redact_update_text(raw, Some("/Users/sam"));
+        let raw = "/Users/example/Library/Logs failed: Authorization: Bearer abc.def-123 https://x.test/dl?token=zzz password=hunter2 deadbeefdeadbeefdeadbeefdeadbeef00";
+        let out = redact_update_text(raw, Some("/Users/example"));
         assert!(out.starts_with("~/Library/Logs"));
         assert!(out.contains("Bearer [REDACTED]"));
         assert!(out.contains("https://x.test/dl?[REDACTED]"));
