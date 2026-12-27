@@ -154,6 +154,11 @@ def test_plain_notes_strips_links_and_bold():
     assert out == "- Verify audio works."
 
 
+def test_plain_notes_unwraps_inline_links():
+    out = plain_notes("- Failed reads are retried. Fixes [#246](https://github.com/x/issues/246).")
+    assert out == "- Failed reads are retried. Fixes #246."
+
+
 def test_notes_cli_missing_version_exits_nonzero(tmp_path):
     changelog = tmp_path / "updatelog.md"
     changelog.write_text("## Unreleased\n- a\n")
