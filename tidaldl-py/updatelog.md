@@ -21,6 +21,7 @@ uv tool install --from git+https://github.com/alfdav/music-dl.git#subdirectory=t
 ---
 
 ## Unreleased
+- The desktop app shows one update card instead of a short popup. It lists what changed in the new version, shows download progress with size and time left, explains what to check when an update fails, and offers a Report a problem button that opens GitHub with the check results filled in.
 - An album whose songs are spread over several folders, such as an artist folder and a playlist folder, shows as one card again. Copies with different edition names, release years, bit depth, or identifiers stay apart, and so do albums whose own folder names differ. A year on only one folder name no longer splits an album, and a missing "En Vivo" or "Live" no longer does when at least three songs match and none differ. The first launch after this update regroups albums once. Audio files and tags are not changed.
 
 ## v1.8.2 (2026-12-24)

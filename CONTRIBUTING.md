@@ -106,7 +106,7 @@ bun run typecheck
 ## Releasing Desktop Binaries
 
 1. Land the release changes through a PR against `master`.
-2. Write a real PR title/body — the tag workflow turns merged PRs into GitHub release notes and updater notes.
+2. Write the `tidaldl-py/updatelog.md` section for the release. The `## v<version> (YYYY-MM-DD)` section for the tag is the source of the updater notes in `latest.json`, and the release fails without it. Write the `## Unreleased` entry before bumping the version; `release_version.py bump` moves it to the new version heading.
 3. Before tagging, confirm updater signing secrets exist:
    - `TAURI_SIGNING_PRIVATE_KEY`
    - `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`
