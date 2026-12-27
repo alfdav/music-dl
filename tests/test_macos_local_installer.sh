@@ -230,7 +230,7 @@ ORIGINAL_PATH="$PATH"
 PATH="$TMP_BUILD_BIN:$PATH"
 repo_dir() { printf '%s\n' "$TMP_BUILD_ROOT"; }
 build_app >/dev/null 2>&1 || fail "build_app succeeds with available toolchain"
-assert_eq "$(cat "$BUILD_LOG")" $'uv sync --extra build\nbun install\nbunx tauri build --config {"bundle":{"createUpdaterArtifacts":false}}' "build_app runs Task 3 build commands in order"
+assert_eq "$(cat "$BUILD_LOG")" $'uv sync --extra build\nbun install\nbunx tauri build --config {"bundle":{"createUpdaterArtifacts":false}}' "build_app runs the build commands in order"
 assert_contains "$(cat "$BUILD_LOG")" 'createUpdaterArtifacts":false' "build_app disables updater artifacts for local installer builds"
 PATH="$ORIGINAL_PATH"
 rm -rf "$TMP_BUILD_ROOT" "$TMP_BUILD_BIN"
@@ -343,7 +343,7 @@ install_app() { record_call install_app; }
 say() { record_call "say:$1"; }
 
 main >/dev/null 2>&1 || fail "main runs dependency checks"
-assert_eq "$call_order" "require_macos -> require_arm64 -> require_xcode_clt -> require_rust -> require_uv -> require_bun -> sync_repo -> build_app -> install_app -> say:Done. Open /Applications/music-dl.app" "main runs Task 3 flow in spec order"
+assert_eq "$call_order" "require_macos -> require_arm64 -> require_xcode_clt -> require_rust -> require_uv -> require_bun -> sync_repo -> build_app -> install_app -> say:Done. Open /Applications/music-dl.app" "main runs the installer flow in spec order"
 
 readme_contents="$(<"$README_FILE")"
 script_contents="$(<"$SCRIPT")"

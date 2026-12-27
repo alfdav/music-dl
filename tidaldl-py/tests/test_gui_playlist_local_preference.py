@@ -25,13 +25,6 @@ class _FakePlaylistDB:
     def tracks_by_isrc(self, isrc):
         return list(self.rows_by_isrc.get(isrc, []))
 
-    def has_live_isrc(self, isrc):
-        return bool(self.tracks_by_isrc(isrc))
-
-    def primary_path_for_isrc(self, isrc):
-        rows = self.tracks_by_isrc(isrc)
-        return rows[0]["path"] if rows else None
-
     def all_tracks(self):
         if self._all_rows is not None:
             return list(self._all_rows)
@@ -47,6 +40,24 @@ class _FakePlaylistDB:
 def _patch_playlist_library_db(monkeypatch, playlists_api, fake_db):
     monkeypatch.setattr(playlists_api, "library_db", lambda: fake_db)
     monkeypatch.setattr("tidal_dl.gui.api.search.library_db", lambda: fake_db)
+
+
+def _patch_playlist_tidal(monkeypatch, playlists_api, fake_track, queued=None):
+    fake_session = SimpleNamespace(
+        check_login=lambda: True,
+        playlist=lambda playlist_id: SimpleNamespace(tracks=lambda: [fake_track]),
+    )
+    monkeypatch.setattr(
+        playlists_api,
+        "get_tidal",
+        lambda: SimpleNamespace(session=fake_session, data=SimpleNamespace(access_token="a", refresh_token="r"), _ensure_token_fresh=lambda refresh_window_sec=300: True),
+    )
+    if queued is not None:
+        monkeypatch.setattr(
+            playlists_api,
+            "_enqueue_playlist_downloads",
+            lambda track_ids, request=None: queued.extend(track_ids),
+        )
 
 
 def test_tidal_search_serializes_live_local_isrc_metadata(monkeypatch, clear_singletons, tmp_path):
@@ -123,13 +134,7 @@ def test_playlist_tracks_include_local_path_when_isrc_matches(monkeypatch, clear
 
     live = tmp_path / "local.flac"
     live.write_bytes(b"fLaC")
-    fake_track = _fake_track()
-    fake_session = SimpleNamespace(
-        check_login=lambda: True,
-        playlist=lambda playlist_id: SimpleNamespace(tracks=lambda: [fake_track]),
-    )
-
-    monkeypatch.setattr(playlists_api, "get_tidal", lambda: SimpleNamespace(session=fake_session, data=SimpleNamespace(access_token="a", refresh_token="r"), _ensure_token_fresh=lambda refresh_window_sec=300: True))
+    _patch_playlist_tidal(monkeypatch, playlists_api, _fake_track())
     _patch_playlist_library_db(
         monkeypatch,
         playlists_api,
@@ -152,12 +157,7 @@ def test_playlist_tracks_do_not_keep_isrc_path_from_another_album(monkeypatch, c
     other.write_bytes(b"fLaC")
     dead = tmp_path / "Marlo, VINCE" / "Once More" / "Paperlane.flac"
     fake_track = _fake_track(name="Paperlane", artist="Marlo, VINCE", album="Once More")
-    fake_session = SimpleNamespace(
-        check_login=lambda: True,
-        playlist=lambda playlist_id: SimpleNamespace(tracks=lambda: [fake_track]),
-    )
-
-    monkeypatch.setattr(playlists_api, "get_tidal", lambda: SimpleNamespace(session=fake_session, data=SimpleNamespace(access_token="a", refresh_token="r"), _ensure_token_fresh=lambda refresh_window_sec=300: True))
+    _patch_playlist_tidal(monkeypatch, playlists_api, fake_track)
     _patch_playlist_library_db(
         monkeypatch,
         playlists_api,
@@ -189,20 +189,12 @@ def test_playlist_tracks_do_not_keep_isrc_path_from_another_album(monkeypatch, c
     assert track.get("playable") is not True
     assert track.get("path") in (None, "")
     assert track.get("local_path") in (None, "")
-    assert str(other) not in (track.get("path") or "")
-    assert str(other) not in (track.get("local_path") or "")
 
 
 def test_playlist_tracks_do_not_stamp_local_when_indexed_file_is_missing(monkeypatch, clear_singletons):
     from tidal_dl.gui.api import playlists as playlists_api
 
-    fake_track = _fake_track()
-    fake_session = SimpleNamespace(
-        check_login=lambda: True,
-        playlist=lambda playlist_id: SimpleNamespace(tracks=lambda: [fake_track]),
-    )
-
-    monkeypatch.setattr(playlists_api, "get_tidal", lambda: SimpleNamespace(session=fake_session, data=SimpleNamespace(access_token="a", refresh_token="r"), _ensure_token_fresh=lambda refresh_window_sec=300: True))
+    _patch_playlist_tidal(monkeypatch, playlists_api, _fake_track())
     _patch_playlist_library_db(
         monkeypatch,
         playlists_api,
@@ -220,13 +212,7 @@ def test_playlist_tracks_do_not_stamp_local_when_indexed_file_is_missing(monkeyp
 def test_playlist_tracks_fall_back_to_stream_when_no_local_match(monkeypatch, clear_singletons):
     from tidal_dl.gui.api import playlists as playlists_api
 
-    fake_track = _fake_track(isrc="ISRC999")
-    fake_session = SimpleNamespace(
-        check_login=lambda: True,
-        playlist=lambda playlist_id: SimpleNamespace(tracks=lambda: [fake_track]),
-    )
-
-    monkeypatch.setattr(playlists_api, "get_tidal", lambda: SimpleNamespace(session=fake_session, data=SimpleNamespace(access_token="a", refresh_token="r"), _ensure_token_fresh=lambda refresh_window_sec=300: True))
+    _patch_playlist_tidal(monkeypatch, playlists_api, _fake_track(isrc="ISRC999"))
     _patch_playlist_library_db(monkeypatch, playlists_api, _FakePlaylistDB({}))
 
     playlists_api._playlist_tracks_cache.clear()
@@ -246,20 +232,7 @@ def test_playlist_fallback_stamp_does_not_leak_catalog_quality_stash(
 
     live = tmp_path / "static.flac"
     live.touch()
-    fake_track = _fake_track(isrc="", name="Static", artist="Juniper Vale", album="Safe Room")
-    fake_session = SimpleNamespace(
-        check_login=lambda: True,
-        playlist=lambda playlist_id: SimpleNamespace(tracks=lambda: [fake_track]),
-    )
-    monkeypatch.setattr(
-        playlists_api,
-        "get_tidal",
-        lambda: SimpleNamespace(
-            session=fake_session,
-            data=SimpleNamespace(access_token="a", refresh_token="r"),
-            _ensure_token_fresh=lambda refresh_window_sec=300: True,
-        ),
-    )
+    _patch_playlist_tidal(monkeypatch, playlists_api, _fake_track(isrc="", name="Static", artist="Juniper Vale", album="Safe Room"))
     _patch_playlist_library_db(
         monkeypatch,
         playlists_api,
@@ -290,14 +263,13 @@ def test_playlist_sync_uses_same_local_match_logic_as_playlist_view(monkeypatch,
 
     live = tmp_path / "mas-de-ti.flac"
     live.write_bytes(b"fLaC")
-    fake_track = _fake_track(track_id=7, isrc="", name="Cafe Azul", artist="Ann Reed", album="Café Azul")
-    fake_session = SimpleNamespace(
-        check_login=lambda: True,
-        playlist=lambda playlist_id: SimpleNamespace(tracks=lambda: [fake_track]),
-    )
     queued = []
-
-    monkeypatch.setattr(playlists_api, "get_tidal", lambda: SimpleNamespace(session=fake_session, data=SimpleNamespace(access_token="a", refresh_token="r"), _ensure_token_fresh=lambda refresh_window_sec=300: True))
+    _patch_playlist_tidal(
+        monkeypatch,
+        playlists_api,
+        _fake_track(track_id=7, isrc="", name="Cafe Azul", artist="Ann Reed", album="Café Azul"),
+        queued=queued,
+    )
     _patch_playlist_library_db(
         monkeypatch,
         playlists_api,
@@ -306,7 +278,6 @@ def test_playlist_sync_uses_same_local_match_logic_as_playlist_view(monkeypatch,
             all_rows=[{"path": str(live), "artist": "Ann Reed", "title": "Cafe Azul", "album": "Café Azul"}],
         ),
     )
-    monkeypatch.setattr(playlists_api, "_enqueue_playlist_downloads", lambda track_ids, request=None: queued.extend(track_ids))
 
     playlists_api._playlist_tracks_cache.clear()
     result = playlists_api.sync_playlist("pl-local-fallback")
@@ -320,20 +291,13 @@ def test_playlist_sync_skips_local_track_when_library_db_has_isrc_match(monkeypa
 
     live = tmp_path / "local.flac"
     live.write_bytes(b"fLaC")
-    fake_track = _fake_track(track_id=8, isrc="ISRC123")
-    fake_session = SimpleNamespace(
-        check_login=lambda: True,
-        playlist=lambda playlist_id: SimpleNamespace(tracks=lambda: [fake_track]),
-    )
     queued = []
-
-    monkeypatch.setattr(playlists_api, "get_tidal", lambda: SimpleNamespace(session=fake_session, data=SimpleNamespace(access_token="a", refresh_token="r"), _ensure_token_fresh=lambda refresh_window_sec=300: True))
+    _patch_playlist_tidal(monkeypatch, playlists_api, _fake_track(track_id=8, isrc="ISRC123"), queued=queued)
     _patch_playlist_library_db(
         monkeypatch,
         playlists_api,
         _FakePlaylistDB({"ISRC123": [{"path": str(live), "artist": "Artist", "title": "Song", "album": "Album"}]}),
     )
-    monkeypatch.setattr(playlists_api, "_enqueue_playlist_downloads", lambda track_ids, request=None: queued.extend(track_ids))
 
     playlists_api._playlist_tracks_cache.clear()
     result = playlists_api.sync_playlist("pl-stale-index")
@@ -345,14 +309,13 @@ def test_playlist_sync_skips_local_track_when_library_db_has_isrc_match(monkeypa
 def test_playlist_sync_downloads_when_title_artist_match_is_ambiguous(monkeypatch, clear_singletons):
     from tidal_dl.gui.api import playlists as playlists_api
 
-    fake_track = _fake_track(track_id=9, isrc="", name="Song", artist="Artist", album="Wanted Album")
-    fake_session = SimpleNamespace(
-        check_login=lambda: True,
-        playlist=lambda playlist_id: SimpleNamespace(tracks=lambda: [fake_track]),
-    )
     queued = []
-
-    monkeypatch.setattr(playlists_api, "get_tidal", lambda: SimpleNamespace(session=fake_session, data=SimpleNamespace(access_token="a", refresh_token="r"), _ensure_token_fresh=lambda refresh_window_sec=300: True))
+    _patch_playlist_tidal(
+        monkeypatch,
+        playlists_api,
+        _fake_track(track_id=9, isrc="", name="Song", artist="Artist", album="Wanted Album"),
+        queued=queued,
+    )
     _patch_playlist_library_db(
         monkeypatch,
         playlists_api,
@@ -364,7 +327,6 @@ def test_playlist_sync_downloads_when_title_artist_match_is_ambiguous(monkeypatc
             ],
         ),
     )
-    monkeypatch.setattr(playlists_api, "_enqueue_playlist_downloads", lambda track_ids, request=None: queued.extend(track_ids))
 
     playlists_api._playlist_tracks_cache.clear()
     result = playlists_api.sync_playlist("pl-ambiguous")

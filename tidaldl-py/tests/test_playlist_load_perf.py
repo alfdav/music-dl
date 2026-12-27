@@ -165,11 +165,6 @@ def _patch_nas_stat(monkeypatch, playlists_api, db: CountingDB):
         return real(path, db_arg)
 
     monkeypatch.setattr(library_reconcile, "present_playable_path", slow_present)
-    monkeypatch.setattr(
-        "tidal_dl.gui.api.playlists.present_playable_path",
-        slow_present,
-        raising=False,
-    )
     return slow_present
 
 
@@ -177,8 +172,6 @@ def _bind(monkeypatch, playlists_api, session, db):
     monkeypatch.setattr(playlists_api, "get_tidal", lambda: _tidal_wrapper(session))
     _patch_playlist_library_db(monkeypatch, playlists_api, db)
     playlists_api._playlist_tracks_cache.clear()
-    if hasattr(playlists_api, "_playlist_meta_cache"):
-        playlists_api._playlist_meta_cache.clear()
 
 
 def _stage_breakdown(playlists_api, playlist_id, **kwargs) -> dict:
@@ -240,7 +233,8 @@ def test_record_baseline_full_load_timings(monkeypatch, clear_singletons, tmp_pa
     print(json.dumps(results, indent=2, default=str))
 
     assert results["50"]["total_ms"] > 0
-    assert results["500"]["returned_tracks"] >= 50
+    assert results["50"]["returned_tracks"] == 50
+    assert results["500"]["returned_tracks"] == 500
 
 
 def test_first_page_returns_under_one_second(monkeypatch, clear_singletons, tmp_path):

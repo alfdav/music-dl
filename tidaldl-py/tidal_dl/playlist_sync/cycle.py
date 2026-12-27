@@ -46,6 +46,13 @@ SearchFn = Callable[[Track], list[Candidate]]
 TagReader = Callable[[str], dict[str, Any] | None]
 AuthState = Callable[[], str]
 
+_APPLE_SOURCE = "apple"
+_TIDAL_SEARCH_SOURCE = "tidal_search"
+
+
+def _is_apple_source(track: Track) -> bool:
+    return track.source.casefold() == _APPLE_SOURCE
+
 
 @dataclass
 class _Group:
@@ -719,8 +726,8 @@ def _stage_duplicate_in_source(ctx: _TrackContext) -> bool:
     prior = ctx.progress.prior(ctx.track)
     if prior is None:
         return False
-    # A review match already copies "review". An ISRC confirm copied "append",
-    # and the dry-run then planned a second Plex add for the same recording.
+    # A prior append/download verdict for the same recording must not plan a
+    # second add — downgrade to review so the duplicate gets resolved once.
     action = prior.action
     confidence = prior.confidence
     if action in (Action.APPEND, Action.DOWNLOAD):
@@ -862,7 +869,7 @@ def _stage_download(ctx: _TrackContext) -> bool:
         ctx.record(Verdict(
             track=ctx.track, action=Action.REVIEW, outcome=Outcome.NEEDS_REVIEW, confidence="review",
             candidate=candidate, result=result, notes=ctx.notes,
-            candidate_source="tidal_search" if ctx.track.source.casefold() == "apple" else None,
+            candidate_source=_TIDAL_SEARCH_SOURCE if _is_apple_source(ctx.track) else None,
             ledger=LedgerStatus.NEEDS_REVIEW,
         ))
         return True
@@ -874,7 +881,7 @@ def _stage_download(ctx: _TrackContext) -> bool:
         ))
         return True
     ctx.union.append(ctx.track)
-    source = "tidal_search" if ctx.track.source.casefold() == "apple" else None
+    source = _TIDAL_SEARCH_SOURCE if _is_apple_source(ctx.track) else None
     if ctx.work.deps.cfg.dry_run:
         _plan_download(
             ctx.work, ctx.report, ctx.progress, ctx.track, candidate, result,
@@ -1085,7 +1092,7 @@ def _post_download(
     if not opened:
         opened = looked_up
     if not opened:
-        opened = _existing_library_path(work, track) or ""
+        opened = existing_library_file(work.deps.library, track, work.deps.file_exists) or ""
     if not opened:
         return _downloaded_file_not_found(), ""
     tags = work.deps.tag_reader(opened)
@@ -1097,11 +1104,6 @@ def _post_download(
     if result.confidence == "confirmed":
         return None, opened
     return (candidate, result), opened
-
-
-def _existing_library_path(work: _Work, track: Track) -> str | None:
-    """On-disk path of an ISRC library row whose file is still on disk."""
-    return existing_library_file(work.deps.library, track, work.deps.file_exists)
 
 
 def _downloaded_file_not_found() -> tuple[Candidate, VerifyResult]:
@@ -1122,7 +1124,7 @@ def _download_choice(
     work: _Work,
     track: Track,
 ) -> tuple[int | None, Candidate | None, VerifyResult | None, str]:
-    if track.source.casefold() == "apple":
+    if _is_apple_source(track):
         return _apple_choice(work, track)
     track_id = _as_int(track.source_track_id)
     if track_id is None:
@@ -1596,10 +1598,6 @@ def _note_removed(
     ))
 
 
-def _file_is_missing(work: _Work, local_path: str) -> bool:
-    return _path_opens(work, local_path) == ""
-
-
 def _note_file_missing(
     work: _Work,
     report: PlaylistReport,
@@ -1653,7 +1651,7 @@ def _replay_append(
     local_path: str,
     ledger: LedgerStatus,
 ) -> None:
-    if _file_is_missing(work, local_path):
+    if _path_opens(work, local_path) == "":
         _note_file_missing(work, report, progress, track)
         return
     if work.deps.cfg.dry_run:

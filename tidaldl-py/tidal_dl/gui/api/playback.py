@@ -242,6 +242,12 @@ def _stream_error_reason(exc: BaseException) -> str:
     return "network"
 
 
+def _track_stream_urls(tidal: Tidal, track_id: int) -> list:
+    track = tidal.session.track(track_id)
+    stream = track.get_stream()
+    return stream.get_stream_manifest().get_urls()
+
+
 @router.get("/stream/{track_id}")
 def stream_tidal_track(track_id: int, request: Request):
     """Proxy a Tidal stream to the browser. Signed-out listeners get 401 needs_attention."""
@@ -252,15 +258,13 @@ def stream_tidal_track(track_id: int, request: Request):
 
     tidal = Tidal()
     signed_in = bool(_persisted_refresh_token(tidal) or _session_logged_in(getattr(tidal, "session", None)))
-    range_header = request.headers.get("range") if request is not None else None
+    range_header = request.headers.get("range")
     req_kwargs: dict[str, Any] = {"stream": True, "timeout": 30, "allow_redirects": True}
     if range_header:
         req_kwargs["headers"] = {"Range": range_header}
 
     def _full_stream():
-        track = tidal.session.track(track_id)
-        stream = track.get_stream()
-        return stream.get_stream_manifest().get_urls()
+        return _track_stream_urls(tidal, track_id)
 
     reason = "track_unavailable"
     error_type = "no_stream_url"
@@ -348,9 +352,7 @@ def serve_bot_stream(token: str):
         tidal = Tidal()
 
         def _bot_urls():
-            track = tidal.session.track(track_id)
-            stream = track.get_stream()
-            return stream.get_stream_manifest().get_urls()
+            return _track_stream_urls(tidal, track_id)
 
         try:
             urls = call_tidal(tidal, _bot_urls)
@@ -362,6 +364,13 @@ def serve_bot_stream(token: str):
                 record_stream_failure("bot", 502, "untrusted_stream_url")
                 raise HTTPException(status_code=502, detail="Untrusted stream source")
             resp = http_requests.get(stream_url, stream=True, timeout=30, allow_redirects=True)
+            # Re-validate the FINAL url: an allowed *.tidal.com link can still
+            # redirect anywhere, and proxies must never follow it blindly.
+            final_url = getattr(resp, "url", None)
+            if isinstance(final_url, str) and final_url and not validate_stream_url(final_url):
+                record_stream_failure("bot", 502, "untrusted_redirect_target")
+                resp.close()
+                raise HTTPException(status_code=502, detail="Untrusted stream source")
             # Reject CDN errors before piping body — otherwise the bot
             # gets a broken source and can't distinguish it from audio.
             if resp.status_code >= 400:
@@ -375,7 +384,7 @@ def serve_bot_stream(token: str):
             if resp.headers.get("Content-Length"):
                 headers["Content-Length"] = resp.headers["Content-Length"]
             return StreamingResponse(
-                resp.iter_content(chunk_size=8192),
+                _iter_stream_and_close(resp, chunk_size=8192),
                 media_type=resp.headers.get("Content-Type", "audio/flac"),
                 headers=headers,
             )

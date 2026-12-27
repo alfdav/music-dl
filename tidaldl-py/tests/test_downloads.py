@@ -7,17 +7,6 @@ from threading import Event
 import pytest
 
 
-def test_download_ffmpeg_uses_tidalapi_audio_extensions():
-    from tidalapi.media import AudioExtensions
-
-    try:
-        from tidal_dl import download_ffmpeg
-    except ImportError as exc:
-        pytest.fail(str(exc))
-
-    assert download_ffmpeg.AudioExtensions is AudioExtensions
-
-
 def _write_wav(path, isrc):
     with wave.open(str(path), "wb") as output:
         output.setnchannels(1)
@@ -205,18 +194,10 @@ def test_file_mixin_cover_data_reads_local_cover_file(tmp_path):
     assert FileMixin().cover_data(path_file=str(cover)) == b"cover bytes"
 
 
-def test_broadcast_fires_even_when_db_fails():
-    """Download job errors still broadcast if history persistence fails."""
-    from tidal_dl.gui.services.download_job_service import DownloadJobService
+def _running_download_job():
     from tidal_dl.gui.services.job_models import DownloadJob
 
-    broadcasts = []
-    service = DownloadJobService(autostart=False)
-    service.events.broadcast = broadcasts.append
-    service._record_error_history = lambda job, exc: (_ for _ in ()).throw(
-        Exception("database is locked")
-    )
-    job = DownloadJob.from_row(
+    return DownloadJob.from_row(
         {
             "id": 1,
             "kind": "download",
@@ -238,10 +219,28 @@ def test_broadcast_fires_even_when_db_fails():
         }
     )
 
-    try:
-        service._mark_job_error(job, RuntimeError("download failed"))
-    except Exception:
-        logging.exception("Failed to persist download error for track %s", job.track_id)  # noqa: LOG015
+
+def _service_with_failing_db():
+    from tidal_dl.gui.services.download_job_service import DownloadJobService
+
+    broadcasts = []
+    service = DownloadJobService(autostart=False)
+    service.events.broadcast = broadcasts.append
+    service._run_db_op = lambda *args, **kwargs: (_ for _ in ()).throw(
+        Exception("database is locked")
+    )
+    return service, broadcasts
+
+
+def test_broadcast_fires_even_when_db_fails():
+    """Download job errors still broadcast if history persistence fails."""
+    service, broadcasts = _service_with_failing_db()
+    job = _running_download_job()
+
+    # _mark_job_error must swallow the persistence failure itself; the
+    # worker pairs it with _broadcast_error so the UI still hears the error.
+    assert service._mark_job_error(job, RuntimeError("download failed")) is False
+
     service._broadcast_error(job, RuntimeError("download failed"))
 
     assert len(broadcasts) == 1
@@ -250,15 +249,15 @@ def test_broadcast_fires_even_when_db_fails():
 
 
 def test_logger_captures_db_error(caplog):
-    """When DB write fails in error handler, logger.exception is called."""
+    """When the DB write fails inside _mark_job_error, logger.exception records it."""
+    service, _broadcasts = _service_with_failing_db()
+    job = _running_download_job()
+
     with caplog.at_level(logging.ERROR):
-        try:
-            raise Exception("database is locked")  # noqa: TRY002
-        except Exception:
-            logging.exception("Failed to persist download error for track %s", 42)  # noqa: LOG015
+        assert service._mark_job_error(job, RuntimeError("download failed")) is False
 
     assert "database is locked" in caplog.text
-    assert "42" in caplog.text
+    assert "999" in caplog.text
 
 
 def test_delete_track_does_not_close_cached_db_when_remove_fails(tmp_path, monkeypatch):

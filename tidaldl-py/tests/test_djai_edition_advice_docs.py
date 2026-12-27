@@ -35,7 +35,6 @@ def test_guide_exists_and_uses_verified_facts():
     assert "keep_both" in text
     assert "0.95" in text
     assert "safe to delete" in text  # only as a prohibition
-    assert "never" in text.lower()
     assert "never promises a suggestion is safe to delete" in text
 
 

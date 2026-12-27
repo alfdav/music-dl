@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { ErrorKind, userMessage, classifyError, safeErrorReply } from "./errors";
+import { MusicDlError } from "./musicDlClient";
 
 describe("userMessage", () => {
   test("resolution failure is user-friendly", () => {
@@ -32,6 +33,15 @@ describe("userMessage", () => {
 describe("classifyError", () => {
   test("ECONNREFUSED → BackendUnavailable", () => {
     expect(classifyError(new Error("ECONNREFUSED 127.0.0.1"))).toBe(ErrorKind.BackendUnavailable);
+  });
+
+  test("MusicDlError('unreachable') → BackendUnavailable; others → Unknown", () => {
+    // Auth/backend/parse failures must never read as "track not found"
+    // (ResolutionFailed) — and not as "backend unavailable" either.
+    expect(classifyError(new MusicDlError("unreachable", "x"))).toBe(ErrorKind.BackendUnavailable);
+    for (const code of ["auth", "backend", "parse"] as const) {
+      expect(classifyError(new MusicDlError(code, "x"))).toBe(ErrorKind.Unknown);
+    }
   });
 
   test("voice error → VoiceConnectionFailed", () => {

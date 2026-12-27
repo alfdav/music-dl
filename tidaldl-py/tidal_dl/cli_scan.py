@@ -27,7 +27,10 @@ def _run_scan(paths: list[str], *, dry_run: bool, verbose: bool) -> None:
     console = Console()
     library_db = LibraryDB(_pathlib.Path(path_config_base()) / "library.db")
     library_db.open()
-    library_db.import_legacy_isrc_index(_pathlib.Path(path_config_base()) / "isrc_index.json")
+    if not dry_run:
+        # Dry-run must not write: the legacy import commits rows and renames
+        # the legacy isrc_index.json — defer it to a real run.
+        library_db.import_legacy_isrc_index(_pathlib.Path(path_config_base()) / "isrc_index.json")
 
     total_files = 0
     total_found = 0
@@ -39,6 +42,11 @@ def _run_scan(paths: list[str], *, dry_run: bool, verbose: bool) -> None:
     for scan_root in paths:
         root = _pathlib.Path(scan_root).expanduser()
         if not root.is_dir():
+            console.print(f"[yellow]Warning:[/yellow] '{scan_root}' is not a directory — skipping.")
+            continue
+
+        # Skip paths that normalize to nothing — expanding "" would scan CWD.
+        if not str(root).strip() or str(root) in (".", ".."):
             console.print(f"[yellow]Warning:[/yellow] '{scan_root}' is not a directory — skipping.")
             continue
 
@@ -57,12 +65,17 @@ def _run_scan(paths: list[str], *, dry_run: bool, verbose: bool) -> None:
         task = progress.add_task("Scanning...", scanned=0)
         scanned_count = 0
 
-        def _on_file(p: _pathlib.Path) -> None:
+        def _on_file(
+            p: _pathlib.Path,
+            *,
+            _progress: Progress = progress,
+            _task=task,
+        ) -> None:
             nonlocal scanned_count
             scanned_count += 1
-            progress.update(task, scanned=scanned_count)
+            _progress.update(_task, scanned=scanned_count)
             if verbose:
-                progress.print(f"  [dim]{p}[/dim]")
+                _progress.print(f"  [dim]{p}[/dim]")
 
         with progress:
             result = scan_directory(root, library_db, dry_run=dry_run, on_file=_on_file)
@@ -170,6 +183,9 @@ def register_scan_commands(app_scan: typer.Typer) -> None:
         settings = Settings()
         current = _scan_paths_list(settings)
         normalized = path.strip().rstrip("/").rstrip("\\")
+        if not normalized:
+            print("Path cannot be empty.")
+            raise typer.Exit(code=1)
         already_configured = normalized in current
         if normalized and not already_configured:
             current.append(normalized)

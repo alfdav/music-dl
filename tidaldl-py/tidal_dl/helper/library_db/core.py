@@ -429,14 +429,11 @@ class LibraryDBCore:
             )"""
         )
         # Migrate: add cover_url and quality columns if missing
-        try:
-            self._conn.execute("SELECT cover_url FROM download_history LIMIT 1")
-        except sqlite3.OperationalError:
-            self._conn.execute("ALTER TABLE download_history ADD COLUMN cover_url TEXT")
-        try:
-            self._conn.execute("SELECT quality FROM download_history LIMIT 1")
-        except sqlite3.OperationalError:
-            self._conn.execute("ALTER TABLE download_history ADD COLUMN quality TEXT")
+        for column in ("cover_url", "quality"):
+            try:
+                self._conn.execute(f"SELECT {column} FROM download_history LIMIT 1")
+            except sqlite3.OperationalError:
+                self._conn.execute(f"ALTER TABLE download_history ADD COLUMN {column} TEXT")
 
         # persisted download/upgrade job queue
         self._conn.execute(
@@ -799,15 +796,29 @@ class LibraryDBCore:
         return int(row[0]) if row else 0
 
     def rewrite_volume_prefix(self, old_prefix: str, new_prefix: str) -> None:
-        """Rewrite a remounted volume's stored prefix across every path column."""
+        """Rewrite a remounted volume's stored prefix across every path column.
+
+        Only the LEADING prefix is rewritten — a plain ``replace()`` would also
+        rewrite the same string buried deeper inside a path. The LIKE pattern
+        is escaped so ``%``/``_`` in a volume name cannot widen the match.
+        """
         assert self._conn
-        for statement in (
-            "UPDATE scanned SET path = replace(path, ?, ?) WHERE path LIKE ? || '/%'",
-            "UPDATE play_events SET path = replace(path, ?, ?) WHERE path LIKE ? || '/%'",
-            "UPDATE skip_events SET path = replace(path, ?, ?) WHERE path LIKE ? || '/%'",
-            "UPDATE favorites SET path = replace(path, ?, ?) WHERE path IS NOT NULL AND path LIKE ? || '/%'",
-        ):
-            self._conn.execute(statement, (old_prefix, new_prefix, old_prefix))
+        like_prefix = old_prefix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        rewrite_sql = (
+            "SET path = ? || substr(path, length(?) + 1) "
+            "WHERE path LIKE ? || '/%' ESCAPE '\\'"
+        )
+        statements = [
+            f"UPDATE scanned {rewrite_sql}",
+            f"UPDATE play_events {rewrite_sql}",
+            f"UPDATE skip_events {rewrite_sql}",
+            (
+                "UPDATE favorites SET path = ? || substr(path, length(?) + 1) "
+                "WHERE path IS NOT NULL AND path LIKE ? || '/%' ESCAPE '\\'"
+            ),
+        ]
+        for statement in statements:
+            self._conn.execute(statement, (new_prefix, old_prefix, like_prefix))
         self.commit()
 
     def release_transaction(self) -> None:

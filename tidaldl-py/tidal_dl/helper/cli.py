@@ -19,7 +19,7 @@ def parse_timestamp(timestamp_str: str) -> datetime:
     """
     try:
         return datetime.fromtimestamp(float(timestamp_str), tz=UTC)
-    except ValueError:
+    except (ValueError, OverflowError):
         pass
 
     for fmt in (

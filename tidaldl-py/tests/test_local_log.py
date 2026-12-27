@@ -9,8 +9,6 @@ import requests
 
 from tidal_dl.helper import local_log
 from tidal_dl.helper.local_log import (
-    MAX_LOG_BYTES,
-    MAX_LOG_FILES,
     install_local_logging,
     log_token_refresh,
     path_server_log,
@@ -42,8 +40,8 @@ def test_log_rotation_keeps_at_most_three_files_of_one_megabyte(tmp_path):
 
     files = list((tmp_path / "logs").iterdir())
     assert target.is_file()
-    assert 2 <= len(files) <= MAX_LOG_FILES
-    assert all(path.stat().st_size <= MAX_LOG_BYTES for path in files)
+    assert 2 <= len(files) <= 3
+    assert all(path.stat().st_size <= 1024 * 1024 for path in files)
 
 
 def test_secrets_links_paths_and_titles_never_reach_the_file(tmp_path):

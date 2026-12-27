@@ -5,13 +5,12 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
-# F-016: cache the playlist index so /play queries don't trigger a full
-# library walk each time. Caches {name_casefold -> Path} per frozenset
-# of roots, with a TTL after which the index is rebuilt. Bounded staleness
-# acceptable for V1: new playlists appear within TTL_SECONDS of creation.
-# F-018: Key by tuple, not frozenset, to preserve root order. Different
-# orderings are semantically different — first-seen wins when multiple
-# roots contain the same playlist name.
+# Cache the playlist index so /play queries don't trigger a full library
+# walk each time. Caches {name_casefold -> Path} per tuple of roots, with
+# a TTL after which the index is rebuilt. Bounded staleness is acceptable
+# for V1: new playlists appear within TTL_SECONDS of creation. Key by
+# tuple, not frozenset, to preserve root order — first-seen wins when
+# multiple roots contain the same playlist name.
 _INDEX_CACHE: dict[tuple[str, ...], tuple[dict[str, Path], float]] = {}
 _TTL_SECONDS = 60.0
 
@@ -19,12 +18,11 @@ _TTL_SECONDS = 60.0
 def _build_playlist_index(roots: list[Path]) -> dict[str, Path]:
     """Walk roots once and map casefolded playlist name -> path.
 
-    F-021: Sorts candidates before populating the index so
-    duplicate-name resolution is deterministic across machines.
-    F-027: Uses playlist-specific glob patterns instead of rglob('*')
-    so work scales with the number of playlist files, not the whole
-    library. Covers both lowercase and uppercase extensions for
-    case-sensitive filesystems.
+    Candidates are sorted before populating the index so duplicate-name
+    resolution is deterministic across machines. Uses playlist-specific
+    glob patterns instead of rglob('*') so work scales with the number of
+    playlist files, not the whole library. Covers both lowercase and
+    uppercase extensions for case-sensitive filesystems.
     """
     index: dict[str, Path] = {}
     patterns = ("*.m3u", "*.M3U", "*.m3u8", "*.M3U8")

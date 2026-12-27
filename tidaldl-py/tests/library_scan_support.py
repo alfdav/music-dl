@@ -75,12 +75,14 @@ class LibraryIndexTestHandle:
         module = object.__getattribute__(self, "_module")
         from tidal_dl.gui.api import library as library_api
 
+        if not hasattr(module, name) and not hasattr(library_api, name):
+            # Nowhere to shadow — create the attribute on the module.
+            setattr(module, name, value)
+            return
         if hasattr(module, name):
             setattr(module, name, value)
         if hasattr(library_api, name):
             setattr(library_api, name, value)
-        if not hasattr(module, name) and not hasattr(library_api, name):
-            setattr(module, name, value)
 
 
 def index_test_handle() -> LibraryIndexTestHandle:

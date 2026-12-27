@@ -78,10 +78,7 @@ class TestDefaultChecked:
 
 class TestFingerprint:
     def test_stable_for_same_inputs(self):
-        a = fingerprint("/music/a.flac", 1024, 1700000000.0)
-        b = fingerprint("/music/a.flac", 1024, 1700000000.0)
-        assert a == b
-        assert a
+        assert fingerprint("/music/a.flac", 1024, 1700000000.0) == "/music/a.flac|1024|1700000000.0"
 
     def test_changes_when_size_or_mtime_changes(self):
         base = fingerprint("/music/a.flac", 1024, 1700000000.0)

@@ -625,7 +625,7 @@ def test_dry_run_reports_without_queue_or_append(tmp_path: Path):
     assert playlist.tracks[0]["action"] == "download"
     assert playlist.tracks[0]["source_track"]["title"] == "Example Song"
     assert playlist.tracks[0]["source_track"]["isrc"] == "XX0000000001"
-    json.dumps(report.to_dict())
+    assert "Example Song" in json.dumps(report.to_dict())
 
 
 def test_union_across_tidal_apple_and_plex(tmp_path: Path):
@@ -698,8 +698,6 @@ def test_union_across_tidal_apple_and_plex(tmp_path: Path):
     assert len(playlist.needs_review) == 1
     assert playlist.needs_review[0]["source_track"]["title"] == "Ambiguous Song"
     assert [call[0] for call in downloads.calls] == [1003, 1006]
-    assert sink.rows[0].source_track_id == "p1"
-    assert sink.rows[1].source_track_id == "p2"
     assert [track.source_track_id for track in sink.rows] == ["p1", "p2", "1008", "1003", "a6"]
     assert all(name == "Playlist A" for name, _ids in sink.appends)
 
@@ -1512,7 +1510,6 @@ def test_ledger_file_is_not_the_library_db(monkeypatch: pytest.MonkeyPatch, tmp_
     monkeypatch.setattr("tidal_dl.helper.path.path_config_base", lambda: str(tmp_path))
     path = default_ledger_path()
     assert path.name == "playlist_sync.db"
-    assert path.name != "library.db"
 
 
 def test_case_insensitive_playlist_merge(tmp_path: Path):
@@ -2020,7 +2017,6 @@ def test_sink_append_error_does_not_leave_a_stale_added_entry(tmp_path: Path):
     )
     assert report.halted_reason is None
     assert _titles(report.added) == ["Track One", "Track Three"]
-    assert all(item["source_track"]["title"] != "Track Two" for item in report.added)
     failed = report.needs_review[0]
     assert failed["source_track"]["title"] == "Track Two"
     assert failed["status"] == "needs_review"
@@ -2485,7 +2481,7 @@ def test_duplicate_recording_pending_plex_replay_does_not_redownload(tmp_path: P
     downloads_again = _Downloads()
     report2, _, _ = _run(tmp_path, source, sink=sink, downloads=downloads_again, ledger=ledger)
     assert downloads_again.calls == []
-    assert len([item for item in report2.pending_plex if item["source_track"]["title"] == "Example Song"]) <= 1
+    assert [item for item in report2.pending_plex if item["source_track"]["title"] == "Example Song"] == []
 
 
 @pytest.mark.parametrize(
@@ -2843,7 +2839,6 @@ def test_decorated_artist_same_isrc_within_3s_skips_three_rows(tmp_path: Path):
     for entry in entries:
         assert entry["action"] == "skip_present"
         assert "present_by_isrc" in entry["reasons"]
-        assert entry["action"] != "append"
 
 
 def test_same_isrc_lengths_4s_apart_goes_to_review(tmp_path: Path):

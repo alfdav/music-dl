@@ -208,20 +208,6 @@ def home_stats():
         row = db.get(path) if path else None
         return _local_cover_url(path, row.get("art_available") if row else None)
 
-    if stats["top_artist"] and stats["top_artist"].get("cover_path"):
-        stats["top_artist"]["cover_url"] = cover_url(stats["top_artist"]["cover_path"])
-    for a in stats.get("top_artists", []):
-        if a.get("cover_path"):
-            a["cover_url"] = cover_url(a["cover_path"])
-
-    if stats["most_replayed"] and stats["most_replayed"].get("cover_path"):
-        stats["most_replayed"]["cover_url"] = cover_url(stats["most_replayed"]["cover_path"])
-
-    # Convert recent_albums cover paths
-    for a in stats.get("recent_albums", []):
-        if a.get("cover_path"):
-            a["cover_url"] = cover_url(a["cover_path"])
-
     # Inject cached artist image URLs so frontend doesn't need a second fetch
     def _inject_artist_image(artist_dict):
         if not artist_dict or not artist_dict.get("name"):
@@ -230,43 +216,33 @@ def home_stats():
         if cached:  # truthy = real URL (not empty-string miss)
             artist_dict["artist_image_url"] = cached
 
-    if stats.get("top_artist"):
-        _inject_artist_image(stats["top_artist"])
-    for a in stats.get("top_artists", []):
-        _inject_artist_image(a)
+    def _decorate(section: dict) -> None:
+        """Convert cover paths to URLs, inject artist images, strip internals."""
+        if section.get("top_artist") and section["top_artist"].get("cover_path"):
+            section["top_artist"]["cover_url"] = cover_url(section["top_artist"]["cover_path"])
+        for a in section.get("top_artists", []):
+            if a.get("cover_path"):
+                a["cover_url"] = cover_url(a["cover_path"])
+        if section.get("most_replayed") and section["most_replayed"].get("cover_path"):
+            section["most_replayed"]["cover_url"] = cover_url(section["most_replayed"]["cover_path"])
+        for a in section.get("recent_albums", []):
+            if a.get("cover_path"):
+                a["cover_url"] = cover_url(a["cover_path"])
+        if section.get("top_artist"):
+            _inject_artist_image(section["top_artist"])
+        for a in section.get("top_artists", []):
+            _inject_artist_image(a)
+        if section.get("top_artist"):
+            section["top_artist"].pop("cover_path", None)
+        for a in section.get("top_artists", []):
+            a.pop("cover_path", None)
+        if section.get("most_replayed"):
+            section["most_replayed"].pop("cover_path", None)
+        for a in section.get("recent_albums", []):
+            a.pop("cover_path", None)
 
-    # Remove internal cover_path from response — only expose cover_url
-    if stats.get("top_artist"):
-        stats["top_artist"].pop("cover_path", None)
-    for a in stats.get("top_artists", []):
-        a.pop("cover_path", None)
-    if stats.get("most_replayed"):
-        stats["most_replayed"].pop("cover_path", None)
-    for a in stats.get("recent_albums", []):
-        a.pop("cover_path", None)
-
-    # Convert this_week cover paths to URLs
-    tw = stats.get("this_week", {})
-    if tw.get("top_artist") and tw["top_artist"].get("cover_path"):
-        tw["top_artist"]["cover_url"] = cover_url(tw["top_artist"]["cover_path"])
-    for a in tw.get("top_artists", []):
-        if a.get("cover_path"):
-            a["cover_url"] = cover_url(a["cover_path"])
-    if tw.get("most_replayed") and tw["most_replayed"].get("cover_path"):
-        tw["most_replayed"]["cover_url"] = cover_url(tw["most_replayed"]["cover_path"])
-    # Inject cached artist images for this_week too
-    if tw.get("top_artist"):
-        _inject_artist_image(tw["top_artist"])
-    for a in tw.get("top_artists", []):
-        _inject_artist_image(a)
-
-    # Strip internal cover_path from this_week
-    if tw.get("top_artist"):
-        tw["top_artist"].pop("cover_path", None)
-    for a in tw.get("top_artists", []):
-        a.pop("cover_path", None)
-    if tw.get("most_replayed"):
-        tw["most_replayed"].pop("cover_path", None)
+    _decorate(stats)
+    _decorate(stats.get("this_week", {}))
 
     return stats
 

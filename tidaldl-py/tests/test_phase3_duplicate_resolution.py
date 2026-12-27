@@ -25,10 +25,6 @@ from tidal_dl.helper.library_db import LibraryDB
 from tidal_dl.model.cfg import Settings as CfgSettings
 from tidal_dl.model.downloader import DownloadOutcome, DownloadSummary
 
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
-
 
 def _make_track(track_id: int, isrc: str | None = None) -> MagicMock:
     """Return a minimal Track-like mock that passes isinstance(x, Track)."""
@@ -37,11 +33,6 @@ def _make_track(track_id: int, isrc: str | None = None) -> MagicMock:
     track.isrc = isrc
     track.name = f"Track {track_id}"
     return track
-
-
-# ---------------------------------------------------------------------------
-# LibraryDB.primary_path_for_isrc
-# ---------------------------------------------------------------------------
 
 
 class TestLibraryDbPrimaryPath:
@@ -98,11 +89,6 @@ class TestLibraryDbPrimaryPath:
         db2.close()
 
 
-# ---------------------------------------------------------------------------
-# DownloadSummary with COPIED
-# ---------------------------------------------------------------------------
-
-
 class TestDownloadSummaryWithCopied:
     def test_copied_increments_on_record(self):
         s = DownloadSummary()
@@ -127,24 +113,10 @@ class TestDownloadSummaryWithCopied:
         assert s.failed == 0
 
 
-# ---------------------------------------------------------------------------
-# duplicate_action config field
-# ---------------------------------------------------------------------------
-
-
 class TestDuplicateActionConfig:
-    def test_field_exists_in_cfg_settings(self):
-        cfg = CfgSettings()
-        assert hasattr(cfg, "duplicate_action")
-
     def test_default_value_is_copy(self):
         cfg = CfgSettings()
         assert cfg.duplicate_action == "copy"
-
-
-# ---------------------------------------------------------------------------
-# _preflight_isrc_scan
-# ---------------------------------------------------------------------------
 
 
 def _make_download_obj(tmp_path, isrc_data: dict[str, str], duplicate_action: str = "skip"):
@@ -311,11 +283,6 @@ class TestPreflightIsrcScan:
             [track], checkpoint=checkpoint, file_template="{track_title}"
         )
         assert missing == {"7": "skip"}
-
-
-# ---------------------------------------------------------------------------
-# item() copy action
-# ---------------------------------------------------------------------------
 
 
 class TestItemCopyAction:

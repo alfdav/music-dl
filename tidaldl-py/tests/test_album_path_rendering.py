@@ -64,8 +64,6 @@ def test_single_disc_album_omits_empty_cd_segment():
     path = format_path_media(_DEFAULT_ALBUM, track)
 
     assert path == "Leonard Cohen/You Want It Darker/If I Didn't Have Your Love"
-    assert "/_/" not in f"/{path}/"
-    assert path.split("/")[2] != "_"
 
 
 def test_multi_disc_album_keeps_cd_segment():
@@ -92,7 +90,6 @@ def test_capped_quality_label_is_lossless_not_underscore():
     path = format_path_media(_QUALITY_ALBUM, track)
 
     assert path == "Leonard Cohen/You Want It Darker/LOSSLESS/If I Didn't Have Your Love"
-    assert "/_/" not in f"/{path}/"
 
 
 def test_empty_quality_label_collapses_instead_of_underscore():
@@ -105,7 +102,6 @@ def test_empty_quality_label_collapses_instead_of_underscore():
     path = format_path_media(_QUALITY_ALBUM, track)
 
     assert path == "Leonard Cohen/You Want It Darker/If I Didn't Have Your Love"
-    assert "/_/" not in f"/{path}/"
 
 
 def _download_for_legacy_placeholder(tmp_path: Path):

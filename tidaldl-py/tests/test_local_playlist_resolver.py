@@ -2,8 +2,6 @@
 
 from pathlib import Path
 
-import pytest
-
 from tidal_dl.helper.local_playlist_resolver import (
     parse_playlist_file,
     resolve_playlist_name,
@@ -11,8 +9,6 @@ from tidal_dl.helper.local_playlist_resolver import (
 
 
 class TestParsePlaylistFile:
-    """parse_playlist_file tests."""
-
     def test_m3u_returns_tracks_in_order(self, tmp_path: Path):
         """R5: .m3u file returns tracks in order."""
         playlist = tmp_path / "chill.m3u"
@@ -60,8 +56,6 @@ class TestParsePlaylistFile:
 
 
 class TestResolvePlaylistName:
-    """resolve_playlist_name tests."""
-
     def test_matching_m3u(self, tmp_path: Path):
         """R5: .m3u file matched case-insensitively."""
         (tmp_path / "Chill Vibes.m3u").write_text("/music/a.flac\n")

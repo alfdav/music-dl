@@ -44,9 +44,6 @@ def _library_identity(
         from tidal_dl.gui.services.db import library_db
 
         db = library_db()
-    except Exception:  # noqa: BLE001
-        return None, resolved_isrc, title, artist
-    try:
         row = db.get(path) if path else None
         if row:
             resolved_isrc = resolved_isrc or (row.get("isrc") or "").strip().upper() or None
@@ -67,9 +64,7 @@ def _tidal_session_state() -> tuple[object | None, bool]:
 
         tidal = get_tidal_instance()
         status = _local_auth_status(tidal)
-        if status.get("logged_in"):
-            return tidal.session, True
-        return tidal.session, False
+        return tidal.session, bool(status.get("logged_in"))
     except Exception:  # noqa: BLE001
         return None, False
 

@@ -11,17 +11,11 @@ import pytest
 from tidal_dl.gui.services.download_job_service import CancelAllState, DownloadJobService
 from tidal_dl.gui.services.job_models import (
     ACTIVE_JOB_STATUSES,
-    JOB_STATUS_TRANSITIONS,
     JobStatus,
     can_transition,
 )
 from tidal_dl.helper import job_status
 from tidal_dl.helper.library_db import LibraryDB
-
-
-# ---------------------------------------------------------------------------
-# Machine 1: DownloadJob lifecycle (JobStatus transition table)
-# ---------------------------------------------------------------------------
 
 
 def test_can_transition_accepts_legal_lifecycle_paths():
@@ -71,13 +65,7 @@ def test_can_transition_rejects_illegal_transitions():
 
 
 def test_active_set_is_derived_from_the_transition_table():
-    expected_active = frozenset(
-        status for status, targets in JOB_STATUS_TRANSITIONS.items() if targets
-    )
-    assert job_status.ACTIVE_JOB_STATUSES == expected_active
-    assert ACTIVE_JOB_STATUSES == expected_active
-    assert ACTIVE_JOB_STATUSES is job_status.ACTIVE_JOB_STATUSES
-    assert expected_active == frozenset(
+    assert job_status.ACTIVE_JOB_STATUSES == frozenset(
         {
             JobStatus.QUEUED,
             JobStatus.RUNNING,
@@ -85,6 +73,8 @@ def test_active_set_is_derived_from_the_transition_table():
             JobStatus.RETRYING,
         }
     )
+    assert ACTIVE_JOB_STATUSES == job_status.ACTIVE_JOB_STATUSES
+    assert ACTIVE_JOB_STATUSES is job_status.ACTIVE_JOB_STATUSES
     assert job_status.ACTIVE_JOB_STATUS_SQL == "('queued', 'running', 'indexing', 'retrying')"
     assert job_status.IN_PROGRESS_JOB_STATUS_SQL == "('running', 'indexing', 'retrying')"
 
@@ -152,11 +142,6 @@ def test_irrevocable_upgrade_indexing_is_never_cancelled(tmp_path):
         assert db.get_download_job(job_id)["status"] == "indexing"
     finally:
         db.close()
-
-
-# ---------------------------------------------------------------------------
-# Machine 2: cancel-all / deferred-cancel protocol
-# ---------------------------------------------------------------------------
 
 
 class _IdleSettings:

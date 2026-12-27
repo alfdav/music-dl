@@ -134,7 +134,6 @@ def test_representation_id_from_track_manifests_is_hires():
 def test_catalog_tags_and_audio_quality_disagree_on_hires():
     """Listing metadata uses HIRES_LOSSLESS tags; audioQuality stays LOSSLESS."""
     assert tidal_offers_hires(_CATALOG_TAGS, None) is True
-    assert _CATALOG_AUDIO_QUALITY == "LOSSLESS"
     assert tidal_offers_hires(["LOSSLESS"], ["FLAC"]) is False
     assert tidal_offers_hires(["LOSSLESS"], _MANIFEST_FORMATS) is True
 
@@ -355,17 +354,7 @@ def test_listed_hires_without_flac_hires_capability_keeps_cd(tmp_path):
     oauth_stream = _oauth_cd_stream()
     track = _listed_hires_track(oauth_stream)
     subject, hifi_calls = _download_stream_subject()
-    subject.tidal.hifi_client = type(
-        "DeadHiFi",
-        (),
-        {
-            "track_stream": staticmethod(
-                lambda *_args, **_kwargs: (_ for _ in ()).throw(
-                    requests.RequestException("No live Hi-Fi API instances available.")
-                )
-            )
-        },
-    )()
+    subject.tidal.hifi_client = _dead_hifi()
     subject._track_manifest_formats = lambda _media, **_kwargs: ["FLAC"]
 
     manifest, extension, _extract, media_stream = subject._get_stream_info(track)
@@ -450,17 +439,7 @@ def test_listed_hires_with_flac_hires_capability_still_fail_closed_without_unenc
     oauth_stream = _oauth_cd_stream()
     track = _listed_hires_track(oauth_stream)
     subject, _calls = _download_stream_subject()
-    subject.tidal.hifi_client = type(
-        "DeadHiFi",
-        (),
-        {
-            "track_stream": staticmethod(
-                lambda *_args, **_kwargs: (_ for _ in ()).throw(
-                    requests.RequestException("No live Hi-Fi API instances available.")
-                )
-            )
-        },
-    )()
+    subject.tidal.hifi_client = _dead_hifi()
     subject._track_manifest_formats = lambda _media, **_kwargs: list(_MANIFEST_FORMATS)
 
     with pytest.raises(QualityMismatchError, match="FLAC_HIRES"):
@@ -474,17 +453,7 @@ def test_listed_hires_empty_manifest_formats_still_fail_closed():
     oauth_stream = _oauth_cd_stream()
     track = _listed_hires_track(oauth_stream)
     subject, _calls = _download_stream_subject()
-    subject.tidal.hifi_client = type(
-        "DeadHiFi",
-        (),
-        {
-            "track_stream": staticmethod(
-                lambda *_args, **_kwargs: (_ for _ in ()).throw(
-                    requests.RequestException("No live Hi-Fi API instances available.")
-                )
-            )
-        },
-    )()
+    subject.tidal.hifi_client = _dead_hifi()
     subject._track_manifest_formats = lambda _media, **_kwargs: []
 
     with pytest.raises(QualityMismatchError, match="listed Hi-Res"):
@@ -514,11 +483,8 @@ def test_hifi_primary_cd_with_flac_hires_fail_closes():
         subject._get_stream_info(_listed_hires_track(_oauth_cd_stream()))
 
 
-def _dead_hifi_subject():
-    from tests.test_hires_flac_quality import _download_stream_subject
-
-    subject, _calls = _download_stream_subject()
-    subject.tidal.hifi_client = type(
+def _dead_hifi():
+    return type(
         "DeadHiFi",
         (),
         {
@@ -529,6 +495,13 @@ def _dead_hifi_subject():
             )
         },
     )()
+
+
+def _dead_hifi_subject():
+    from tests.test_hires_flac_quality import _download_stream_subject
+
+    subject, _calls = _download_stream_subject()
+    subject.tidal.hifi_client = _dead_hifi()
     subject._track_manifest_formats = lambda _media, **_kwargs: list(_MANIFEST_FORMATS)
     warnings: list[str] = []
     subject.fn_logger = type(

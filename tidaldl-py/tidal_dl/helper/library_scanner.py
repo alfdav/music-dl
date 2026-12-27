@@ -358,9 +358,6 @@ def drop_stale_library_rows(
     """
     if not roots:
         return 0
-    # Absorb flaky NAS is_dir() so library/search/Recents cannot 500.
-    for root in roots:
-        _root_is_dir(root)
     known = list(library_db.known_paths())
     if not known:
         return 0
@@ -371,14 +368,6 @@ def drop_stale_library_rows(
         for path in unrooted:
             library_db.remove(path)
     return len(unrooted)
-
-
-def _root_is_dir(root: pathlib.Path) -> bool:
-    """Return whether *root* exists as a directory. OSError means unmounted."""
-    try:
-        return pathlib.Path(root).expanduser().is_dir()
-    except OSError:
-        return False
 
 
 def _is_mass_drop(count: int, known_n: int) -> bool:

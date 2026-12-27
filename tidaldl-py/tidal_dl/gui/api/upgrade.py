@@ -124,9 +124,6 @@ def _tracks_for_isrc(db: Any, isrc: str) -> list[dict]:
 router = APIRouter()
 logger = logging.getLogger("music-dl.upgrade")
 
-# ---------------------------------------------------------------------------
-# Module-level state for bulk scan SSE
-# ---------------------------------------------------------------------------
 _scan_state: dict[str, Any] = {
     "running": False,
     "cancel": None,
@@ -177,11 +174,6 @@ def _finish_scan(status: str, event: dict, **fields: Any) -> None:
     with _scan_lock:
         _scan_state.update(status=status, running=False, cancel=None, **fields)
     _scan_broadcast(event)
-
-
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
 
 
 def _probe_tidal_isrc(
@@ -308,11 +300,6 @@ def _probe_tidal_meta(
         return None
 
 
-# ---------------------------------------------------------------------------
-# Pydantic models
-# ---------------------------------------------------------------------------
-
-
 class ProbeRequest(BaseModel):
     isrcs: list[str]
     force: bool = False
@@ -336,11 +323,6 @@ class UpgradeStartItem(BaseModel):
 class UpgradeStartRequest(BaseModel):
     track_paths: list[str] = []  # Simple paths (resolved via ISRC → probe)
     tracks: list[UpgradeStartItem] = []  # Rich items with optional tidal_track_id
-
-
-# ---------------------------------------------------------------------------
-# Endpoints
-# ---------------------------------------------------------------------------
 
 
 @router.post("/upgrade/probe")
@@ -377,8 +359,8 @@ def probe_isrcs(req: ProbeRequest) -> dict:
         # an implicit write from set_probe() would hold the library lock until commit.
         db.release_transaction()
 
-        # Probe Tidal for cache misses (0.5 req/sec)
-        # NOTE: This blocks the worker thread for up to 2s × len(misses).
+        # Probe Tidal for cache misses (1s sleep between requests).
+        # NOTE: This blocks the worker thread for up to 1s × len(misses).
         # Acceptable because sync handlers run in uvicorn's threadpool, not event loop.
         pending: list[tuple[str, int, str]] = []
         for i, isrc in enumerate(misses):
@@ -558,6 +540,13 @@ def start_upgrade(req: UpgradeStartRequest, request: Request) -> dict:
                     errors.append(f"Uncertain identity: {path}")
                     skipped += 1
                     continue
+                # Same identity guard as the ISRC path below: a colliding
+                # ISRC means the local identity itself is ambiguous.
+                row_isrc = (row.get("isrc") or "").strip().upper()
+                if row_isrc and row_isrc in colliding_isrcs:
+                    errors.append(f"Uncertain identity: {path}")
+                    skipped += 1
+                    continue
                 track_ids.append(direct_tid)
                 upgrade_map[direct_tid] = path
                 isrc = row.get("isrc")
@@ -618,10 +607,6 @@ def start_upgrade(req: UpgradeStartRequest, request: Request) -> dict:
         "errors": errors,
     }
 
-# ---------------------------------------------------------------------------
-# Bulk scan SSE
-# ---------------------------------------------------------------------------
-
 
 @router.get("/upgrade/scan")
 async def scan_sse(request: Request) -> StreamingResponse:
@@ -633,8 +618,6 @@ async def scan_sse(request: Request) -> StreamingResponse:
         # If scan already finished (complete/error/cancelled), return cached terminal event
         if not _scan_state["running"] and _scan_state["status"] in ("complete", "error", "cancelled"):
             terminal = _scan_state.copy()
-            terminal.pop("cancel", None)
-            terminal.pop("running", None)
 
             async def cached_stream():
                 if terminal["status"] == "complete":
@@ -646,7 +629,6 @@ async def scan_sse(request: Request) -> StreamingResponse:
 
             return StreamingResponse(cached_stream(), media_type="text/event-stream")
 
-        # Start scan if not already running
         if not _scan_state["running"]:
             cancel_event = threading.Event()
             _scan_state.update(
@@ -683,6 +665,24 @@ async def scan_sse(request: Request) -> StreamingResponse:
     return StreamingResponse(event_stream(), media_type="text/event-stream")
 
 
+def _upgrade_result_row(t: dict, probe: dict, isrc: str) -> dict:
+    """One upgradeable row, shared by live scans and the post-restart rebuild."""
+    return {
+        "path": t["path"],
+        "title": t.get("title", ""),
+        "artist": t.get("artist", ""),
+        "album": t.get("album", ""),
+        "current_quality": local_quality_label(
+            t.get("quality"), t.get("format"), t.get("codec")
+        ),
+        "current_format": t.get("format", ""),
+        "current_codec": t.get("codec", ""),
+        "available_quality": probe["max_quality"],
+        "isrc": isrc,
+        "tidal_track_id": probe["tidal_track_id"],
+    }
+
+
 def _start_bulk_scan(cancel_event: threading.Event) -> None:
     """Background thread: scan all local tracks for upgrade candidates."""
     from tidal_dl.config import Settings, Tidal
@@ -694,7 +694,6 @@ def _start_bulk_scan(cancel_event: threading.Event) -> None:
         target_quality = getattr(settings.data, "upgrade_target_quality", "HI_RES_LOSSLESS")
         target_rank = TIER_RANK.get(target_quality, 4)
 
-        # Verify Tidal login
         from tidal_dl.gui.api.settings import ensure_tidal_logged_in
 
         tidal = Tidal()
@@ -821,27 +820,15 @@ def _start_bulk_scan(cancel_event: threading.Event) -> None:
                     )
                     return
 
-            # Check if upgradeable
-            if probe.get("tidal_track_id") and probe.get("max_quality"):
+            # Check if upgradeable — never for colliding ISRCs: their identity
+            # is ambiguous, and scan_status filters them out the same way.
+            if not isrc_collides and probe.get("tidal_track_id") and probe.get("max_quality"):
                 probed_rank = TIER_RANK.get(probe["max_quality"], 0)
                 local_rank = _tier_rank_for_quality(
                     t.get("quality"), t.get("format"), t.get("codec")
                 )
                 if _is_quality_upgrade(local_rank, probed_rank):
-                    upgradeable_results.append({
-                        "path": t["path"],
-                        "title": t.get("title", ""),
-                        "artist": t.get("artist", ""),
-                        "album": t.get("album", ""),
-                        "current_quality": local_quality_label(
-                            t.get("quality"), t.get("format"), t.get("codec")
-                        ),
-                        "current_format": t.get("format", ""),
-                        "current_codec": t.get("codec", ""),
-                        "available_quality": probe["max_quality"],
-                        "isrc": isrc,
-                        "tidal_track_id": probe["tidal_track_id"],
-                    })
+                    upgradeable_results.append(_upgrade_result_row(t, probe, isrc))
 
             checked += 1
 
@@ -920,20 +907,7 @@ def _rebuild_results_from_db() -> list[dict]:
                 t.get("quality"), t.get("format"), t.get("codec")
             )
             if _is_quality_upgrade(local_rank, probed_rank):
-                results.append({
-                    "path": t["path"],
-                    "title": t.get("title", ""),
-                    "artist": t.get("artist", ""),
-                    "album": t.get("album", ""),
-                    "current_quality": local_quality_label(
-                        t.get("quality"), t.get("format"), t.get("codec")
-                    ),
-                    "current_format": t.get("format", ""),
-                    "current_codec": t.get("codec", ""),
-                    "available_quality": probe["max_quality"],
-                    "isrc": isrc,
-                    "tidal_track_id": probe["tidal_track_id"],
-                })
+                results.append(_upgrade_result_row(t, probe, isrc))
         return results
     finally:
         db.release_transaction()

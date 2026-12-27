@@ -91,6 +91,20 @@ def _write_bot_config(tmp_path: Path, monkeypatch) -> Path:
     return bot_root
 
 
+class _FakeProcess:
+    """Popen stub that reports running until ``wait`` flips ``stopped``."""
+
+    pid = 4321
+    stopped = False
+
+    def poll(self):
+        return 0 if self.stopped else None
+
+    def wait(self, timeout=None):
+        self.stopped = True
+        return 0
+
+
 def _write_env(path: Path, *, app_id: str, guild_id: str, channel_id: str, user_id: str) -> None:
     path.write_text(
         "\n".join(
@@ -397,16 +411,10 @@ def test_bot_control_start_launches_bun_from_configured_bot_root(
 
     launched = {}
 
-    class FakeProcess:
-        pid = 4321
-
-        def poll(self):
-            return None
-
     def fake_popen(cmd, **kwargs):
         launched["cmd"] = cmd
         launched["kwargs"] = kwargs
-        return FakeProcess()
+        return _FakeProcess()
 
     monkeypatch.setattr(bot_control.shutil, "which", lambda name: "/usr/bin/bun" if name == "bun" else None)
     monkeypatch.setattr(bot_control.subprocess, "Popen", fake_popen)
@@ -456,16 +464,10 @@ def test_bot_control_start_replaces_stale_recorded_pid(
 
     launched = {}
 
-    class FakeProcess:
-        pid = 4321
-
-        def poll(self):
-            return None
-
     def fake_popen(cmd, **kwargs):
         launched["cmd"] = cmd
         launched["kwargs"] = kwargs
-        return FakeProcess()
+        return _FakeProcess()
 
     monkeypatch.setattr(bot_control.shutil, "which", lambda name: "/usr/bin/bun" if name == "bun" else None)
     monkeypatch.setattr(bot_control.subprocess, "Popen", fake_popen)
@@ -492,18 +494,7 @@ def test_bot_control_lifespan_starts_and_stops_configured_bot(
 
     killed = []
 
-    class FakeProcess:
-        pid = 4321
-        stopped = False
-
-        def poll(self):
-            return 0 if self.stopped else None
-
-        def wait(self, timeout=None):
-            self.stopped = True
-            return 0
-
-    proc = FakeProcess()
+    proc = _FakeProcess()
 
     def fake_popen(cmd, **kwargs):
         return proc
@@ -548,16 +539,10 @@ def test_status_during_pid_publish_does_not_forget_the_bot(
     from tidal_dl.gui import create_app
     from tidal_dl.gui.api import bot_control
 
-    class FakeProcess:
-        pid = 4321
-
-        def poll(self):
-            return None
-
     monkeypatch.setattr(
         bot_control.shutil, "which", lambda name: "/usr/bin/bun" if name == "bun" else None
     )
-    monkeypatch.setattr(bot_control.subprocess, "Popen", lambda cmd, **kwargs: FakeProcess())
+    monkeypatch.setattr(bot_control.subprocess, "Popen", lambda cmd, **kwargs: _FakeProcess())
 
     pid_written = threading.Event()
     release_publish = threading.Event()
@@ -618,18 +603,7 @@ def test_bot_control_stop_terminates_running_bot(tmp_path: Path, monkeypatch) ->
 
     killed = []
 
-    class FakeProcess:
-        pid = 4321
-        stopped = False
-
-        def poll(self):
-            return 0 if self.stopped else None
-
-        def wait(self, timeout=None):
-            self.stopped = True
-            return 0
-
-    proc = FakeProcess()
+    proc = _FakeProcess()
     monkeypatch.setattr(bot_control.os, "killpg", lambda pid, sig: killed.append((pid, sig)))
 
     app, client = _client()
@@ -650,17 +624,9 @@ def test_bot_control_restart_stops_then_starts_bot(tmp_path: Path, monkeypatch) 
     killed = []
     launched = []
 
-    class FakeProcess:
+    class FakeProcess(_FakeProcess):
         def __init__(self, pid):
             self.pid = pid
-            self.stopped = False
-
-        def poll(self):
-            return 0 if self.stopped else None
-
-        def wait(self, timeout=None):
-            self.stopped = True
-            return 0
 
     old_proc = FakeProcess(4321)
 

@@ -35,7 +35,6 @@ from tidal_dl.helper.library_index import (
 )
 from tidal_dl.helper.library_scanner import (
     LIBRARY_AUDIO_EXTENSIONS,
-    _raw_tag,  # noqa: F401 - compatibility re-export for tests
 )
 from tidal_dl.helper.path import path_config_base
 from tidal_dl.helper.release_gallery import (
@@ -64,11 +63,6 @@ def _index_for(request: Request | None) -> LibraryIndex:
     app = getattr(request, "app", None) if request is not None else None
     index = getattr(getattr(app, "state", None), "library_index", None) if app else None
     return index if index is not None else default_index
-
-
-def get_download_path() -> str:
-    settings = Settings()
-    return settings.data.download_base_path
 
 
 def _lexically_under_roots(path_str: str, allowed_dirs: list[str]) -> str | None:
@@ -547,17 +541,24 @@ def _art_cache_key(path: str) -> str:
     return hashlib.md5(path.encode()).hexdigest() + ".jpg"
 
 
+def _sniff_image_mime(head: bytes) -> str:
+    """Media type from the first bytes of an image, for cache hits."""
+    if head.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if head.startswith((b"GIF87a", b"GIF89a")):
+        return "image/gif"
+    if head.startswith(b"RIFF") and head[8:12] == b"WEBP":
+        return "image/webp"
+    return "image/jpeg"
+
+
 def library_art(path: str = Query(..., description="Absolute path to audio file")):
     """Extract and serve embedded album art from a local audio file. Disk-cached."""
-    from fastapi import HTTPException
     from fastapi.responses import FileResponse, Response
 
     from tidal_dl.gui.security import resolve_local_audio_path
 
-    settings = Settings()
-    allowed = [str(Path(settings.data.download_base_path).expanduser())]
-    if settings.data.scan_paths:
-        allowed.extend(str(Path(p.strip()).expanduser()) for p in settings.data.scan_paths.split(",") if p.strip())
+    allowed = [str(root) for root in configured_music_roots(Settings)]
 
     if _library_path_storage_offline(path, allowed):
         return Response(content=_NO_ART_PNG, media_type="image/png")
@@ -576,37 +577,35 @@ def library_art(path: str = Query(..., description="Absolute path to audio file"
         raise HTTPException(status_code=403, detail="Access denied")
     validated = resolution.path
 
+    def _mark_art(available: bool) -> None:
+        db = library_db()
+        row = db.get(path)
+        if row and row.get("art_available") is None:
+            db.set_art_available(row["path"], available)
+
     # Check disk cache only after the requested audio path is authorized.
     cache_dir = _art_cache_dir()
     cache_file = cache_dir / _art_cache_key(path)
     if cache_file.is_file():
-        db = library_db()
-        row = db.get(path)
-        if row and row.get("art_available") is None:
-            db.set_art_available(row["path"], True)
+        _mark_art(True)
+        with cache_file.open("rb") as cached:
+            cache_mime = _sniff_image_mime(cached.read(16))
         return FileResponse(
-            cache_file, media_type="image/jpeg",
+            cache_file, media_type=cache_mime,
             headers={"Cache-Control": "public, max-age=86400"},
         )
 
     art_data, art_mime = _read_local_art_bytes(validated)
 
-    # Write to disk cache and return
     if art_data:
         cache_file.write_bytes(art_data)
-        db = library_db()
-        row = db.get(path)
-        if row and row.get("art_available") is None:
-            db.set_art_available(row["path"], True)
+        _mark_art(True)
         return Response(
             content=art_data, media_type=art_mime,
             headers={"Cache-Control": "public, max-age=86400"},
         )
 
-    db = library_db()
-    row = db.get(path)
-    if row and row.get("art_available") is None:
-        db.set_art_available(row["path"], False)
+    _mark_art(False)
     return Response(content=_NO_ART_PNG, media_type="image/png")
 
 

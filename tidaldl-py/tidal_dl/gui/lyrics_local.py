@@ -199,7 +199,7 @@ def normalize_synced_lines(lines: list[dict], duration_ms: int | None) -> list[d
 def _duration_ms(audio) -> int | None:
     try:
         length = float(audio.info.length)
-    except Exception:
+    except Exception:  # noqa: BLE001
         return None
     duration_ms = int(length * 1000)
     return duration_ms if duration_ms > 0 else None
@@ -252,27 +252,20 @@ def _embedded_candidates(audio_path: Path, audio) -> tuple[list[dict], str]:
     if suffix == ".mp3":
         return [], _cleanup_unsynced_text(_read_mp3_uslt(tags))
 
-    if suffix == ".m4a":
-        lyric_text = _first_non_empty_text(tags.get("©lyr"))
+    if suffix in (".m4a", ".flac"):
+        lyric_tag, unsynced_tag = (
+            ("©lyr", "----:com.apple.iTunes:UNSYNCEDLYRICS")
+            if suffix == ".m4a"
+            else ("LYRICS", "UNSYNCEDLYRICS")
+        )
+        lyric_text = _first_non_empty_text(tags.get(lyric_tag))
         if lyric_text and _TIMESTAMP_RE.search(lyric_text):
             return parse_lrc_text(lyric_text)[0], ""
         if lyric_text:
             unsynced = _cleanup_unsynced_text(lyric_text)
             if unsynced:
                 return [], unsynced
-        unsynced_atom = _cleanup_unsynced_text(_first_non_empty_text(tags.get("----:com.apple.iTunes:UNSYNCEDLYRICS")))
-        return [], unsynced_atom
-
-    if suffix == ".flac":
-        lyric_text = _first_non_empty_text(tags.get("LYRICS"))
-        if lyric_text and _TIMESTAMP_RE.search(lyric_text):
-            return parse_lrc_text(lyric_text)[0], ""
-        if lyric_text:
-            unsynced = _cleanup_unsynced_text(lyric_text)
-            if unsynced:
-                return [], unsynced
-        unsynced_tag = _cleanup_unsynced_text(_first_non_empty_text(tags.get("UNSYNCEDLYRICS")))
-        return [], unsynced_tag
+        return [], _cleanup_unsynced_text(_first_non_empty_text(tags.get(unsynced_tag)))
 
     return [], ""
 
@@ -282,7 +275,7 @@ def read_local_lyrics(audio_path: Path) -> dict:
     audio = None
     try:
         audio = MutagenFile(audio_path)
-    except Exception:
+    except Exception:  # noqa: BLE001
         audio = None
     duration_ms = _duration_ms(audio)
 
@@ -297,12 +290,12 @@ def read_local_lyrics(audio_path: Path) -> dict:
                 if sidecar_lines:
                     return _payload(audio_path, "synced", "lrc-synced", lines=sidecar_lines)
                 sidecar_unsynced = _cleanup_unsynced_text(sidecar_plain)
-        except Exception:
+        except Exception:  # noqa: BLE001
             sidecar_unsynced = ""
 
     try:
         embedded_raw_lines, embedded_unsynced = _embedded_candidates(audio_path, audio)
-    except Exception:
+    except Exception:  # noqa: BLE001
         embedded_raw_lines, embedded_unsynced = [], ""
     embedded_lines = normalize_synced_lines(embedded_raw_lines, duration_ms)
     if embedded_lines:

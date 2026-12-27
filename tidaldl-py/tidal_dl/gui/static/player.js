@@ -1,5 +1,7 @@
-// ---- PLAYER ----
 const audio = document.getElementById('audio');
+// Pending 'canplay' listener for the in-flight playTrack — removed when a
+// new track starts so a stale resume/record callback cannot fire for it.
+let _pendingCanPlay = null;
 
 // Kill any residual playback from browser cache/bfcache on page load
 audio.pause();
@@ -784,7 +786,6 @@ if (btnLyricsSync) {
   });
 }
 
-// ── Waveform visualization (no Web Audio API — audio path stays untouched) ──
 // Display peaks (~100) define the static bar shape.
 // Hires peaks (~10/sec) drive per-frame animation — bars pulse to the music
 // using pre-computed amplitude data, like a DAW waveform display.
@@ -1108,7 +1109,6 @@ function updatePlayerHeart() {
   _updateNowPlayingSourceChip(downloadTrack, audioSrc);
 }
 
-// ---- PLAY COUNT (30-second actual-playback threshold) ----
 let _playCountLogged = false;
 let _playCountElapsed = 0;       // seconds of real playback accumulated
 let _playCountLastTime = null;   // last audio.currentTime seen in timeupdate
@@ -1352,8 +1352,15 @@ function playTrack(track, startAt, source) {
     audio.src = '/api/playback/stream/' + track.id;
   }
 
-  // Wait for enough data before playing — prevents buffer underrun artifacts
-  audio.addEventListener('canplay', function _onReady() {
+  // Wait for enough data before playing — prevents buffer underrun artifacts.
+  // A rapid track switch can land here before the previous 'canplay' fired;
+  // drop that pending listener so it cannot resume/record the wrong track.
+  if (_pendingCanPlay) {
+    audio.removeEventListener('canplay', _pendingCanPlay);
+    _pendingCanPlay = null;
+  }
+  _pendingCanPlay = function _onReady() {
+    _pendingCanPlay = null;
     // Guard: if another tab sent 'pause' while we were loading, honour it
     if (!state.playing) { audio.muted = false; return; }
     if (resumeAt > 0) audio.currentTime = resumeAt;
@@ -1367,7 +1374,8 @@ function playTrack(track, startAt, source) {
       updatePlayButton();
       toast('Unable to play track', 'error');
     });
-  }, { once: true });
+  };
+  audio.addEventListener('canplay', _pendingCanPlay, { once: true });
   state.playing = true;
   if (localPath) _startStallWatch();
   updatePlayButton();
@@ -2325,7 +2333,6 @@ document.addEventListener('keydown', (e) => {
   }
 });
 
-// ---- STATUS LIGHTS ----
 function _renderAccountQualityChip(accountEl, quality) {
   while (accountEl.firstChild) accountEl.removeChild(accountEl.firstChild);
   if (!quality) {
@@ -3112,8 +3119,6 @@ document.addEventListener('click', (e) => {
   toggleQueue();
 });
 
-// ---- UPGRADE SCANNER ----
-
 async function renderUpgradeScanner(container) {
   const wrapper = h('div', { className: 'upgrade-scanner-view' });
   container.appendChild(wrapper);
@@ -3394,8 +3399,6 @@ function _renderScanResults(container, results, controlsEl, scanBtn) {
   });
 }
 
-// ---- SETUP WIZARD ----
-
 function _setupMustBlock(setupData) {
   return !setupData.scan_paths_configured;
 }
@@ -3614,10 +3617,6 @@ async function _checkErrorBanners() {
   }
 }
 
-// ---- INIT ----
-
-// ── Media Session API — OS media controls (headphones, lock screen, menu bar) ──
-
 function _updateMediaSession(track) {
   if (!('mediaSession' in navigator)) return;
   navigator.mediaSession.metadata = new MediaMetadata({
@@ -3661,8 +3660,6 @@ function _preloadNext() {
 
 // Trigger preload once we have enough of the current track
 audio.addEventListener('canplaythrough', () => _preloadNext());
-
-// ── Queue Persistence — survive page reloads ──
 
 function _savePlayerPrefs() {
   try {
@@ -3723,19 +3720,15 @@ function _restoreQueue() {
       state.queueOriginal = (data.queueOriginal && data.queueOriginal.length > 0) ? data.queueOriginal : data.queue.slice();
       state.queueIndex = typeof data.queueIndex === 'number' ? data.queueIndex : 0;
       state.queueSource = data.queueSource || 'other';
-      state.shuffle = !!data.shuffle;
-      state.repeat = data.repeat || 'off';
-      btnShuffle.classList.toggle('active', state.shuffle);
-      btnRepeat.classList.toggle('active', state.repeat !== 'off');
-      _updateRepeatIcon(btnRepeat);
+      // Shuffle/repeat are restored by _restorePlayerPrefs from the dedicated
+      // playerPrefs store. Restoring them here let a stale queue snapshot
+      // clobber the just-restored preferences.
       // Show now-playing info without auto-playing
       const current = state.queue[state.queueIndex];
       if (current) updateNowPlaying(current);
     }
   } catch (_) {}
 }
-
-// ── Resume Playback Position — pick up where you left off ──
 
 function _savePosition() {
   const current = state.queue[state.queueIndex];
@@ -3784,8 +3777,6 @@ audio.addEventListener('pause', _savePosition);
 audio.addEventListener('pause', _saveQueue);
 window.addEventListener('beforeunload', () => { _savePosition(); _saveQueue(); });
 
-// ── Loading / Buffer Indicator ──
-
 audio.addEventListener('waiting', () => {
   progressBar.classList.add('buffering');
 });
@@ -3795,8 +3786,6 @@ audio.addEventListener('canplay', () => {
 audio.addEventListener('playing', () => {
   progressBar.classList.remove('buffering');
 });
-
-// ── Sleep Timer ──
 
 let _sleepTimerId = null;
 let _sleepEnd = null;
@@ -3836,8 +3825,6 @@ btnSleep.addEventListener('click', () => {
   toast('Sleep in ' + mins + ' minutes');
 });
 
-// ── Sidecar / Server lifecycle ────────────────────────────────────────────────
-
 const _sidecar = { status: 'unknown', pollTimer: null, reloadTimer: null, el: null };
 
 function _pollSidecarHealth() {
@@ -3847,8 +3834,8 @@ function _pollSidecarHealth() {
     .catch(() => { _setSidecarStatus('stopped'); });
 }
 
-function _setSidecarStatus(status) {
-  const changed = _sidecar.status !== status;
+function _setSidecarStatus(status, { force = false } = {}) {
+  const changed = force || _sidecar.status !== status;
   _sidecar.status = status;
   if (changed && _sidecar.el) _renderSidecarSection(_sidecar.el);
 }
@@ -3959,7 +3946,10 @@ function _sidecarWaitThenReload() {
   const poll = () => {
     if (Date.now() - start > maxWait) {
       _sidecar.reloadTimer = null;
-      _setSidecarStatus('stopped');
+      // Force a re-render: the status may already be 'stopped' (set when the
+      // restart was requested), and skipping the render would leave the
+      // Start button disabled with no way to recover.
+      _setSidecarStatus('stopped', { force: true });
       toast('Server did not come back within 30 seconds', 'error');
       return;
     }
@@ -3972,8 +3962,6 @@ function _sidecarWaitThenReload() {
   // Wait a beat for the old server to finish dying
   _sidecar.reloadTimer = setTimeout(poll, 1000);
 }
-
-// ── Updater ──────────────────────────────────────────────────────────────────
 
 const _updater = { state: null, settingsEl: null, webUpdate: null, laterVersion: null, toastEl: null };
 

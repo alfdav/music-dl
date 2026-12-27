@@ -34,9 +34,6 @@ def _make_library_db(known_isrcs: set[str]) -> MagicMock:
     return db
 
 
-# --- _sync_diff_playlists tests ---
-
-
 def test_diff_finds_missing_tracks():
     playlist = FakePlaylist(
         name="Chill",
@@ -101,9 +98,6 @@ def test_diff_paginates_large_playlist():
     assert result[0]["missing"] == 150
 
 
-# --- _sync_print_summary tests ---
-
-
 def test_summary_table_renders():
     diff = [
         {"name": "Chill", "total": 42, "local": 38, "missing": 4, "share_url": ""},
@@ -119,9 +113,6 @@ def test_summary_table_renders():
     assert "42" in output
     assert "4" in output
     assert "Done" in output
-
-
-# --- _sync_prompt_playlists tests ---
 
 
 def test_prompt_yes_selects_playlist():

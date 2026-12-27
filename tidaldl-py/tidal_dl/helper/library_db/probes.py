@@ -71,13 +71,16 @@ class ProbesMixin:
         )
 
     def upgradeable_tracks(self) -> list[dict]:
-        """Return all local tracks with a non-empty ISRC.
+        """Return all live local tracks with a non-empty ISRC.
 
         Tier filtering is done in Python since quality strings are heterogeneous.
+        `missing_since IS NULL` matches all_tracks: files already flagged as
+        missing must not come back as upgradeable after a restart.
         """
         assert self._conn
         rows = self._conn.execute(
-            "SELECT * FROM scanned WHERE isrc IS NOT NULL AND isrc != '' AND status != 'unreadable'"
+            "SELECT * FROM scanned WHERE isrc IS NOT NULL AND isrc != '' "
+            "AND status != 'unreadable' AND missing_since IS NULL"
         ).fetchall()
         return [dict(r) for r in rows]
 

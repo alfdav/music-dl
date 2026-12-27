@@ -18,11 +18,15 @@ def track_file_is_in_output(
     prepare = getattr(downloader, "_prepare_file_paths_and_skip_logic", None)
     if not callable(prepare):
         return False
+    # Use the configured quality so the extension guess matches the real
+    # download (None falls back to lossless/FLAC and misses e.g. .m4a).
+    quality = getattr(getattr(downloader, "settings", None), "data", None)
+    quality = getattr(quality, "quality_audio", None)
     try:
         result = prepare(
             media,
             file_template or "{track_title}",
-            None,
+            quality,
             list_position,
             list_total,
             bypass_isrc=True,
@@ -47,11 +51,12 @@ def dest_already_present(
 ) -> bool:
     """True when a file exists at this job's dest (including legacy `_/`).
 
-    Presence is path-only. An ISRC or library row at another location must not
-    count as dest — playlists and mixes still copy into their own folder.
+    Presence follows the skip-file verdict from path preparation, so it is
+    gated by `skip_existing`. (The copy path itself re-checks and skips, so
+    a missed dest is still safe.) An ISRC or library row at another location
+    must not count as dest — playlists and mixes still copy into their own
+    folder.
     """
-    if getattr(downloader, "skip_existing", False) is not True:
-        return False
     prepare = getattr(downloader, "_prepare_file_paths_and_skip_logic", None)
     if not callable(prepare):
         return False
@@ -60,8 +65,9 @@ def dest_already_present(
         or getattr(getattr(downloader.settings, "data", None), "format_album", None)
         or "{track_title}"
     )
+    quality = getattr(getattr(downloader.settings, "data", None), "quality_audio", None)
     try:
-        result = prepare(media, template, None, list_position, list_total, bypass_isrc=True)
+        result = prepare(media, template, quality, list_position, list_total, bypass_isrc=True)
     except TypeError:
         return False
     if not isinstance(result, tuple) or len(result) < 3:

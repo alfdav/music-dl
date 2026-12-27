@@ -76,8 +76,15 @@ function loadShortcutHelpers() {
   return new Function(
     'h',
     'textEl',
-    `${block}\nreturn {\n  _normalizeShortcutPlatform,\n  _navigatorShortcutPlatform,\n  _resetShortcutPlatformCache,\n  _resolveShortcutPlatform,\n  _shortcutKeycaps,\n  _playbackShortcutRows,\n  _renderShortcutKeycaps,\n  _renderShortcutStrip,\n};`,
+    `${block}\nreturn {\n  _normalizeShortcutPlatform,\n  _navigatorShortcutPlatform,\n  _resolveShortcutPlatform,\n  _shortcutKeycaps,\n  _playbackShortcutRows,\n  _renderShortcutStrip,\n};`,
   )(h, textEl);
+}
+
+function cssRule(selector) {
+  const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const match = cssSource.match(new RegExp(`^${escaped}\\s*\\{([^}]*)\\}`, 'm'));
+  if (!match) throw new Error(`CSS rule not found: ${selector}`);
+  return match[1];
 }
 
 function rowByLabel(strip, label) {
@@ -101,7 +108,6 @@ describe('shortcut platform detection', () => {
 
   beforeEach(() => {
     helpers = loadShortcutHelpers();
-    helpers._resetShortcutPlatformCache();
   });
 
   test('normalizes Tauri and navigator platform strings', () => {
@@ -245,17 +251,18 @@ describe('shortcut display source', () => {
     expect(cssSource).toContain('grid-template-columns: repeat(3, minmax(0, 1fr))');
     expect(cssSource).toContain('grid-template-columns: repeat(6, minmax(0, 1fr))');
     expect(cssSource).toContain('@media (min-width: 1680px)');
-    expect(cssSource).toContain('.settings-shortcut-label');
-    expect(cssSource).toContain('white-space: nowrap');
-    expect(cssSource).toContain('text-overflow: ellipsis');
-    expect(cssSource).toContain('.shortcut-keycap');
-    expect(cssSource).toContain('.shortcut-keycap-symbol');
-    expect(cssSource).toMatch(/\.shortcut-keycap[\s\S]*color: var\(--text\)/);
-    expect(cssSource).toMatch(/\.shortcut-keycap[\s\S]*min-width: 28px/);
-    expect(cssSource).toMatch(/\.shortcut-keycap[\s\S]*height: 28px/);
-    expect(cssSource).toMatch(/\.shortcut-keycap-symbol[\s\S]*font-size: 15px/);
-    expect(cssSource).toMatch(/\.shortcut-keycap[\s\S]*box-shadow/);
-    expect(cssSource).toContain('prefers-reduced-motion');
+    const label = cssRule('.settings-shortcut-label');
+    expect(label).toContain('white-space: nowrap');
+    expect(label).toContain('text-overflow: ellipsis');
+    const keycap = cssRule('.shortcut-keycap');
+    expect(keycap).toContain('color: var(--text)');
+    expect(keycap).toContain('min-width: 28px');
+    expect(keycap).toContain('height: 28px');
+    expect(keycap).toContain('box-shadow');
+    expect(cssRule('.shortcut-keycap-symbol')).toContain('font-size: 15px');
+    expect(cssSource).toMatch(
+      /@media \(prefers-reduced-motion: reduce\)\s*\{\s*\.settings-shortcut-row\s*\{[^}]*transition: none/,
+    );
   });
 
   test('overlay keycaps do not share the shortcuts-card fill', () => {

@@ -141,30 +141,43 @@ class TestScanNewDownloadsSkipsTrash:
         assert not _descended_into_skipped(visited)
 
 
-def _download_fakes(tmp_path: Path, output_path: Path, *, on_item=None):
+def _download_fakes(
+    tmp_path: Path,
+    output_path: Path,
+    *,
+    on_item=None,
+    track_id=123,
+    track_name="Song",
+    settings_extra=None,
+    last_delivered_quality=None,
+):
     class FakeTrack:
-        id = 123
-        name = "Song"
-        full_name = "Song"
+        id = track_id
+        name = track_name
+        full_name = track_name
         duration = 1
         artists = ()
         album = None
 
     class FakeSession:
-        def track(self, track_id):
-            assert track_id == 123
+        def track(self, requested_id):
+            assert requested_id == track_id
             return FakeTrack()
 
     class FakeTidal:
         session = FakeSession()
 
+    settings_data = SimpleNamespace(
+        download_base_path=str(tmp_path / "music"),
+        skip_existing=True,
+        format_track="{track_title}",
+        quality_audio="LOSSLESS",
+    )
+    for key, value in (settings_extra or {}).items():
+        setattr(settings_data, key, value)
+
     class FakeSettings:
-        data = SimpleNamespace(
-            download_base_path=str(tmp_path / "music"),
-            skip_existing=True,
-            format_track="{track_title}",
-            quality_audio="LOSSLESS",
-        )
+        data = settings_data
 
     class FakeDownload:
         def __init__(self, **kwargs):
@@ -174,6 +187,9 @@ def _download_fakes(tmp_path: Path, output_path: Path, *, on_item=None):
             if on_item is not None:
                 on_item()
             return DownloadOutcome.DOWNLOADED, output_path
+
+    if last_delivered_quality is not None:
+        FakeDownload.last_delivered_quality = last_delivered_quality
 
     return FakeSettings, FakeTidal, FakeDownload
 
@@ -361,43 +377,19 @@ class TestScanPersistsAlbumArtist:
             )
         setup_db.close()
 
-        class FakeTrack:
-            id = 888
-            name = "Harbor Light"
-            full_name = "Harbor Light"
-            artists = ()
-            album = None
-
-        class FakeTidal:
-            class session:
-                @staticmethod
-                def track(_track_id):
-                    return FakeTrack()
-
-        class FakeSettings:
-            data = SimpleNamespace(
-                download_base_path=str(music_dir),
-                skip_existing=True,
-                format_track="{track_title}",
-                quality_audio="LOSSLESS",
-                download_delay=False,
-                downloads_concurrent_max=1,
-            )
-
-        class FakeDownload:
-            last_delivered_quality = "LOSSLESS"
-
-            def __init__(self, **_kwargs):
-                pass
-
-            def item(self, **_kwargs):
-                _write_tagged_flac(valid_file)
-                return DownloadOutcome.DOWNLOADED, valid_file
-
+        fakes = _download_fakes(
+            tmp_path,
+            valid_file,
+            track_id=888,
+            track_name="Harbor Light",
+            settings_extra={"download_delay": False, "downloads_concurrent_max": 1},
+            last_delivered_quality="LOSSLESS",
+            on_item=lambda: _write_tagged_flac(valid_file),
+        )
         service = DownloadJobService(
             db_path=db_path,
             autostart=False,
-            dependency_provider=lambda: (FakeSettings, FakeTidal, FakeDownload),
+            dependency_provider=lambda: fakes,
         )
         service.enqueue_download([888])
         job = service.claim_next_for_test()
@@ -598,8 +590,6 @@ def test_scan_new_downloads_and_library_route_metadata_parity(tmp_path):
 
 def test_flush_record_batch_rolls_back_atomically_on_failure(tmp_path):
     """Mid-batch DB error must roll back the entire batch with zero partial rows."""
-    import pytest
-
     from tidal_dl.helper.library_scanner import flush_record_batch
 
     db = LibraryDB(tmp_path / "rollback.db")

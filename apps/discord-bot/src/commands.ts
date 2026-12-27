@@ -17,7 +17,6 @@ import type { BotConfig } from "./config";
 import type { PostPanelOptions } from "./controller";
 import type { MusicDlClient, ResolveResult, ResolvedItem } from "./musicDlClient";
 import { MusicDlError } from "./musicDlClient";
-// re-exported to make MusicDlError available within this module
 import type { QueueState, RepeatMode } from "./queue";
 import type { VoiceManager, Playback } from "./player";
 import { ensureAuthorized } from "./auth";
@@ -92,9 +91,9 @@ const COMMAND_SPECS = [
   { name: "download", description: "Resolve and explicitly download", option: "query" },
 ] as const satisfies readonly CommandSpec[];
 
-function addQueryOption(builder: SlashCommandBuilder, description = QUERY_OPTION.description): void {
+function addQueryOption(builder: SlashCommandBuilder): void {
   builder.addStringOption((o) =>
-    o.setName(QUERY_OPTION.name).setDescription(description).setRequired(true),
+    o.setName(QUERY_OPTION.name).setDescription(QUERY_OPTION.description).setRequired(true),
   );
 }
 
@@ -288,11 +287,9 @@ async function handlePlay(
   try {
     result = await deps.client.resolve(query);
   } catch (error) {
-    const kind =
-      error instanceof MusicDlError && error.code === "unreachable"
-        ? ErrorKind.BackendUnavailable
-        : ErrorKind.ResolutionFailed;
-    await safeEdit(interaction, userMessage(kind));
+    // Backend/auth/parse failures are backend problems — don't tell the
+    // user their track was not found when the backend never answered.
+    await safeEdit(interaction, userMessage(classifyError(error)));
     return;
   }
 
@@ -504,15 +501,13 @@ async function handleDownload(
   try {
     result = await deps.client.resolve(query);
   } catch (error) {
-    const kind =
-      error instanceof MusicDlError && error.code === "unreachable"
-        ? ErrorKind.BackendUnavailable
-        : ErrorKind.ResolutionFailed;
-    await safeEdit(interaction, userMessage(kind));
+    // Backend/auth/parse failures are backend problems — don't tell the
+    // user their track was not found when the backend never answered.
+    await safeEdit(interaction, userMessage(classifyError(error)));
     return;
   }
 
-  // Codex-F-T2-002: do not silently pick choices[0] or items[0] when the
+  // Do not silently pick choices[0] or items[0] when the
   // resolve result is ambiguous or multi-item — the user would get a
   // download they didn't ask for. Require disambiguation for free-text
   // with multiple matches; iterate every track for a playlist.
@@ -681,6 +676,13 @@ async function pollDownload(
       }
     } catch (error) {
       deps.logger?.error("poll error:", (error as Error).message);
+      // Transient transport errors keep polling; permanent ones must not
+      // leave the channel stuck on the last status forever.
+      if (isTransientPollError(error)) continue;
+      await safeEdit(
+        interaction,
+        `Lost track of the download of **${itemTitle}** (status polling failed).`,
+      );
       return;
     }
   }

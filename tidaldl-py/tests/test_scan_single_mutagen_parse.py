@@ -1,4 +1,4 @@
-"""Scan parses each audio file once and reuses that parse for art detection."""
+"""Scan metadata reuse: FLAC parses once for metadata and art; MP3/MP4 art detection may fall back to a second raw parse."""
 
 from __future__ import annotations
 
@@ -82,9 +82,10 @@ def test_mp4_covr_art_detected_and_missing_art_false(tmp_path, monkeypatch):
     mp4.save()
     bare = _encode(tmp_path / "bare.m4a", ["-c:a", "aac", "-b:a", "128k"])
 
-    _count_mutagen_calls(monkeypatch)
+    calls = _count_mutagen_calls(monkeypatch)
     assert library_scanner.read_metadata(with_art)["art_available"] is True
     assert library_scanner.read_metadata(bare)["art_available"] is False
+    assert {call[0] for call in calls} == {str(with_art), str(bare)}
 
 
 def test_index_reuses_meta_art_without_reparsing(tmp_path, monkeypatch):
@@ -97,12 +98,13 @@ def test_index_reuses_meta_art_without_reparsing(tmp_path, monkeypatch):
     audio.add_picture(pic)
     audio.save()
 
-    _count_mutagen_calls(monkeypatch)
+    calls = _count_mutagen_calls(monkeypatch)
     meta = library_scanner.read_metadata(track)
 
     def fail_if_called(path):
         raise AssertionError("_has_local_art reparsed a file whose metadata was already read")
 
+    assert len(calls) == 1
     monkeypatch.setattr(library_index, "_has_local_art", fail_if_called)
     assert library_index._meta_art(meta, track) is True
 

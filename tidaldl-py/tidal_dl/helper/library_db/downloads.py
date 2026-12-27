@@ -150,7 +150,7 @@ class DownloadsMixin:
         return row["new_path"] if row and row["new_path"] else None
 
     def clear_download_history(self, status: str | None = None) -> int:
-        """Delete download history entries. If status is given, only delete that status."""
+        """Delete download history entries. If status is given, only delete that status ('error' also deletes 'unavailable')."""
         assert self._conn
         with self.write_transaction():
             if status == "error":
@@ -391,9 +391,6 @@ class DownloadsMixin:
                 return None
 
             job_id = row["id"]
-            if not self._guard_status_transition(job_id, JobStatus.RUNNING.value):
-                self._conn.rollback()
-                return None
             cur = self._conn.execute(
                 """UPDATE download_jobs
                    SET status = 'running', started_at = COALESCE(started_at, ?)
@@ -422,18 +419,6 @@ class DownloadsMixin:
                 (now,),
             )
             return int(cur.rowcount)
-
-    def has_active_download_job(self, track_id: int) -> bool:
-        """Return True if a track has active queued/running work."""
-        assert self._conn
-        row = self._conn.execute(
-            f"""SELECT 1 FROM download_jobs
-               WHERE track_id = ?
-                 AND status IN {ACTIVE_JOB_STATUS_SQL}
-               LIMIT 1""",
-            (track_id,),
-        ).fetchone()
-        return row is not None
 
     def active_download_job_count(self) -> int:
         """Return count of queued or in-progress jobs."""
@@ -609,11 +594,6 @@ class DownloadsMixin:
                    LIMIT 1"""
             ).fetchone()
         return row is not None
-
-    def download_queue_diagnostics(self, *, failed_since: float | None = None) -> dict:
-        """Queue evidence for diagnostics; see :func:`read_download_queue_diagnostics`."""
-        assert self._conn
-        return read_download_queue_diagnostics(self._conn, failed_since=failed_since)
 
     def download_jobs_snapshot(self) -> dict:
         """Return current running jobs and queued count for API snapshots."""

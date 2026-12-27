@@ -15,6 +15,22 @@ _FAILURE_INIT_LOCK = Lock()
 UNAVAILABLE_ON_TIDAL_REASON = "This item is not available for listening anymore on TIDAL."
 
 
+def _item_failure_key(media: object) -> str:
+    """Stable per-item key for the failure/unavailable stores."""
+    return str(getattr(media, "id", "") or id(media))
+
+
+def _boxed_flac_signal(path_media_src: pathlib.Path, codecs: str, current_extension: str) -> bool:
+    """True when the stream is FLAC or the planned dest is native `.flac`."""
+    from tidal_dl.download.streams import is_flac_codec, mp4_box_contains_flac
+
+    return (
+        is_flac_codec(codecs)
+        or current_extension == str(AudioExtensions.FLAC)
+        or mp4_box_contains_flac(path_media_src)
+    )
+
+
 def _is_verified_readable_audio(path: pathlib.Path | str | None) -> bool:
     """Return True only when *path* exists, is non-empty, and parses as valid audio."""
     if not path:
@@ -105,23 +121,8 @@ class ItemMixin:
     ) -> tuple[DownloadOutcome, pathlib.Path | str]:
         """Download a single media item, handling file naming, skipping, and post-processing.
 
-        Args:
-            file_template (str): Template for file naming.
-            media_id (str | None, optional): Media ID. Defaults to None.
-            media_type (MediaType | None, optional): Media type. Defaults to None.
-            media (Track | Video | None, optional): Media item. Defaults to None.
-            video_download (bool, optional): Whether to allow video downloads. Defaults to True.
-            download_delay (bool, optional): Whether to pace Tidal API/auth calls
-                before stream-info. Never applied to media byte transfer. Defaults to False.
-            quality_audio (Quality | None, optional): Audio quality. Defaults to None.
-            quality_video (QualityVideo | None, optional): Video quality. Defaults to None.
-            is_parent_album (bool, optional): Whether this is a parent album. Defaults to False.
-            list_position (int, optional): Position in list. Defaults to 0.
-            list_total (int, optional): Total items in list. Defaults to 0.
-            event_stop (Event | None, optional): Event to stop the download. Defaults to None.
-
-        Returns:
-            tuple[DownloadOutcome, pathlib.Path | str]: (Outcome, path to file)
+        `download_delay` paces Tidal API/auth calls before stream-info only;
+        it is never applied to media byte transfer.
         """
         # Check for stop signal before doing anything
         if self.event_abort.is_set() or (event_stop and event_stop.is_set()):
@@ -222,18 +223,21 @@ class ItemMixin:
             quality_video,
         )
 
-        # Step 4: Post-processing
-        self._perform_post_processing(
-            media,
-            path_media_dst,
-            quality_audio,
-            quality_video,
-            None,
-            None,
-            download_delay,
-            skip_file,
-            event_stop,
-        )
+        # Step 4: Post-processing — only when the file actually landed on
+        # disk. With a failed download the destination does not exist and
+        # the symlink pass would raise FileNotFoundError.
+        if download_success:
+            self._perform_post_processing(
+                media,
+                path_media_dst,
+                quality_audio,
+                quality_video,
+                None,
+                None,
+                download_delay,
+                skip_file,
+                event_stop,
+            )
 
         outcome = DownloadOutcome.DOWNLOADED if download_success else DownloadOutcome.FAILED
 
@@ -292,17 +296,7 @@ class ItemMixin:
         media_type: MediaType | None,
         video_download: bool = True,
     ) -> Track | Video | Album | Playlist | UserPlaylist | Mix | Artist | None:
-        """Validate and prepare media instance for download.
-
-        Args:
-            media (Track | Video | Album | Playlist | UserPlaylist | Mix | None): Media instance.
-            media_id (str | None): Media ID if creating new instance.
-            media_type (MediaType | None): Media type if creating new instance.
-            video_download (bool, optional): Whether video downloads are allowed. Defaults to True.
-
-        Returns:
-            Track | Video | Album | Playlist | UserPlaylist | Mix | Artist | None: Prepared media instance or None if invalid.
-        """
+        """Validate and prepare media instance, or None if invalid."""
         try:
             if media_id and media_type:
                 # If no media instance is provided, we need to create the media instance.
@@ -342,12 +336,19 @@ class ItemMixin:
             elif isinstance(media, Album):
                 # Check if media is available not deactivated / removed from TIDAL.
                 if not media.allow_streaming:
+                    # Same accounting as the Track/Video branch above: report
+                    # UNAVAILABLE, not a generic failure.
+                    self._note_item_unavailable(media, UNAVAILABLE_ON_TIDAL_REASON)
                     self.fn_logger.info(
-                        f"This item is not available for listening anymore on TIDAL. Skipping: {name_builder_title(media)}"
+                        f"{UNAVAILABLE_ON_TIDAL_REASON} Skipping: {name_builder_title(media)}"
                     )
                     return None
             elif not media:
-                self._raise_media_missing()
+                raise MediaMissing
+        except MediaMissing:
+            # A collection that could not be resolved is a failure, not an
+            # "unavailable" skip — let the caller report it.
+            raise
         except Exception:  # noqa: BLE001 — unavailable media skips this item; it must not abort the run
             return None
 
@@ -360,13 +361,6 @@ class ItemMixin:
 
         return media
 
-    def _raise_media_missing(self) -> None:
-        """Raise MediaMissing exception.
-
-        Helper method to abstract raise statement as per TRY301.
-        """
-        raise MediaMissing
-
     def _prepare_file_paths_and_skip_logic(
         self,
         media: Track | Video,
@@ -377,13 +371,6 @@ class ItemMixin:
         bypass_isrc: bool = False,
     ) -> tuple[pathlib.Path, str, bool, bool]:
         """Prepare file paths and determine skip logic.
-
-        Args:
-            media (Track | Video): Media item.
-            file_template (str): Template for file naming.
-            quality_audio (Quality | None): Audio quality setting.
-            list_position (int): Position in list.
-            list_total (int): Total items in list.
 
         Returns:
             tuple[pathlib.Path, str, bool, bool]: (path_media_dst, file_extension_dummy, skip_file, skip_download)
@@ -488,15 +475,7 @@ class ItemMixin:
     def _adjust_quality_settings(
         self, quality_audio: Quality | None, quality_video: QualityVideo | None
     ) -> tuple[Quality | None, QualityVideo | None]:
-        """Adjust quality settings and return previous values.
-
-        Args:
-            quality_audio (Quality | None): Audio quality setting.
-            quality_video (QualityVideo | None): Video quality setting.
-
-        Returns:
-            tuple[Quality | None, QualityVideo | None]: Previous quality settings.
-        """
+        """Adjust quality settings and return previous values."""
         quality_audio_old: Quality | None = None
         quality_video_old: QualityVideo | None = None
 
@@ -522,19 +501,7 @@ class ItemMixin:
     ) -> tuple[bool, pathlib.Path]:
         """Download and process media file.
 
-        Args:
-            media (Track | Video): Media item.
-            path_media_dst (pathlib.Path): Destination file path.
-            skip_download (bool): Whether to skip download.
-            is_parent_album (bool): Whether this is a parent album.
-            file_extension_dummy (str): Dummy file extension.
-            event_stop (Event | None, optional): Event to stop the download. Defaults to None.
-            download_delay (bool, optional): Pace Tidal API/auth calls only. Defaults to False.
-            quality_audio (Quality | None, optional): Per-call audio quality. Defaults to None.
-            quality_video (QualityVideo | None, optional): Per-call video quality. Defaults to None.
-
-        Returns:
-            tuple[bool, pathlib.Path]: Whether download was successful and the final output path.
+        `download_delay` paces Tidal API/auth calls only, never byte transfer.
         """
         if skip_download:
             return True, path_media_dst
@@ -583,20 +550,7 @@ class ItemMixin:
         media_stream: Stream | None,
         event_stop: Event | None = None,
     ) -> tuple[bool, pathlib.Path]:
-        """Perform the actual download and processing.
-
-        Args:
-            media (Track | Video): Media item.
-            path_media_dst (pathlib.Path): Destination file path.
-            stream_manifest (StreamManifest | None): Stream manifest.
-            do_flac_extract (bool): Whether to extract FLAC.
-            is_parent_album (bool): Whether this is a parent album.
-            media_stream (Stream | None): Media stream.
-            event_stop (Event | None, optional): Event to stop the download. Defaults to None.
-
-        Returns:
-            tuple[bool, pathlib.Path]: Whether download succeeded and the final destination path.
-        """
+        """Perform the actual download and processing."""
         # Create a temp directory and file.
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp_path_dir:
             tmp_path_file: pathlib.Path = pathlib.Path(tmp_path_dir) / str(uuid4())
@@ -652,11 +606,14 @@ class ItemMixin:
                     )
                     os.makedirs(win_long_path(path_media_dst).parent, exist_ok=True)
 
-            # Handle metadata, lyrics, and cover
-            self._handle_metadata_and_extras(media, tmp_path_file, path_media_dst, is_parent_album, media_stream)
-
+            # Refuse a preview clip BEFORE writing metadata, lyrics, and
+            # cover sidecars — a rejected file must not leave orphan .lrc /
+            # cover files behind or overwrite an existing album cover.
             if self._downloaded_audio_is_preview(media, tmp_path_file, stream_manifest):
                 return False, path_media_dst
+
+            # Handle metadata, lyrics, and cover
+            self._handle_metadata_and_extras(media, tmp_path_file, path_media_dst, is_parent_album, media_stream)
 
             self.fn_logger.info(f"Downloaded item '{name_builder_item(media)}'.")
 
@@ -728,20 +685,20 @@ class ItemMixin:
 
     def _note_item_failure(self, media: object, reason: str, *, overwrite: bool = True) -> None:
         self._ensure_failure_store()
-        key = str(getattr(media, "id", "") or id(media))
+        key = _item_failure_key(media)
         with self._item_failure_lock:
             if overwrite or key not in self._item_failure_reasons:
                 self._item_failure_reasons[key] = reason
 
     def _take_item_failure(self, media: object) -> str:
         self._ensure_failure_store()
-        key = str(getattr(media, "id", "") or id(media))
+        key = _item_failure_key(media)
         with self._item_failure_lock:
             return self._item_failure_reasons.pop(key, "")
 
     def _note_item_unavailable(self, media: object, reason: str) -> None:
         self._ensure_failure_store()
-        key = str(getattr(media, "id", "") or id(media))
+        key = _item_failure_key(media)
         with self._item_failure_lock:
             self._item_unavailable_reasons[key] = reason
 
@@ -749,13 +706,13 @@ class ItemMixin:
         if media is None:
             return ""
         self._ensure_failure_store()
-        key = str(getattr(media, "id", "") or id(media))
+        key = _item_failure_key(media)
         with self._item_failure_lock:
             return self._item_unavailable_reasons.get(key, "")
 
     def _take_item_unavailable(self, media: object) -> str:
         self._ensure_failure_store()
-        key = str(getattr(media, "id", "") or id(media))
+        key = _item_failure_key(media)
         with self._item_failure_lock:
             return self._item_unavailable_reasons.pop(key, "")
 
@@ -767,8 +724,6 @@ class ItemMixin:
         Codec and planned `.flac` dest are enough. Empty codec + dest `.m4a`
         (DASH / audio/mp4 mime) still matches when the box itself has fLaC/dfLa.
         """
-        from tidal_dl.download.streams import is_flac_codec, mp4_box_contains_flac
-
         try:
             # 16 bytes decide the container; reading the whole file cost a full
             # pass over every downloaded track.
@@ -778,11 +733,7 @@ class ItemMixin:
             return False
         if len(header) < 8 or header[4:8] != b"ftyp":
             return False
-        return (
-            is_flac_codec(codecs)
-            or current_extension == str(AudioExtensions.FLAC)
-            or mp4_box_contains_flac(path_media_src)
-        )
+        return _boxed_flac_signal(path_media_src, codecs, current_extension)
 
     def _detect_downloaded_audio_extension(
         self, path_media_src: pathlib.Path, current_extension: str, codecs: str = ""
@@ -793,7 +744,7 @@ class ItemMixin:
         (codec, planned `.flac` dest, or fLaC/dfLa in the box) stays `.flac`.
         Extract or fail closed — do not rename boxed FLAC to `.m4a`.
         """
-        from tidal_dl.download.streams import is_flac_codec, mp4_box_contains_flac
+        from tidal_dl.download.streams import is_flac_codec
 
         try:
             with open(path_media_src, "rb") as handle:
@@ -804,12 +755,7 @@ class ItemMixin:
         if header.startswith(b"fLaC"):
             return str(AudioExtensions.FLAC)
 
-        boxed_flac = (
-            is_flac_codec(codecs)
-            or current_extension == str(AudioExtensions.FLAC)
-            or mp4_box_contains_flac(path_media_src)
-        )
-        if boxed_flac:
+        if _boxed_flac_signal(path_media_src, codecs, current_extension):
             return str(AudioExtensions.FLAC)
 
         if len(header) >= 8 and header[4:8] == b"ftyp":
@@ -825,15 +771,7 @@ class ItemMixin:
         is_parent_album: bool,
         media_stream: Stream | None,
     ) -> None:
-        """Handle metadata, lyrics, and cover processing.
-
-        Args:
-            media (Track | Video): Media item.
-            tmp_path_file (pathlib.Path): Temporary file path.
-            path_media_dst (pathlib.Path): Destination file path.
-            is_parent_album (bool): Whether this is a parent album.
-            media_stream (Stream | None): Media stream.
-        """
+        """Handle metadata, lyrics, and cover processing."""
         if isinstance(media, Video):
             return
 

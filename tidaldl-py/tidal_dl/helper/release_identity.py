@@ -6,16 +6,10 @@ import re
 import unicodedata
 from functools import lru_cache
 
+from tidal_dl.helper.path import _strip_codec_brackets
+
 _TRAILING_MARKER = re.compile(r"\s*(?:\([^()]*\)|\[[^\[\]]*\])\s*$")
 _YEAR_RE = re.compile(r"\b(?:19|20)\d{2}\b")
-_CODEC_BRACKET = re.compile(
-    r"\s*\[(?:"
-    r"FLAC|ALAC|WAV|AIFF|APE|WV|MP3|AAC|M4A|OGG|OPUS|"
-    r"HI-?RES(?:[\s-]*(?:FLAC|LOSSLESS))?|LOSSLESS|HI-?FI|"
-    r"\d{2,3}(?:\s*k(?:bps)?)?"
-    r")\]\s*$",
-    re.IGNORECASE,
-)
 _FEAT_MARKER = re.compile(
     r"\s*[\(\[]\s*(?:feat(?:uring)?\.?|ft\.?|with)\s+[^\)\]]+[\)\]]",
     re.IGNORECASE,
@@ -120,15 +114,6 @@ def edition_tokens(*texts: object | None) -> frozenset[str]:
             tokens.add(_EDITION_SYNONYMS.get(key) or _EDITION_PHRASES.get(key) or key)
         tokens.update(_YEAR_RE.findall(folded))
     return frozenset(tokens)
-
-
-def _strip_codec_brackets(name: str) -> str:
-    cleaned = name
-    while True:
-        nxt = _CODEC_BRACKET.sub("", cleaned).rstrip()
-        if nxt == cleaned:
-            return cleaned
-        cleaned = nxt
 
 
 def recording_title(value: object | None) -> str:

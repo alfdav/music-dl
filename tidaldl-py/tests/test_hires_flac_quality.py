@@ -21,7 +21,7 @@ from tidal_dl.model.downloader import HiFiStreamManifest
 _HIRES_TRACK_ID = 100000002
 
 
-def _write_flac(path: Path, sample_rate: int, bit_depth: int) -> None:
+def _write_flac(path: Path, sample_rate: int, bit_depth: int, duration: float = 0.05) -> None:
     if shutil.which("ffmpeg") is None:
         pytest.skip("ffmpeg not installed")
     sample_fmt = {16: "s16", 24: "s32"}.get(bit_depth)
@@ -38,7 +38,7 @@ def _write_flac(path: Path, sample_rate: int, bit_depth: int) -> None:
             "-f",
             "lavfi",
             "-i",
-            "sine=frequency=440:duration=0.05",
+            f"sine=frequency=440:duration={duration}",
             "-ac",
             "2",
             "-ar",
@@ -93,14 +93,14 @@ def _hires_hifi_result() -> HiFiStreamResult:
     )
 
 
-def _listed_hires_track(stream):
-    class ListedHiResTrack(Track):
+def _listed_track(stream, *, track_id, tags):
+    class ListedTrack(Track):
         def __init__(self):
             pass
 
         @property
         def id(self):
-            return _HIRES_TRACK_ID
+            return track_id
 
         @property
         def audio_modes(self):
@@ -113,39 +113,61 @@ def _listed_hires_track(stream):
 
         @property
         def media_metadata_tags(self):
-            return ["HIRES_LOSSLESS", "LOSSLESS"]
+            return tags
 
         def get_stream(self):
             return stream
 
-    return ListedHiResTrack()
+    return ListedTrack()
+
+
+def _item_mixin_subject(source: Path, handle_metadata=None):
+    from tidal_dl.download.items import ItemMixin
+
+    class Subject(ItemMixin):
+        def __init__(self):
+            self.settings = type(
+                "Settings",
+                (),
+                {
+                    "data": type(
+                        "Data",
+                        (),
+                        {"video_convert_mp4": False, "extract_flac": False, "path_binary_ffmpeg": "ffmpeg"},
+                    )()
+                },
+            )()
+            self.fn_logger = type(
+                "Logger",
+                (),
+                {
+                    "info": staticmethod(lambda *_a, **_k: None),
+                    "error": staticmethod(lambda *_a, **_k: None),
+                    "exception": staticmethod(lambda *_a, **_k: None),
+                    "warning": staticmethod(lambda *_a, **_k: None),
+                },
+            )()
+
+        def _download(self, media, stream_manifest, path_file, event_stop=None):
+            path_file.write_bytes(source.read_bytes())
+            return True, path_file
+
+        def _handle_metadata_and_extras(self, *args, **kwargs):
+            if handle_metadata is not None:
+                return handle_metadata(*args, **kwargs)
+            return None
+
+    return Subject
+
+
+def _listed_hires_track(stream):
+    return _listed_track(
+        stream, track_id=_HIRES_TRACK_ID, tags=["HIRES_LOSSLESS", "LOSSLESS"]
+    )
 
 
 def _listed_lossless_track(stream):
-    class ListedLosslessTrack(Track):
-        def __init__(self):
-            pass
-
-        @property
-        def id(self):
-            return 1
-
-        @property
-        def audio_modes(self):
-            return []
-
-        @property
-        def audio_quality(self):
-            return "LOSSLESS"
-
-        @property
-        def media_metadata_tags(self):
-            return ["LOSSLESS"]
-
-        def get_stream(self):
-            return stream
-
-    return ListedLosslessTrack()
+    return _listed_track(stream, track_id=1, tags=["LOSSLESS"])
 
 
 def _download_stream_subject(hifi_result: HiFiStreamResult | None = None):
@@ -229,7 +251,7 @@ def test_listed_hires_empty_hifi_oauth_only_does_not_write_cd_flac():
     """Live #148 path: empty Hi-Fi + OAuth CD must not land as a successful 16/44.1 file."""
     oauth_stream = _oauth_cd_stream()
     track = _listed_hires_track(oauth_stream)
-    subject, hifi_calls = _download_stream_subject()
+    subject, _hifi_calls = _download_stream_subject()
     subject.tidal.hifi_client = type(
         "DeadHiFi",
         (),
@@ -244,8 +266,6 @@ def test_listed_hires_empty_hifi_oauth_only_does_not_write_cd_flac():
 
     with pytest.raises(QualityMismatchError, match="listed Hi-Res"):
         subject._get_stream_info(track)
-
-    assert hifi_calls == []
 
 
 def test_listed_lossless_still_writes_cd_flac(tmp_path):
@@ -269,8 +289,6 @@ def test_listed_lossless_still_writes_cd_flac(tmp_path):
 
 def test_short_decoded_audio_is_not_saved_or_registered(tmp_path, monkeypatch):
     """Container duration can claim the full track while ffmpeg only decodes the preview."""
-    from tidal_dl.download.items import ItemMixin
-
     if shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None:
         pytest.skip("ffmpeg/ffprobe not installed")
     registered: list[Path] = []
@@ -283,36 +301,7 @@ def test_short_decoded_audio_is_not_saved_or_registered(tmp_path, monkeypatch):
     dest = tmp_path / "library" / "track.flac"
     dest.parent.mkdir(parents=True, exist_ok=True)
 
-    class Subject(ItemMixin):
-        def __init__(self):
-            self.settings = type(
-                "Settings",
-                (),
-                {
-                    "data": type(
-                        "Data",
-                        (),
-                        {"video_convert_mp4": False, "extract_flac": False, "path_binary_ffmpeg": "ffmpeg"},
-                    )()
-                },
-            )()
-            self.fn_logger = type(
-                "Logger",
-                (),
-                {
-                    "info": staticmethod(lambda *_a, **_k: None),
-                    "error": staticmethod(lambda *_a, **_k: None),
-                    "exception": staticmethod(lambda *_a, **_k: None),
-                    "warning": staticmethod(lambda *_a, **_k: None),
-                },
-            )()
-
-        def _download(self, media, stream_manifest, path_file, event_stop=None):
-            path_file.write_bytes(short.read_bytes())
-            return True, path_file
-
-        def _handle_metadata_and_extras(self, *args, **kwargs):
-            return None
+    Subject = _item_mixin_subject(short)
 
     media = object.__new__(Track)
     media.duration = 216
@@ -335,43 +324,12 @@ def test_short_decoded_audio_is_not_saved_or_registered(tmp_path, monkeypatch):
 
 
 def test_full_decoded_audio_is_still_saved(tmp_path):
-    from tidal_dl.download.items import ItemMixin
-
     short = tmp_path / "full.flac"
     _write_flac(short, 44100, 16)
     dest = tmp_path / "library" / "track.flac"
     dest.parent.mkdir(parents=True, exist_ok=True)
 
-    class Subject(ItemMixin):
-        def __init__(self):
-            self.settings = type(
-                "Settings",
-                (),
-                {
-                    "data": type(
-                        "Data",
-                        (),
-                        {"video_convert_mp4": False, "extract_flac": False, "path_binary_ffmpeg": "ffmpeg"},
-                    )()
-                },
-            )()
-            self.fn_logger = type(
-                "Logger",
-                (),
-                {
-                    "info": staticmethod(lambda *_a, **_k: None),
-                    "error": staticmethod(lambda *_a, **_k: None),
-                    "exception": staticmethod(lambda *_a, **_k: None),
-                    "warning": staticmethod(lambda *_a, **_k: None),
-                },
-            )()
-
-        def _download(self, media, stream_manifest, path_file, event_stop=None):
-            path_file.write_bytes(short.read_bytes())
-            return True, path_file
-
-        def _handle_metadata_and_extras(self, *args, **kwargs):
-            return None
+    Subject = _item_mixin_subject(short)
 
     media = object.__new__(Track)
     media.duration = 0.05
@@ -435,29 +393,7 @@ def test_cover_art_does_not_replace_audio_duration(tmp_path):
         pytest.skip("ffmpeg not installed")
     audio = tmp_path / "full.flac"
     cover = tmp_path / "cover.jpg"
-    subprocess.run(
-        [
-            "ffmpeg",
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-f",
-            "lavfi",
-            "-i",
-            "sine=frequency=440:duration=20",
-            "-ac",
-            "2",
-            "-ar",
-            "44100",
-            "-sample_fmt",
-            "s16",
-            "-c:a",
-            "flac",
-            "-y",
-            str(audio),
-        ],
-        check=True,
-    )
+    _write_flac(audio, 44100, 16, duration=20)
     _cover_jpeg(cover)
     _embed_cover(audio, cover)
 
@@ -467,70 +403,17 @@ def test_cover_art_does_not_replace_audio_duration(tmp_path):
 
 
 def test_thirty_second_preview_of_a_216_second_track_is_still_refused(tmp_path):
-    from tidal_dl.download.items import ItemMixin
-
     if shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None:
         pytest.skip("ffmpeg/ffprobe not installed")
     preview = tmp_path / "preview.flac"
-    subprocess.run(
-        [
-            "ffmpeg",
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-f",
-            "lavfi",
-            "-i",
-            "sine=frequency=440:duration=30",
-            "-ac",
-            "2",
-            "-ar",
-            "44100",
-            "-sample_fmt",
-            "s16",
-            "-c:a",
-            "flac",
-            "-y",
-            str(preview),
-        ],
-        check=True,
-    )
+    _write_flac(preview, 44100, 16, duration=30)
     cover = tmp_path / "cover.jpg"
     _cover_jpeg(cover)
     _embed_cover(preview, cover)
     dest = tmp_path / "library" / "track.flac"
     dest.parent.mkdir(parents=True, exist_ok=True)
 
-    class Subject(ItemMixin):
-        def __init__(self):
-            self.settings = type(
-                "Settings",
-                (),
-                {
-                    "data": type(
-                        "Data",
-                        (),
-                        {"video_convert_mp4": False, "extract_flac": False, "path_binary_ffmpeg": "ffmpeg"},
-                    )()
-                },
-            )()
-            self.fn_logger = type(
-                "Logger",
-                (),
-                {
-                    "info": staticmethod(lambda *_a, **_k: None),
-                    "error": staticmethod(lambda *_a, **_k: None),
-                    "exception": staticmethod(lambda *_a, **_k: None),
-                    "warning": staticmethod(lambda *_a, **_k: None),
-                },
-            )()
-
-        def _download(self, media, stream_manifest, path_file, event_stop=None):
-            path_file.write_bytes(preview.read_bytes())
-            return True, path_file
-
-        def _handle_metadata_and_extras(self, *args, **kwargs):
-            return None
+    Subject = _item_mixin_subject(preview)
 
     media = object.__new__(Track)
     media.duration = 216
@@ -551,8 +434,6 @@ def test_thirty_second_preview_of_a_216_second_track_is_still_refused(tmp_path):
 
 
 def test_full_flac_with_embedded_cover_is_saved(tmp_path):
-    from tidal_dl.download.items import ItemMixin
-
     audio = tmp_path / "full.flac"
     _write_flac(audio, 44100, 16)
     cover = tmp_path / "cover.jpg"
@@ -562,36 +443,10 @@ def test_full_flac_with_embedded_cover_is_saved(tmp_path):
     dest = tmp_path / "library" / "track.flac"
     dest.parent.mkdir(parents=True, exist_ok=True)
 
-    class Subject(ItemMixin):
-        def __init__(self):
-            self.settings = type(
-                "Settings",
-                (),
-                {
-                    "data": type(
-                        "Data",
-                        (),
-                        {"video_convert_mp4": False, "extract_flac": False, "path_binary_ffmpeg": "ffmpeg"},
-                    )()
-                },
-            )()
-            self.fn_logger = type(
-                "Logger",
-                (),
-                {
-                    "info": staticmethod(lambda *_a, **_k: None),
-                    "error": staticmethod(lambda *_a, **_k: None),
-                    "exception": staticmethod(lambda *_a, **_k: None),
-                    "warning": staticmethod(lambda *_a, **_k: None),
-                },
-            )()
+    def embed_cover(media, tmp_path_file, path_media_dst, is_parent_album, media_stream):
+        _embed_cover(tmp_path_file, cover)
 
-        def _download(self, media, stream_manifest, path_file, event_stop=None):
-            path_file.write_bytes(audio.read_bytes())
-            return True, path_file
-
-        def _handle_metadata_and_extras(self, media, tmp_path_file, path_media_dst, is_parent_album, media_stream):
-            _embed_cover(tmp_path_file, cover)
+    Subject = _item_mixin_subject(audio, handle_metadata=embed_cover)
 
     media = object.__new__(Track)
     media.duration = measured

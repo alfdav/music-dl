@@ -366,17 +366,6 @@ def bearer_matches(expected_token: str, authorization: str | None) -> bool:
     return secrets.compare_digest(supplied.strip(), expected_token)
 
 
-def validate_bot_bearer(
-    authorization: str | None, resolver: BotTokenResolver | None = None
-) -> bool:
-    """Resolve + compare in one call. Retained for callers that want a
-    drop-in boolean check; ``api/bot.require_bot_auth`` prefers splitting
-    ``Depends(resolve_bot_shared_token)`` + :func:`bearer_matches` so the
-    resolver is overridable per-test."""
-    expected = (resolver or resolve_bot_shared_token)()
-    return bearer_matches(expected, authorization)
-
-
 # ---------------------------------------------------------------------------
 # Stream token signing / verification (R4)
 # ---------------------------------------------------------------------------

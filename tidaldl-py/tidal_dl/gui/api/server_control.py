@@ -47,6 +47,21 @@ def _close_quietly(conn) -> None:
         pass
 
 
+def _probe_readonly(db_path: Path, probe, section: str):
+    """Run *probe* on a read-only connection, logging failures as section evidence."""
+    try:
+        conn = _read_only_conn(db_path)
+    except Exception:  # noqa: BLE001
+        return None
+    try:
+        return probe(conn)
+    except Exception:  # noqa: BLE001
+        _log_probe_failure(section)
+        return None
+    finally:
+        _close_quietly(conn)
+
+
 def _meta_timestamp(conn, key: str) -> float | None:
     try:
         row = conn.execute(
@@ -159,38 +174,22 @@ def _safe_diagnostics(request: Request) -> dict:
 
     queue = None
     if job_db_path.is_file():
-        conn = None
-        try:
-            conn = _read_only_conn(job_db_path)
-        except Exception:  # noqa: BLE001
-            conn = None
-        if conn is not None:
-            try:
-                queue = read_download_queue_diagnostics(
-                    conn, failed_since=now - _FAILURE_WINDOW_SEC
-                )
-            except Exception:  # noqa: BLE001
-                queue = None
-                _log_probe_failure("queue evidence")
-            finally:
-                _close_quietly(conn)
+        queue = _probe_readonly(
+            job_db_path,
+            lambda conn: read_download_queue_diagnostics(
+                conn, failed_since=now - _FAILURE_WINDOW_SEC
+            ),
+            "queue evidence",
+        )
 
     if db_exists and (scan is not None or reconcile is not None):
-        conn = None
-        try:
-            conn = _read_only_conn(library_db_path)
-        except Exception:  # noqa: BLE001
-            conn = None
-        if conn is not None:
-            try:
-                if scan is not None:
-                    scan["last_success_at"] = _meta_timestamp(conn, "last_scan_at")
-                if reconcile is not None:
-                    reconcile["last_success_at"] = _meta_timestamp(conn, "last_reconcile_at")
-            except Exception:  # noqa: BLE001
-                _log_probe_failure("scan timestamps")
-            finally:
-                _close_quietly(conn)
+        def _probe_scan_timestamps(conn) -> None:
+            if scan is not None:
+                scan["last_success_at"] = _meta_timestamp(conn, "last_scan_at")
+            if reconcile is not None:
+                reconcile["last_success_at"] = _meta_timestamp(conn, "last_reconcile_at")
+
+        _probe_readonly(library_db_path, _probe_scan_timestamps, "scan timestamps")
     if queue is not None:
         queue = {
             "queued": queue["queued"],

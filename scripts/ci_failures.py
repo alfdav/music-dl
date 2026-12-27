@@ -38,11 +38,7 @@ def current_branch() -> str:
     return branch
 
 
-def browser_repo() -> str:
-    result = subprocess.run(
-        ["git", "remote", "get-url", "origin"], capture_output=True, text=True, check=False
-    )
-    return result.stdout.strip()
+
 
 
 def resolve_run(run_id: str | None, pr: int | None) -> str:

@@ -127,11 +127,7 @@ def _ctx_settings(ctx: typer.Context) -> Settings:
 
 
 def version_callback(value: bool):
-    """Callback to print version and exit if version flag is set.
-
-    Args:
-        value (bool): If True, prints version and exits.
-    """
+    """Callback to print version and exit if version flag is set."""
     if value:
         print(f"{__version__}")
 
@@ -143,12 +139,7 @@ def callback_app(
     ctx: typer.Context,
     version: Annotated[bool | None, typer.Option("--version", "-v", callback=version_callback, is_eager=True)] = None,
 ):
-    """App callback to initialize context and handle version option.
-
-    Args:
-        ctx (typer.Context): Typer context object.
-        version (bool | None, optional): Version flag. Defaults to None.
-    """
+    """App callback to initialize context and handle version option."""
     from tidal_dl.helper.redact import install_redacting_logging
 
     install_redacting_logging()
@@ -314,7 +305,6 @@ def _process_url(
             url_clean_id,
             file_template,
         )
-    return True
 
 
 def _download(
@@ -489,10 +479,7 @@ def _resolve_session(ctx: typer.Context) -> bool:
     settings = Settings()
     tidal = Tidal(settings)
 
-    def _print_message(message: str) -> None:
-        print(message)
-
-    result = tidal.resolve_source(fn_print=_print_message, allow_interactive_login=False)
+    result = tidal.resolve_source(fn_print=print, allow_interactive_login=False)
     ctx.obj[CTX_TIDAL] = tidal
     if not result:
         print("Not logged in. Run 'music-dl login' to connect this device.")
@@ -513,25 +500,26 @@ def login(ctx: typer.Context) -> bool:
     settings = Settings()
     tidal = Tidal(settings)
 
-    def _print_message(message: str) -> None:
-        print(message)
-
     # Always do interactive OAuth when user explicitly runs 'login'
-    result = tidal.login(fn_print=_print_message)
+    result = tidal.login(fn_print=print)
 
     # Also set up Hi-Fi API if available (for download source)
     if result:
-        from tidal_dl.hifi_api import HiFiApiClient
         hifi_instances = tidal._configured_hifi_instances() or None
         tidal.hifi_client = HiFiApiClient(instances=hifi_instances)
         health = tidal.hifi_client.health_check()
         if health:
             tidal.active_source = DownloadSource.HIFI_API
-            _print_message(f"Hi-Fi API also available via {health}")
+            print(f"Hi-Fi API also available via {health}")
         else:
             tidal.active_source = DownloadSource.OAUTH
 
     ctx.obj[CTX_TIDAL] = tidal
+
+    # Typer discards command return values — exit non-zero so failed
+    # logins are visible to callers and scripts.
+    if not result:
+        raise typer.Exit(code=1)
 
     return result
 
@@ -619,6 +607,10 @@ def logout() -> bool:
     if result:
         print("You have been successfully logged out.")
 
+    # Typer discards command return values — exit non-zero on failure.
+    if not result:
+        raise typer.Exit(code=1)
+
     return result
 
 
@@ -673,12 +665,17 @@ def download(
         bool: True if download was successful, False otherwise.
     """
     if not urls:
-        # Read the text file provided.
+        # Read the text file provided. Skip blank lines so an empty URL
+        # cannot abort the remaining downloads with exit code 1.
         if file_urls:
             text: str = file_urls.read_text()
-            urls = text.splitlines()
+            urls = [line.strip() for line in text.splitlines() if line.strip()]
         else:
             print("Provide either URLs or a file containing URLs (one per line).")
+
+            raise typer.Abort()
+        if not urls:
+            print("The URL file contains no URLs.")
 
             raise typer.Abort()
 
@@ -839,22 +836,21 @@ def _download_fav_factory(ctx: typer.Context, func_name_favorites: str, since: d
     Returns:
         bool: Download result.
     """
-    _ = _resolve_session(ctx)
+    if not _resolve_session(ctx):
+        # _resolve_session already printed the "not logged in" hint.
+        raise typer.Exit(code=1)
     tidal = _ctx_tidal(ctx)
     user = cast(Any, tidal.session.user)
     func_favorites = cast(Callable[[], list[FavoriteMedia]], getattr(user.favorites, func_name_favorites))
 
-    # Get all favorite items
     all_media = list(func_favorites())
 
-    # Filter by timestamp if provided (only for items with user_date_added attribute)
     if since is not None:
         console: Console = Console()
         console.print(f"[cyan]Filtering favorites added since: {since.strftime('%Y-%m-%d %H:%M:%S')}[/cyan]")
 
         filtered_media: list[FavoriteMedia] = []
         for media in all_media:
-            # Check if media has user_date_added attribute and it's after the since timestamp
             if media.user_date_added is not None:
                 if media.user_date_added >= since:
                     filtered_media.append(media)
@@ -1054,12 +1050,10 @@ def isrc_tag(
         console.print(f"[red]'{dir_path}' is not a directory or is not accessible.[/red]")
         raise typer.Exit(code=1)
 
-    # Open library DB
     _db_path = _pathlib.Path(path_config_base()) / "library.db"
     db = LibraryDB(_db_path)
     db.open()
 
-    # ── Phase 1: Scan ──────────────────────────────────────────────
     known_paths = set() if rescan else {canonical_library_path(path) for path in db.known_paths()}
     console.print(f"[cyan]Scanning {dir_path} (skipping {len(known_paths)} known files)...[/cyan]")
 
@@ -1080,7 +1074,13 @@ def isrc_tag(
                 )
         pending.clear()
 
+    # In dry-run nothing may be written, so scan results stay in memory.
+    dry_pending: list[tuple[str, dict]] = []
+
     def queue_record(path_str: str, **fields) -> None:
+        if dry_run:
+            dry_pending.append((path_str, fields))
+            return
         pending.append((path_str, fields))
         if len(pending) >= 100:
             flush_pending()
@@ -1103,7 +1103,6 @@ def isrc_tag(
 
             new_files += 1
 
-            # Check if file already has an ISRC tag
             isrc = _extract_isrc(file_path)
             if isrc:
                 queue_record(listed, status="has_isrc", isrc=isrc)
@@ -1141,19 +1140,29 @@ def isrc_tag(
                 queue_record(listed, status="no_tags")
 
     flush_pending()
-    dropped = drop_skipped_scan_paths(db)
-    if dropped:
-        console.print(f"[dim]Dropped {dropped} rows under skipped directories[/dim]")
+    if not dry_run:
+        dropped = drop_skipped_scan_paths(db)
+        if dropped:
+            console.print(f"[dim]Dropped {dropped} rows under skipped directories[/dim]")
 
-    # Status summary
     counts = db.count_by_status()
     console.print(
         f"[cyan]Scan done. {new_files} new files, {skipped_known} cached.[/cyan]\n"
         f"[dim]DB totals: {counts}[/dim]"
     )
 
-    # ── Phase 2: Tag ───────────────────────────────────────────────
     candidates = db.untagged(limit=limit)
+    if dry_run:
+        # Dry-run scan results were never written — fold the in-memory
+        # needs_isrc entries in so they are previewed too.
+        seen = {path for path, _artist, _title in candidates}
+        for path_str, fields in dry_pending:
+            if fields.get("status") != "needs_isrc" or path_str in seen:
+                continue
+            seen.add(path_str)
+            candidates.append((path_str, fields.get("artist") or "", fields.get("title") or ""))
+        if limit > 0:
+            candidates = candidates[:limit]
 
     if not candidates:
         console.print("[green]No files need tagging.[/green]")
@@ -1162,7 +1171,6 @@ def isrc_tag(
 
     console.print(f"[cyan]Tagging {len(candidates)} files via Tidal search...[/cyan]")
 
-    # Need OAuth for Tidal search
     if not _resolve_session(ctx):
         db.close()
         raise typer.Exit(code=1)
@@ -1225,13 +1233,13 @@ def isrc_tag(
             progress.update(task_id, status=f"{artist} - {title}"[:60])
             file_path = Path(path_str)
 
-            # Search Tidal for this track
             try:
                 results = tidal.session.search(f"{artist} {title}", models=[Track], limit=5)
                 tracks = results.get("tracks", []) or results.get("top_hit", [])
                 if not tracks:
-                    with db.write_transaction():
-                        db.record(path_str, status="not_found", artist=artist, title=title)
+                    if not dry_run:
+                        with db.write_transaction():
+                            db.record(path_str, status="not_found", artist=artist, title=title)
                     not_found += 1
                     progress.advance(task_id)
                     continue
@@ -1250,8 +1258,9 @@ def isrc_tag(
                     matched_isrc = tracks[0].isrc
 
                 if not matched_isrc:
-                    with db.write_transaction():
-                        db.record(path_str, status="not_found", artist=artist, title=title)
+                    if not dry_run:
+                        with db.write_transaction():
+                            db.record(path_str, status="not_found", artist=artist, title=title)
                     not_found += 1
                     progress.advance(task_id)
                     continue
@@ -1273,8 +1282,9 @@ def isrc_tag(
                         errors += 1
 
             except (TidalAPIError, ObjectNotFound, requests.RequestException, AttributeError, KeyError, TypeError, ValueError, OSError):
-                with db.write_transaction():
-                    db.record(path_str, status="error", artist=artist, title=title)
+                if not dry_run:
+                    with db.write_transaction():
+                        db.record(path_str, status="error", artist=artist, title=title)
                 errors += 1
 
             progress.advance(task_id)
@@ -1330,13 +1340,13 @@ def gui(
     )
     from tidal_dl.gui.server import run
 
-    # onboarding-backend R3: --setup-bot prints GUI-only setup reminder.
+    # --setup-bot prints a GUI-only setup reminder.
     # Never aborts server startup.
     if setup_bot:
         run_setup_force()
     else:
-        # onboarding-backend R2: one-line non-blocking hint when the bot
-        # has not been configured yet. No prompt, no pause.
+        # One-line non-blocking hint when the bot has not been configured
+        # yet. No prompt, no pause.
         print_setup_hint()
 
     # Startup canary: report where the backend will resolve the bot

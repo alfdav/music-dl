@@ -80,8 +80,7 @@ def test_extracts_spaced_and_multivalue_album_artist_tags():
     assert spaced["album_artist"] == "Nia Coltrane; Juniper Vale"
 
     multi = _extract_release_metadata({}, {"ALBUMARTIST": ["Nia Coltrane", "Juniper Vale"]})
-    assert "Nia Coltrane" in (multi["album_artist"] or "")
-    assert "Juniper Vale" in (multi["album_artist"] or "")
+    assert multi["album_artist"] == "Nia Coltrane; Juniper Vale"
 
 
 def test_copyright_day_atom_does_not_steal_vorbis_day_tag():

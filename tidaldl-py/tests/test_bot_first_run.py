@@ -16,7 +16,6 @@ from tidal_dl.gui.bot_onboarding import (
     run_setup_force,
 )
 
-
 # --------------------------------------------------------------------------
 # R2: print_setup_hint — one line, non-blocking, no prompts
 # --------------------------------------------------------------------------
@@ -69,40 +68,47 @@ def test_r2_ac5_non_tty_suppresses_hint() -> None:
 # --------------------------------------------------------------------------
 
 
-def test_r3_force_prints_gui_setup_message() -> None:
+def _force_output() -> tuple[int, str]:
     out = io.StringIO()
     rc = run_setup_force(output=out)
+    return rc, out.getvalue()
+
+
+def _wizard_output() -> tuple[int, str]:
+    out = io.StringIO()
+    rc = dispatch_wizard(out=out)
+    return rc, out.getvalue()
+
+
+def test_r3_force_prints_gui_setup_message() -> None:
+    rc, text = _force_output()
     assert rc == 0
-    assert out.getvalue() == GUI_SETUP_MESSAGE
-    assert "DJAI" in out.getvalue()
-    assert "/bot-control" in out.getvalue()
+    assert text == GUI_SETUP_MESSAGE
+    assert "DJAI" in text
+    assert "/bot-control" in text
 
 
 def test_r3_ac6_always_returns_zero() -> None:
-    out = io.StringIO()
-    rc = run_setup_force(output=out)
+    rc, _text = _force_output()
     assert rc == 0
 
 
 def test_r3_force_without_tty_still_prints_gui_message() -> None:
-    out = io.StringIO()
-    rc = run_setup_force(output=out)
+    rc, text = _force_output()
     assert rc == 0
-    assert out.getvalue() == GUI_SETUP_MESSAGE
+    assert text == GUI_SETUP_MESSAGE
 
 
 def test_dispatch_wizard_prints_gui_message() -> None:
-    out = io.StringIO()
-    rc = dispatch_wizard(out=out)
+    rc, text = _wizard_output()
     assert rc == 0
-    assert out.getvalue() == GUI_SETUP_MESSAGE
+    assert text == GUI_SETUP_MESSAGE
 
 
 def test_dispatch_wizard_does_not_spawn_subprocess() -> None:
-    out = io.StringIO()
-    rc = dispatch_wizard(out=out)
+    rc, text = _wizard_output()
     assert rc == 0
-    assert "wizard" not in out.getvalue().lower()
+    assert "wizard" not in text.lower()
 
 
 # --------------------------------------------------------------------------

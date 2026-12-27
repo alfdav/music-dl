@@ -1255,10 +1255,6 @@ def test_validate_prepare_media_does_not_refetch_track_when_hifi_active():
     assert result is track
 
 
-# ---------------------------------------------------------------------------
-# HIFI_QUALITY_MAP
-# ---------------------------------------------------------------------------
-
 def test_hifi_quality_map_covers_all_qualities():
     """Every tidalapi.Quality value should have a mapping."""
     for quality in (Quality.hi_res_lossless, Quality.high_lossless, Quality.low_320k, Quality.low_96k):
@@ -1266,10 +1262,6 @@ def test_hifi_quality_map_covers_all_qualities():
     assert HIFI_QUALITY_MAP[Quality.hi_res_lossless] == "HI_RES_LOSSLESS"
     assert HIFI_QUALITY_MAP[Quality.high_lossless] == "LOSSLESS"
 
-
-# ---------------------------------------------------------------------------
-# DASH manifest decoding via HiFiApiClient
-# ---------------------------------------------------------------------------
 
 def test_hifi_client_decodes_dash_manifest():
     """DASH manifests should be decoded to at least one URL."""
@@ -1304,10 +1296,6 @@ def test_hifi_client_decodes_dash_manifest():
     except (ValueError, KeyError, TypeError, OSError, AttributeError, RuntimeError):
         pytest.skip("DASH parse_manifest unavailable or format not supported in test env")
 
-
-# ---------------------------------------------------------------------------
-# Adaptive rate limiting
-# ---------------------------------------------------------------------------
 
 def _make_minimal_download():
     """Build a Download instance without a real tidalapi session."""
@@ -1385,10 +1373,6 @@ def test_adaptive_rate_limit_recovery_after_50_successes():
     expected = max(post_limit_min / 2, baseline_min)
     assert dl._adaptive_delay_sec_min == pytest.approx(expected)
 
-
-# ---------------------------------------------------------------------------
-# LibraryDB ISRC batch commit (replaces legacy IsrcIndex periodic flush)
-# ---------------------------------------------------------------------------
 
 def test_library_db_register_without_commit_is_not_visible_after_reopen(tmp_path):
     db = LibraryDB(tmp_path / "library.db")

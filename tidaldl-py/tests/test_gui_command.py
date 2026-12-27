@@ -15,7 +15,6 @@ from tidal_dl.cli import app
 from tidal_dl.gui.daemon import DaemonMetadata
 from tidal_dl.gui.server import run as run_gui_server
 
-
 runner = CliRunner()
 
 
@@ -44,29 +43,23 @@ class TestGuiCommandHelp:
 class TestGuiCommandInvocation:
     """The command delegates to server.run with the right arguments."""
 
-    def test_default_port_and_browser(self):
+    @pytest.mark.parametrize(
+        ("argv", "expected"),
+        [
+            (["gui"], {"port": 8765, "open_browser": True}),
+            (["gui", "--port", "9000"], {"port": 9000, "open_browser": True}),
+            (["gui", "--no-browser"], {"port": 8765, "open_browser": False}),
+            (
+                ["gui", "--port", "9999", "--no-browser"],
+                {"port": 9999, "open_browser": False},
+            ),
+        ],
+    )
+    def test_invocation(self, argv, expected):
         with patch("tidal_dl.gui.server.run") as mock_run:
-            result = runner.invoke(app, ["gui"])
+            result = runner.invoke(app, argv)
         assert result.exit_code == 0
-        mock_run.assert_called_once_with(port=8765, open_browser=True)
-
-    def test_custom_port(self):
-        with patch("tidal_dl.gui.server.run") as mock_run:
-            result = runner.invoke(app, ["gui", "--port", "9000"])
-        assert result.exit_code == 0
-        mock_run.assert_called_once_with(port=9000, open_browser=True)
-
-    def test_no_browser_flag(self):
-        with patch("tidal_dl.gui.server.run") as mock_run:
-            result = runner.invoke(app, ["gui", "--no-browser"])
-        assert result.exit_code == 0
-        mock_run.assert_called_once_with(port=8765, open_browser=False)
-
-    def test_custom_port_and_no_browser(self):
-        with patch("tidal_dl.gui.server.run") as mock_run:
-            result = runner.invoke(app, ["gui", "--port", "9999", "--no-browser"])
-        assert result.exit_code == 0
-        mock_run.assert_called_once_with(port=9999, open_browser=False)
+        mock_run.assert_called_once_with(**expected)
 
 
 class TestGuiServerRun:

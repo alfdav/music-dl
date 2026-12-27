@@ -88,7 +88,7 @@ def _catalog_quality(track: Any) -> str:
     return getattr(track, "audio_quality", "") or ""
 
 
-def _serialize_track(track: Any, isrc_index: Any = None) -> dict:
+def _serialize_track(track: Any) -> dict:
     artists = track.artists or []
     artist_name = ", ".join(a.name for a in artists if a.name)
     album = track.album

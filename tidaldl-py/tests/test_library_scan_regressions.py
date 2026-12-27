@@ -14,6 +14,8 @@ import unicodedata
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from tests.library_scan_support import (
     DURATIONS,
     build_legacy_library,
@@ -483,7 +485,7 @@ def test_linux_nfd_named_new_file_is_stored_under_nfc_path(library_scan_env, mon
     lib._background_scan(False)
     rows = rows_by_path(tmp_path)
     assert len(rows) == 1
-    (path, row) = next(iter(rows.items()))
+    path = next(iter(rows))
     assert path == str(on_disk)
     assert Path(path).exists()
     db = open_db(tmp_path)
@@ -494,7 +496,6 @@ def test_linux_nfd_named_new_file_is_stored_under_nfc_path(library_scan_env, mon
     assert stored["album"] == nfd
     assert stored["title"] == "01 Song"
     assert stored["file_inode"] is not None
-    assert row["file_inode"] is not None
 
 
 def _counting_reader(reads: list[str]):
@@ -544,24 +545,14 @@ def test_rescan_re_reads_a_changed_file(library_scan_env, monkeypatch):
     assert [Path(path).name for path in reads] == ["01 Song.wav"]
 
 
-def test_force_rescan_still_re_reads_every_file(library_scan_env, monkeypatch):
-    lib, root, _ = library_scan_env
-    track = root / "Artist" / "Album" / "01 Song.wav"
-    write_wav(track, 200)
-    lib._scan_running = True
-    lib._background_scan(False)
-    assert lib._scan_progress["phase"] == "done", lib._scan_progress
-
-    reads: list[str] = []
-    monkeypatch.setattr(lib, "_read_metadata", _counting_reader(reads))
-
-    lib._scan_running = True
-    lib._background_scan(True, True)
-
-    assert [Path(path).name for path in reads] == ["01 Song.wav"]
-
-
-def test_force_alone_re_reads_every_file(library_scan_env, monkeypatch):
+@pytest.mark.parametrize(
+    "rescan_flag",
+    [True, False],
+    ids=["rescan-true", "rescan-false"],
+)
+def test_force_beats_signature_fast_path_with_or_without_rescan(
+    library_scan_env, monkeypatch, rescan_flag
+):
     """force=true must not depend on rescan=true to beat the signature fast path."""
     lib, root, _ = library_scan_env
     track = root / "Artist" / "Album" / "01 Song.wav"
@@ -574,7 +565,7 @@ def test_force_alone_re_reads_every_file(library_scan_env, monkeypatch):
     monkeypatch.setattr(lib, "_read_metadata", _counting_reader(reads))
 
     lib._scan_running = True
-    lib._background_scan(False, True)
+    lib._background_scan(rescan_flag, True)
 
     assert [Path(path).name for path in reads] == ["01 Song.wav"]
 

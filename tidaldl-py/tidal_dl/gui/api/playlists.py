@@ -11,6 +11,7 @@ from typing import Annotated, Any
 from fastapi import APIRouter, HTTPException, Query, Request
 
 from tidal_dl.config import Tidal
+from tidal_dl.gui.api.search import _catalog_quality
 from tidal_dl.gui.services.db import library_db
 from tidal_dl.helper.library_db import LibraryDB
 from tidal_dl.helper.local_identity import (
@@ -36,21 +37,12 @@ _PLAYLIST_429_RETRIES = 3
 _playlist_list_cache: dict = {"data": None, "ts": 0.0}
 # playlist_id → {"ts", "last_updated", "etag", "total", "pages": {offset: [catalog]}, "source"}
 _playlist_tracks_cache: dict[str, dict] = {}
-_playlist_meta_cache: dict[str, dict] = {}
 _cache_lock = threading.Lock()
 _last_playlist_timings: dict[str, Any] = {}
 
 
 def get_tidal():
     return Tidal()
-
-
-def get_tidal_session():
-    from tidal_dl.gui.api.settings import ensure_tidal_logged_in
-
-    tidal = get_tidal()
-    ensure_tidal_logged_in(tidal)
-    return tidal.session
 
 
 def _normalize(value: str | None) -> str:
@@ -68,39 +60,8 @@ def _normalize_updated(value: Any) -> str:
     return str(value)
 
 
-def _title_artist_key(title: str | None, artist: str | None) -> tuple[str, str] | None:
-    left = _normalize(title)
-    right = _normalize(artist)
-    if not left or not right:
-        return None
-    return left, right
-
-
-def _best_local_row(
-    track_data: dict,
-    db: LibraryDB,
-    all_tracks: list[dict] | None = None,
-    fallback_index: dict[tuple[str, str], list[dict]] | None = None,
-) -> dict | None:
-    candidates = candidate_rows_for_track(db, track_data)
-    if not candidates and all_tracks:
-        candidates = list(all_tracks)
-    if not candidates and fallback_index:
-        key = _title_artist_key(track_data.get("name"), track_data.get("artist"))
-        if key is not None:
-            candidates = list(fallback_index.get(key, []))
-    return match_local_row(track_data, candidates)
-
-
-def _catalog_quality(track: Any) -> str:
-    tags = getattr(track, "media_metadata_tags", None) or []
-    if "HIRES_LOSSLESS" in tags:
-        return "HI_RES_LOSSLESS"
-    if "HIRES" in tags:
-        return "HI_RES"
-    if "DOLBY_ATMOS" in tags:
-        return "DOLBY_ATMOS"
-    return getattr(track, "audio_quality", "") or ""
+def _best_local_row(track_data: dict, db: LibraryDB) -> dict | None:
+    return match_local_row(track_data, candidate_rows_for_track(db, track_data))
 
 
 def _serialize_catalog_track(track: Any) -> dict:
@@ -323,17 +284,14 @@ def _flatten_pages(pages: dict[int, list[dict]], total: int) -> list[dict]:
     return ordered
 
 
-def _cache_valid(entry: dict | None, last_updated: str | None, etag: str | None) -> bool:
+def _cache_valid(entry: dict | None, last_updated: str | None) -> bool:
     if not entry:
         return False
     if time.time() - float(entry.get("ts") or 0) > _CACHE_TTL:
         return False
     wanted = _normalize_updated(last_updated)
     stored = _normalize_updated(entry.get("last_updated"))
-    if wanted and stored and wanted != stored:
-        return False
-    stored_etag = entry.get("etag")
-    return not (etag and stored_etag and etag != stored_etag)
+    return not (wanted and stored and wanted != stored)
 
 
 def _evict_cache() -> None:
@@ -342,7 +300,6 @@ def _evict_cache() -> None:
     try:
         oldest_id = min(_playlist_tracks_cache, key=lambda k: _playlist_tracks_cache[k]["ts"])
         del _playlist_tracks_cache[oldest_id]
-        _playlist_meta_cache.pop(oldest_id, None)
     except KeyError:
         pass
 
@@ -471,7 +428,7 @@ def _ensure_pages(
     with _cache_lock:
         entry = _playlist_tracks_cache.get(playlist_id)
 
-    if entry and not _cache_valid(entry, last_updated, None):
+    if entry and not _cache_valid(entry, last_updated):
         entry = None
         with _cache_lock:
             _playlist_tracks_cache.pop(playlist_id, None)
@@ -481,7 +438,10 @@ def _ensure_pages(
             "ts": time.time(),
             "last_updated": _normalize_updated(last_updated),
             "etag": None,
-            "total": _bounded_playlist_total(total_hint),
+            # Never seed from the client-supplied total_hint: a stale low
+            # hint would cap every other reader of this shared cache entry
+            # (sync, unpaginated reads) until eviction.
+            "total": 0,
             "pages": {},
             "source": None,
         }
@@ -503,8 +463,8 @@ def _ensure_pages(
             num = getattr(playlist, "num_tracks", 0) or 0
             if num:
                 entry["total"] = _bounded_playlist_total(num)
-            elif total_hint:
-                entry["total"] = _bounded_playlist_total(total_hint)
+            # Deliberately no client-hint fallback here — only Tidal's own
+            # count or real fetched pages may set the shared total.
         if missing:
             t_fetch = time.perf_counter()
             fetched = _fetch_pages(playlist, missing, page_size)
@@ -515,7 +475,9 @@ def _ensure_pages(
                 entry["total"] = missing[0] + got
                 if got >= page_size:
                     entry["total"] = missing[0] + got + 1
-    entry["total"] = _resolve_playlist_total(entry, total_hint, playlist)
+    # Resolve without the client hint so it never lands in the shared cache;
+    # totals come from Tidal's num_tracks or real fetched pages only.
+    entry["total"] = _resolve_playlist_total(entry, None, playlist)
 
     entry["ts"] = time.time()
     _store_cache(playlist_id, entry)
@@ -532,7 +494,6 @@ def _playlist_page_payload(
     offset: int,
     last_updated: str | None,
     total_hint: int | None,
-    honest: bool,
 ) -> dict:
     page_size = min(max(limit, 1), _PLAYLIST_PAGE_CAP)
     aligned = offset - (offset % page_size)
@@ -553,7 +514,7 @@ def _playlist_page_payload(
     t_stamp = time.perf_counter()
     db = library_db()
     try:
-        tracks = _stamp_honest(page, db) if honest else _stamp_sql_only(page, db)
+        tracks = _stamp_sql_only(page, db)
     finally:
         db.release_transaction()
     _mark("stamp_ms", t_stamp)
@@ -584,7 +545,6 @@ def _playlist_full_payload(
     *,
     last_updated: str | None,
     total_hint: int | None,
-    honest: bool,
 ) -> dict:
     t0 = time.perf_counter()
     entry = _ensure_pages(
@@ -630,8 +590,6 @@ def _playlist_full_payload(
             next_off = last_off + _PLAYLIST_PAGE_SIZE
             if total and next_off >= total:
                 break
-            if next_off in pages:
-                continue
             more = _fetch_pages(playlist, [next_off], _PLAYLIST_PAGE_SIZE)
             if not more.get(next_off):
                 total = len(ordered)
@@ -647,7 +605,7 @@ def _playlist_full_payload(
     t_stamp = time.perf_counter()
     db = library_db()
     try:
-        tracks = _stamp_honest(catalog, db) if honest else _stamp_sql_only(catalog, db)
+        tracks = _stamp_honest(catalog, db)
     finally:
         db.release_transaction()
     _mark("stamp_ms", t_stamp)
@@ -666,15 +624,9 @@ def _playlist_full_payload(
     }
 
 
-def _serialize_playlist_tracks(session, playlist_id: str) -> list[dict]:
-    return _playlist_full_payload(
-        session, playlist_id, last_updated=None, total_hint=None, honest=True,
-    )["tracks"]
-
-
 def _playlist_tracks_data(session, playlist_id: str) -> dict:
     return _playlist_full_payload(
-        session, playlist_id, last_updated=None, total_hint=None, honest=True,
+        session, playlist_id, last_updated=None, total_hint=None,
     )
 
 
@@ -741,7 +693,6 @@ def playlist_tracks(
                 offset=offset,
                 last_updated=last_updated,
                 total_hint=total,
-                honest=False,
             ),
         )
     return call_tidal(
@@ -751,7 +702,6 @@ def playlist_tracks(
             playlist_id,
             last_updated=last_updated,
             total_hint=total,
-            honest=True,
         ),
     )
 
@@ -777,7 +727,6 @@ def sync_playlist(playlist_id: str, request: Request = None) -> dict:
     # Invalidate tracks cache — after sync, local state changes so next load re-fetches.
     with _cache_lock:
         _playlist_tracks_cache.pop(playlist_id, None)
-        _playlist_meta_cache.pop(playlist_id, None)
 
     if not missing_ids:
         return {"status": "up_to_date", "missing": 0, "total": total}

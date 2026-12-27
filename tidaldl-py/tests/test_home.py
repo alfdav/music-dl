@@ -197,6 +197,8 @@ def test_increment_play_count(db):
 def test_increment_play_unknown_path_is_noop(db):
     """increment_play on unknown path does nothing, no error."""
     db.increment_play("/nonexistent.flac")  # should not raise
+    db.commit()
+    assert db.get("/nonexistent.flac") is None
 
 
 def test_log_play_event(db):
@@ -265,7 +267,7 @@ def test_home_stats_with_data(db):
     assert stats["most_replayed"]["play_count"] == 10
     assert stats["track_count"] == 3
     assert stats["album_count"] == 3  # Discovery, Homework, Parachutes
-    assert stats["listening_time_hours"] >= 0
+    assert stats["listening_time_hours"] > 0
     # genre_breakdown sourced from play_events (18 plays), not scanned (3 tracks)
     assert len(stats["genre_breakdown"]) >= 1
     assert stats["genre_breakdown"][0]["genre"] == "Electronic"

@@ -36,30 +36,32 @@ def redact_log_text(text: str | None) -> str:
     return redacted
 
 
-class RedactingFilter:
+class _RecordRedactingFilter:
+    """Logging filter base: redacts every record's formatted message in place."""
+
+    _redact = staticmethod(redact_secrets)
+
+    def filter(self, record) -> bool:
+        try:
+            formatted = record.getMessage()
+            record.msg = self._redact(formatted)
+            record.args = None
+        except Exception:  # noqa: BLE001
+            # The record could not be formatted — its raw message may carry
+            # secrets or paths, so log a placeholder instead of passing it through.
+            record.msg = "[unformattable log record redacted]"
+            record.args = None
+        return True
+
+
+class RedactingFilter(_RecordRedactingFilter):
     """Logging filter that redacts secrets on every record."""
 
-    def filter(self, record) -> bool:
-        try:
-            formatted = record.getMessage()
-            record.msg = redact_secrets(formatted)
-            record.args = None
-        except Exception:  # noqa: BLE001
-            return True
-        return True
 
-
-class LogRedactingFilter:
+class LogRedactingFilter(_RecordRedactingFilter):
     """Logging filter for the local log file: secrets, links and paths."""
 
-    def filter(self, record) -> bool:
-        try:
-            formatted = record.getMessage()
-            record.msg = redact_log_text(formatted)
-            record.args = None
-        except Exception:  # noqa: BLE001
-            return True
-        return True
+    _redact = staticmethod(redact_log_text)
 
 
 def install_redacting_logging() -> None:

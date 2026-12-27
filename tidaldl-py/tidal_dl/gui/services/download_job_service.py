@@ -394,11 +394,15 @@ class DownloadJobService:
         self._worker_thread = self._worker_threads[0]
         self._notify_workers()
 
-    def worker_status(self) -> dict:
-        """Process-state evidence for diagnostics; never opens the database."""
+    def _live_worker_threads(self) -> list:
         threads = list(self._worker_threads)
         if not threads and self._worker_thread is not None:
             threads = [self._worker_thread]
+        return threads
+
+    def worker_status(self) -> dict:
+        """Process-state evidence for diagnostics; never opens the database."""
+        threads = self._live_worker_threads()
         live = sum(1 for thread in threads if thread.is_alive())
         return {
             "expected": self._expected_workers,
@@ -413,10 +417,7 @@ class DownloadJobService:
 
     def has_live_workers(self) -> bool:
         """Return True when any spawned download worker thread is still running."""
-        threads = list(self._worker_threads)
-        if not threads and self._worker_thread is not None:
-            threads = [self._worker_thread]
-        return any(thread.is_alive() for thread in threads)
+        return any(thread.is_alive() for thread in self._live_worker_threads())
 
     def stop_worker(self, join_timeout: float = 2.0) -> bool:
         """Stop workers and return True iff all worker threads exited within *join_timeout*."""
@@ -424,9 +425,7 @@ class DownloadJobService:
         self._running.set()
         self._wait_wakeup.set()
         self._notify_workers()
-        threads = list(self._worker_threads)
-        if not threads and self._worker_thread is not None:
-            threads = [self._worker_thread]
+        threads = self._live_worker_threads()
         with self._cancel_lock:
             retry_threads = [t for t in self._retry_threads if t.is_alive()]
         for thread in threads:
@@ -1260,7 +1259,10 @@ class DownloadJobService:
                                 "Failed to mark cancelled job %s after error", current.id
                             )
                     error_job = current or job
-                    if not marked_cancelled and self._mark_job_error(error_job, exc):
+                    if not marked_cancelled:
+                        # Broadcast even when the DB persist fails — the UI
+                        # must hear about the error either way.
+                        self._mark_job_error(error_job, exc)
                         self._broadcast_error(error_job, exc)
         finally:
             self._on_worker_exit()
@@ -1330,10 +1332,10 @@ class DownloadJobService:
             if self._is_cancel_requested(job):
                 self._mark_cancelled(job)
                 return
-            if self._mark_job_error(job, exc):
-                self._broadcast_error(job, exc)
+            self._mark_job_error(job, exc)
+            self._broadcast_error(job, exc)
             return
-        requested_enum = QUALITY_STRING_TO_ENUM.get(quality, settings.data.quality_audio)
+        requested_enum = QUALITY_STRING_TO_ENUM[quality]
 
         if self._is_cancel_requested(job):
             self._mark_cancelled(job)
@@ -1386,7 +1388,6 @@ class DownloadJobService:
             OSError,
         )
         max_retries = 3
-        last_exc: Exception | None = None
         for attempt in range(max_retries + 1):
             if self._is_cancel_requested(current):
                 self._mark_cancelled(current)
@@ -1398,7 +1399,6 @@ class DownloadJobService:
                     quality_audio=requested_enum,
                     download_delay=bool(getattr(settings.data, "download_delay", False)),
                 )
-                last_exc = None
                 break
             except requests.exceptions.HTTPError as http_exc:
                 if (
@@ -1406,7 +1406,6 @@ class DownloadJobService:
                     and http_exc.response.status_code == 429
                     and attempt < max_retries
                 ):
-                    last_exc = http_exc
                     if self._is_cancel_requested(current):
                         self._mark_cancelled(current)
                         return
@@ -1420,10 +1419,9 @@ class DownloadJobService:
                         return
                     continue
                 raise
-            except retryable as retry_exc:
+            except retryable:
                 if attempt >= max_retries:
                     raise
-                last_exc = retry_exc
                 if self._is_cancel_requested(current):
                     self._mark_cancelled(current)
                     return
@@ -1434,15 +1432,13 @@ class DownloadJobService:
                         self._mark_cancelled(current)
                     return
 
-        if last_exc is not None:
-            raise last_exc
         if self._is_cancel_requested(current):
             self._mark_cancelled(current)
             return
         if download_outcome == DownloadOutcome.FAILED:
             error = RuntimeError(f"Download failed for track {job.track_id}")
-            if self._mark_job_error(current, error):
-                self._broadcast_error(current, error)
+            self._mark_job_error(current, error)
+            self._broadcast_error(current, error)
             return
         if download_outcome == DownloadOutcome.UNAVAILABLE:
             committed = self._finalize_terminal_job(
@@ -1478,8 +1474,8 @@ class DownloadJobService:
                     self._mark_cancelled(current)
                     return
                 error = ValueError("Skipped track missing output path verification target")
-                if self._mark_job_error(current, error):
-                    self._broadcast_error(current, error)
+                self._mark_job_error(current, error)
+                self._broadcast_error(current, error)
                 return
             verified_path = Path(str(output_path))
             verified_quality = self._verify_audio_output(
@@ -1556,8 +1552,8 @@ class DownloadJobService:
                 self._mark_cancelled(current)
                 return
             error = ValueError(f"Download reported {download_outcome} without an output path")
-            if self._mark_job_error(current, error):
-                self._broadcast_error(current, error)
+            self._mark_job_error(current, error)
+            self._broadcast_error(current, error)
             return
         verified_path = Path(str(output_path))
         try:
@@ -1571,8 +1567,8 @@ class DownloadJobService:
             if self._is_cancel_requested(current):
                 self._mark_cancelled(current)
                 return
-            if self._mark_job_error(current, exc):
-                self._broadcast_error(current, exc)
+            self._mark_job_error(current, exc)
+            self._broadcast_error(current, exc)
             return
 
         if self._is_cancel_requested(current):
@@ -1783,8 +1779,14 @@ class DownloadJobService:
                 isrc=row.get("isrc"),
             )
             db.commit()
-            new_path = self._rename_replacement_if_possible(
-                old_path, verified_new, removed_paths, db, isrc=row.get("isrc")
+            from tidal_dl.helper.recording_identity import adopt_original_name
+
+            new_path = adopt_original_name(
+                verified_new,
+                removed_paths,
+                db,
+                preferred=old_path or None,
+                isrc=row.get("isrc"),
             )
             # Registration opens its own connection; holding our write
             # transaction here deadlocks it, so commit the path move first.
@@ -1863,25 +1865,6 @@ class DownloadJobService:
                 return track
         return None
 
-    def _rename_replacement_if_possible(
-        self,
-        old_path: str,
-        new_path,
-        removed_paths: list[str],
-        db: LibraryDB,
-        isrc: str | None = None,
-    ) -> Path:
-        from tidal_dl.helper.recording_identity import adopt_original_name
-
-        replacement = Path(new_path) if not isinstance(new_path, Path) else new_path
-        return adopt_original_name(
-            replacement,
-            removed_paths,
-            db,
-            preferred=old_path or None,
-            isrc=isrc,
-        )
-
     def _cover_url(self, track) -> str:
         if not track.album:
             return ""
@@ -1895,7 +1878,9 @@ class DownloadJobService:
         return ""
 
     def _quality_value(self, quality) -> str:
-        return quality.value if hasattr(quality, "value") else str(quality or "LOSSLESS")
+        # No silent default: an empty quality must fail validation loudly
+        # instead of pretending the user asked for LOSSLESS.
+        return quality.value if hasattr(quality, "value") else str(quality or "")
 
     def _validate_requested_quality(self, quality: Any) -> str:
         """Ensure requested audio quality is a known contract tier."""
@@ -2105,14 +2090,11 @@ class DownloadJobService:
                 progress=progress,
             ),
         )
+        with self._cancel_lock:
+            self._retire_job_id_locked(job.id)
         if committed:
-            with self._cancel_lock:
-                self._retire_job_id_locked(job.id)
             self._last_completion_at = time.time()
             self._progress_monotonic = time.monotonic()
-        else:
-            with self._cancel_lock:
-                self._retire_job_id_locked(job.id)
         return committed
 
     def _update_job(self, job: DownloadJob, **fields) -> bool:

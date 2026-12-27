@@ -44,9 +44,6 @@ _LOSSLESS_EXTS = frozenset({".flac", ".wav", ".aiff", ".alac"})
 _VERIFY_WRITE_BATCH = 16
 _VERIFY_PATHS_MAX = 32
 _VERIFY_GROUP_MEMBERS_MAX = 256
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
 
 
 def _edition_advice_enabled() -> bool:
@@ -143,7 +140,7 @@ def _path_score(path: str) -> int:
     p = path.lower()
     if "#recycle" in p:
         score += 100
-    if "- playlists" in p or "/playlists/" in p:
+    if _is_playlist_path(p):
         score += 50
     if re.search(r'_\d{2}\.\w+$', p):
         score += 30
@@ -762,11 +759,6 @@ def _cleanup_old_staging() -> None:
             shutil.rmtree(d, ignore_errors=True)
 
 
-# ---------------------------------------------------------------------------
-# Endpoints
-# ---------------------------------------------------------------------------
-
-
 def _index_for(request: Request | None = None):
     from tidal_dl.helper.library_index import default_index
 
@@ -900,11 +892,13 @@ def _clean_sync(selected_paths: list[str] | None = None, request: Request | None
                 db.remove(original_path)
                 groups_touched.add(group["key"])
 
-        db.commit()
-
-        # Persist manifest to disk — survives crash
+        # Persist the manifest BEFORE committing the DB. A crash between the two
+        # then leaves a recoverable staging dir (manifest on disk) instead of an
+        # orphaned one that `_cleanup_old_staging` would delete.
         expires_at = time.time() + 300
         _write_manifest(staging, moved_files, expires_at)
+
+        db.commit()
 
         if not _edition_advice_enabled() or selected_paths is None:
             groups_cleaned = len(
@@ -1080,19 +1074,43 @@ def undo_cleanup() -> dict:
         try:
             os.makedirs(os.path.dirname(original_path), exist_ok=True)
             shutil.move(staged_path, original_path)
+            # Restore every column record() accepts. The manifest carries the
+            # full DB row — a subset restore would silently drop identity,
+            # digest, waveform, and file-stat state.
             db.record(
                 path=row["path"],
-                status=row["status"],
+                status=row.get("status"),
                 isrc=row.get("isrc"),
                 artist=row.get("artist"),
                 title=row.get("title"),
                 album=row.get("album"),
+                album_artist=row.get("album_artist"),
+                release_date=row.get("release_date"),
+                track_number=row.get("track_number"),
+                track_total=row.get("track_total"),
+                disc_number=row.get("disc_number"),
+                disc_total=row.get("disc_total"),
+                musicbrainz_release_id=row.get("musicbrainz_release_id"),
+                musicbrainz_release_group_id=row.get("musicbrainz_release_group_id"),
+                provider_namespace=row.get("provider_namespace"),
+                provider_album_id=row.get("provider_album_id"),
+                barcode=row.get("barcode"),
                 duration=row.get("duration"),
                 quality=row.get("quality"),
                 fmt=row.get("format"),
                 codec=row.get("codec"),
                 metadata_complete=row.get("metadata_complete"),
+                metadata_source=row.get("metadata_source"),
                 genre=row.get("genre"),
+                waveform=row.get("waveform"),
+                waveform_hires=row.get("waveform_hires"),
+                art_available=row.get("art_available"),
+                audio_digest=row.get("audio_digest"),
+                audio_digest_kind=row.get("audio_digest_kind"),
+                file_size=row.get("file_size"),
+                file_mtime=row.get("file_mtime"),
+                file_inode=row.get("file_inode"),
+                file_device=row.get("file_device"),
             )
             restored += 1
         except Exception:
@@ -1102,9 +1120,13 @@ def undo_cleanup() -> dict:
 
     db.commit()
 
-    # Remove the staging dir now that files are restored
+    # Remove the staging dir only when every file made it back. Otherwise the
+    # staged copies are the only remaining copy of the failed restores — keep
+    # them (and refresh the manifest window) so the undo can be retried.
     staging_path = manifest.get("staging_path")
-    if staging_path:
+    if staging_path and failed == 0:
         shutil.rmtree(staging_path, ignore_errors=True)
+    elif staging_path and failed > 0:
+        _write_manifest(Path(staging_path), manifest["moved_files"], time.time() + 300)
 
     return {"restored": restored, "failed": failed, "errors": errors}

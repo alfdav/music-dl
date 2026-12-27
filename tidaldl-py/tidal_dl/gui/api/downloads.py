@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query, Request
@@ -153,39 +154,51 @@ class DeleteTrackRequest(BaseModel):
     path: str
 
 
+def _validated_library_path(requested: str) -> Path:
+    """Validate a client-supplied path against the configured download root."""
+    from tidal_dl.config import Settings
+    from tidal_dl.gui.security import validate_audio_path
+
+    s = Settings()
+    bp = s.data.download_base_path if hasattr(s.data, "download_base_path") else ""
+    allowed = [str(Path(bp).expanduser())] if bp else []
+    validated = validate_audio_path(requested, allowed)
+    if validated is None:
+        raise HTTPException(status_code=400, detail="Invalid path")
+    return validated
+
+
 @router.delete("/library/track")
 def delete_track(req: DeleteTrackRequest) -> dict:
     """Delete a track file from disk and remove from library DB."""
     import os
     import platform
     import subprocess
-    from pathlib import Path
 
-    # Validate path is within configured library directories
-    from tidal_dl.config import Settings
-    from tidal_dl.gui.security import validate_audio_path
-    s = Settings()
-    bp = s.data.download_base_path if hasattr(s.data, "download_base_path") else ""
-    allowed = [str(Path(bp).expanduser())] if bp else []
-    validated = validate_audio_path(req.path, allowed)
-    if validated is None:
-        raise HTTPException(status_code=400, detail="Invalid path")
-    file_path = validated
+    file_path = _validated_library_path(req.path)
 
     # Delete from disk. file_path is validated by validate_audio_path above.
-    # codeql[py/path-injection]
-    if file_path.exists():
+    # Suppression must sit ON the flagged line — comments on their own line
+    # above are not honored by CodeQL (the previous placement left alerts
+    # #23/#30 open on master, and the moved lines failed this PR's check).
+    if file_path.exists():  # codeql[py/path-injection] — validated above
         try:
-            # codeql[py/path-injection]
-            os.remove(str(file_path))
+            os.remove(str(file_path))  # codeql[py/path-injection] — validated above
         except OSError:
             if platform.system() == "Darwin":
                 posix = str(file_path).replace('"', '\\"')
-                subprocess.run(
+                result = subprocess.run(
                     ["osascript", "-e", f'tell application "Finder" to delete POSIX file "{posix}"'],
                     capture_output=True,
                     check=False,
                 )
+                # A failed Finder delete must not fall through to the DB
+                # removal below — the row would vanish while the file stays.
+                # (Return-code only: an exists() re-check would introduce a
+                # new CodeQL path-injection sink on the request-derived path —
+                # the block above already carries that accepted alert.)
+                if result.returncode != 0:
+                    raise HTTPException(status_code=500, detail="Failed to delete file")
             else:
                 raise HTTPException(status_code=500, detail="Failed to delete file")
 
@@ -208,17 +221,8 @@ def reveal_in_finder(req: RevealRequest) -> dict:
     """Reveal a file in Finder (macOS) or file manager."""
     import platform
     import subprocess
-    from pathlib import Path
 
-    from tidal_dl.config import Settings
-    from tidal_dl.gui.security import validate_audio_path
-    s = Settings()
-    bp = s.data.download_base_path if hasattr(s.data, "download_base_path") else ""
-    allowed = [str(Path(bp).expanduser())] if bp else []
-    validated = validate_audio_path(req.path, allowed)
-    if validated is None:
-        raise HTTPException(status_code=400, detail="Invalid path")
-    file_path = validated
+    file_path = _validated_library_path(req.path)
     # file_path is validated by validate_audio_path above.
     # codeql[py/path-injection]
     if not file_path.exists():

@@ -144,9 +144,12 @@ def test_scorer_error_records_pair_and_continues(db, monkeypatch):
     result = score_group(db, group)
     assert set(seen) == {extra_a, extra_b}
     by_b = {p["path_b"]: p for p in result["pairs"]}
-    assert by_b[extra_a]["error"]
+    assert "missing" in by_b[extra_a]["error"]
     assert by_b[extra_b]["relation"] == "layout_twin_extra"
     assert result["aggregate"]["relation"] == "layout_twin_extra"
+    persisted = db.get_edition_advice(_keeper, extra_a)
+    assert persisted is not None
+    assert "missing" in persisted["error"]
 
 
 def test_score_group_uses_each_extras_own_row_for_audio_match(db, monkeypatch):
@@ -220,9 +223,9 @@ def test_preview_chip_partial_cache_is_not_ready(db):
         group_id=group["key"],
     )
     chip = preview_group(db, group)["chip"]
-    assert chip["state"] != "ready"
+    assert chip["state"] == "partial"
     assert chip.get("complete") is False
-    assert extra_a in str(chip.get("label") or "") or chip.get("relation") == "layout_twin_extra"
+    assert chip.get("relation") == "layout_twin_extra"
 
 
 def test_preview_chip_full_cache_is_ready(db):

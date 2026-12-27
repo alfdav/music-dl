@@ -23,13 +23,12 @@ def _make_tidal(tmp_path, *, user_id=42, quality="HI_RES"):
     return tidal, request
 
 
-def _seed_token(tidal, *, access="access", refresh="refresh", quality=None):
+def _seed_token(tidal, *, access="access", refresh="refresh"):
     tidal.data = Token(
         token_type="Bearer",
         access_token=access,
         refresh_token=refresh,
         expiry_time=1_700_000_000,
-        account_quality=quality,
     )
     tidal.save()
 

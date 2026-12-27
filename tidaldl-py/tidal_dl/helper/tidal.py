@@ -42,15 +42,7 @@ def _bind_login_session(obj: object, session: Session | None) -> None:
 
 
 def name_builder_artist(media: Track | Video | Album, delimiter: str = ", ") -> str:
-    """Return a delimited string of artist names for the given media.
-
-    Args:
-        media (Track | Video | Album): Media object.
-        delimiter (str): Delimiter between names. Defaults to ", ".
-
-    Returns:
-        str: Delimited artist names.
-    """
+    """Return a delimited string of artist names for the given media."""
     artists = media.artists or []
     names = [artist.name for artist in artists if artist.name]
     return delimiter.join(names)
@@ -61,16 +53,7 @@ def name_builder_album_artist(
     first_only: bool = False,
     delimiter: str = ", ",
 ) -> str:
-    """Return a delimited string of main album artist names.
-
-    Args:
-        media (Track | Album): Media object.
-        first_only (bool): Only include the first main artist. Defaults to False.
-        delimiter (str): Delimiter between names. Defaults to ", ".
-
-    Returns:
-        str: Delimited album artist names.
-    """
+    """Return a delimited string of main album artist names."""
     artists_tmp: list[str] = []
     artists = (media.album.artists if isinstance(media, Track) and media.album is not None else media.artists) or []
 
@@ -85,14 +68,7 @@ def name_builder_album_artist(
 
 
 def name_builder_title(media: Track | Video | Mix | Playlist | Album) -> str:
-    """Return the display title for a media object.
-
-    Args:
-        media: Any TIDAL media object.
-
-    Returns:
-        str: Display title.
-    """
+    """Return the display title for a media object."""
     if isinstance(media, Mix):
         name = getattr(media, "name", None)
         return media.title or (name if isinstance(name, str) else "") or ""
@@ -107,44 +83,23 @@ def name_builder_title(media: Track | Video | Mix | Playlist | Album) -> str:
 
 
 def name_builder_item(media: Track | Video) -> str:
-    """Return 'Artist(s) - Title' string for a track or video.
-
-    Args:
-        media (Track | Video): Media object.
-
-    Returns:
-        str: Formatted name string.
-    """
+    """Return 'Artist(s) - Title' string for a track or video."""
     return f"{name_builder_artist(media)} - {name_builder_title(media)}"
 
 
 def get_tidal_media_id(url_or_id_media: str) -> str:
-    """Extract the media ID from a TIDAL URL or return the value as-is.
-
-    Args:
-        url_or_id_media (str): Full TIDAL URL or bare ID.
-
-    Returns:
-        str: Media ID.
-    """
+    """Extract the media ID from a TIDAL URL or return the value as-is."""
     id_dirty = url_or_id_media.rsplit("/", 1)[-1]
     return id_dirty.rsplit("?", 1)[0]
 
 
 def get_tidal_media_type(url_media: str) -> MediaType | bool:
-    """Determine the MediaType from a TIDAL URL.
-
-    Args:
-        url_media (str): Full TIDAL URL.
-
-    Returns:
-        MediaType | bool: Detected media type or False if unrecognised.
-    """
+    """Determine the MediaType from a TIDAL URL, or False if unrecognised."""
     result: MediaType | bool = False
     url_split = url_media.split("/")[-2]
 
     if len(url_split) > 1:
-        media_name = url_media.split("/")[-2]
+        media_name = url_split
 
         _map = {
             "track": MediaType.TRACK,
@@ -160,14 +115,7 @@ def get_tidal_media_type(url_media: str) -> MediaType | bool:
 
 
 def url_ending_clean(url: str) -> str:
-    """Strip trailing '/u' or '?u' from a TIDAL URL.
-
-    Args:
-        url (str): URL to clean.
-
-    Returns:
-        str: Cleaned URL.
-    """
+    """Strip trailing '/u' or '?u' from a TIDAL URL."""
     return url[:-2] if url.endswith(("/u", "?u")) else url
 
 
@@ -409,18 +357,6 @@ def instantiate_media(
     within the current session (avoids redundant HTTP calls when the same
     media ID is requested multiple times, e.g. all tracks of an album).
 
-    Args:
-        session (Session): Active TIDAL session.
-        media_type (MediaType): Type of the media.
-        id_media (str): Media ID.
-        cache (TTLCache | None): Optional response cache. Defaults to None.
-        hifi_client (HiFiApiClient | None): Hi-Fi metadata client.
-        prefer_hifi (bool): Prefer Hi-Fi API for metadata resolution.
-        oauth_fallback (bool): Fallback to OAuth metadata resolution when Hi-Fi fails.
-
-    Returns:
-        A TIDAL media object.
-
     Raises:
         MediaUnknown: If the media type is not recognised.
     """
@@ -467,15 +403,7 @@ def items_results_all(
     media_list: Mix | Playlist | Album | Artist,
     videos_include: bool = True,
 ) -> list[Track | Video | Album]:
-    """Fetch all items in a collection, handling pagination.
-
-    Args:
-        media_list: A TIDAL collection object.
-        videos_include (bool): Include videos when fetching playlists/albums.
-
-    Returns:
-        list: All media items.
-    """
+    """Fetch all items in a collection, handling pagination."""
     if isinstance(media_list, Mix):
         return list(media_list.items())
 
@@ -494,14 +422,7 @@ def items_results_all(
 def paginate_results(
     func_get_items_media: list[Callable[..., object]],
 ) -> list[object]:
-    """Paginate through all results from one or more list-fetching callables.
-
-    Args:
-        func_get_items_media (list[Callable]): Callables that accept limit/offset kwargs.
-
-    Returns:
-        list: All collected items.
-    """
+    """Paginate through all results from one or more list-fetching callables."""
     result: list[object] = []
 
     for func_media in func_get_items_media:
@@ -522,14 +443,7 @@ def paginate_results(
 
 
 def all_artist_album_ids(media_artist: Artist) -> list[int | None]:
-    """Return all album IDs for an artist (albums + EPs/singles).
-
-    Args:
-        media_artist (Artist): TIDAL Artist object.
-
-    Returns:
-        list[int | None]: List of album IDs.
-    """
+    """Return all album IDs for an artist (albums + EPs/singles)."""
     albums = [
         item
         for item in paginate_results([media_artist.get_albums, media_artist.get_ep_singles])
@@ -539,14 +453,7 @@ def all_artist_album_ids(media_artist: Artist) -> list[int | None]:
 
 
 def quality_audio_highest(media: Track | Album) -> Quality:
-    """Return the highest available audio quality for a track or album.
-
-    Args:
-        media (Track | Album): TIDAL media object.
-
-    Returns:
-        Quality: Highest available quality enum value.
-    """
+    """Return the highest available audio quality for a track or album."""
     tags = set(media.media_metadata_tags or [])
 
     if MediaMetadataTags.hi_res_lossless in tags:
@@ -557,15 +464,7 @@ def quality_audio_highest(media: Track | Album) -> Quality:
 
 
 def favorite_function_factory(tidal: Tidal, favorite_item: str) -> Callable[..., object]:
-    """Return the tidalapi callable for fetching a favorites collection.
-
-    Args:
-        tidal: Tidal config object with a .session attribute.
-        favorite_item (str): Key from FAVORITES constant dict.
-
-    Returns:
-        Callable: The function to call to fetch the favorites list.
-    """
+    """Return the tidalapi callable for fetching a favorites collection."""
     function_name: str = FAVORITES[favorite_item]["function_name"]
     favorites = cast(Any, tidal.session.user).favorites
     return cast(Callable[..., object], getattr(favorites, function_name))

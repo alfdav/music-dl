@@ -72,7 +72,6 @@ function makeTestDom() {
   const h = (tag, props = {}, ...children) => {
     const node = createNode(tag);
     Object.assign(node, props);
-    if (!node.classList || typeof node.classList.add !== 'function') node.classList = classListFor(node);
     children.forEach(c => {
       if (typeof c === 'string' || typeof c === 'number') {
         const t = createNode('#text');
@@ -245,10 +244,14 @@ describe('local codec quality decisions', () => {
   });
 
   test('local upgrade ranking never drops the persisted codec fact', () => {
-    const missingCodec = /qualityRank\((\w+)\.quality, \1\.format\)/;
-
-    expect(apiSource).not.toMatch(missingCodec);
-    expect(viewsSource).not.toMatch(missingCodec);
+    const helpers = loadQualityHelpers();
+    // Codec-sensitive inputs: dropping the codec would rank a 24-bit FLAC as Unknown.
+    expect(helpers.qualityRank('44100Hz/24bit', 'FLAC', 'flac')).toBe(3);
+    expect(helpers.qualityRank('44100Hz/24bit', 'FLAC', null)).toBe(0);
+    expect(helpers.qualityRank('44100Hz/16bit', 'FLAC', 'flac')).toBe(2);
+    expect(helpers.qualityRank('96000Hz/24bit', 'FLAC', 'flac')).toBe(4);
+    expect(helpers.qualityRank('44100Hz/16bit', 'M4A', 'aac')).toBe(1);
+    // Wiring: the call sites pass the codec through.
     expect(apiSource).toContain('qualityRank(track.quality, track.format, track.codec)');
     expect(viewsSource).toContain('qualityRank(mt.quality, mt.format, mt.codec)');
   });

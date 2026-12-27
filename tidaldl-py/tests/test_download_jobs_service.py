@@ -1,8 +1,10 @@
 import asyncio
+import contextlib
 import logging
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -13,6 +15,89 @@ def _service(tmp_path):
     from tidal_dl.gui.services.download_job_service import DownloadJobService
 
     return DownloadJobService(db_path=Path(tmp_path) / "library.db", autostart=False)
+
+
+def _fake_track(track_id=123, name="Song", *, artists=(), album=None, duration=1):
+    return SimpleNamespace(
+        id=track_id,
+        name=name,
+        full_name=name,
+        duration=duration,
+        artists=artists,
+        album=album,
+    )
+
+
+def _fake_tidal(track, *, on_track=None):
+    """Tidal stub whose session resolves any track id to ``track`` (or ``track(track_id)``)."""
+
+    class FakeSession:
+        def track(self, track_id):
+            if on_track is not None:
+                on_track(track_id)
+            return track(track_id) if callable(track) else track
+
+    return type("FakeTidal", (), {"session": FakeSession()})
+
+
+def _fake_settings(base_path, **extra_fields):
+    """Settings stub with the standard worker fields; ``extra_fields`` override or extend."""
+    fields = {
+        "download_base_path": str(base_path),
+        "skip_existing": True,
+        "format_track": "{track_title}",
+        "quality_audio": "LOSSLESS",
+    }
+    fields.update(extra_fields)
+    return type("FakeSettings", (), {"data": type("FakeSettingsData", (), fields)()})
+
+
+class _FakeDownload:
+    """Download stub with a no-op constructor; subclass and override ``item``."""
+
+    def __init__(self, **_kwargs):
+        pass
+
+
+@contextlib.contextmanager
+def _held_write_lock(db_path):
+    """Hold the SQLite write lock on ``db_path`` (BEGIN IMMEDIATE + meta row) for the block."""
+    from tidal_dl.helper.library_db import LibraryDB
+
+    writer = LibraryDB(db_path)
+    writer.open()
+    assert writer._conn is not None
+    writer._conn.execute("BEGIN IMMEDIATE")
+    writer._conn.execute(
+        "INSERT INTO library_meta (key, value) VALUES ('held', '1') "
+        "ON CONFLICT(key) DO UPDATE SET value = excluded.value"
+    )
+    try:
+        yield writer
+    finally:
+        writer._conn.rollback()
+        writer.close()
+
+
+def _gated_cancel_retry_cls(retry_entered, allow_retry, retry_done):
+    """DownloadJobService whose deferred cancel retry blocks until ``allow_retry`` is set."""
+    from tidal_dl.gui.services.download_job_service import DownloadJobService
+
+    class GatedRetryService(DownloadJobService):
+        _cancel_retry_base_delay = 0.005
+        _cancel_retry_max_delay = 0.01
+
+        def _cancel_job_ids_in_database(self, target_job_ids, *, req_id=None):
+            if req_id is not None:
+                retry_entered.set()
+                assert allow_retry.wait(timeout=5.0)
+                try:
+                    return super()._cancel_job_ids_in_database(target_job_ids, req_id=req_id)
+                finally:
+                    retry_done.set()
+            return super()._cancel_job_ids_in_database(target_job_ids, req_id=req_id)
+
+    return GatedRetryService
 
 
 def test_job_models_normalize_db_row():
@@ -144,6 +229,9 @@ def test_worker_preserves_quality_mismatch_reason(tmp_path, caplog):
             "finished_at": status["finished_at"],
             "error": reason,
         }
+        assert status["started_at"] is not None
+        assert status["finished_at"] is not None
+        assert status["finished_at"] >= status["started_at"]
         assert history[0]["status"] == "error"
         assert history[0]["error"] == reason
         assert not any(item["type"] == "complete" for item in events)
@@ -296,40 +384,12 @@ def test_worker_executes_download_job_and_records_history(
     service = _service(tmp_path)
     song_path = _write_valid_flac(tmp_path / "Song.flac")
 
-    class FakeTrack:
-        id = 123
-        name = "Song"
-        full_name = "Song"
-        duration = 1
-        artists = ()
-        album = None
-
-    class FakeSession:
-        def track(self, track_id):
-            assert track_id == 123
-            return FakeTrack()
-
-    class FakeTidal:
-        session = FakeSession()
-
-    class FakeSettingsData:
-        download_base_path = str(tmp_path)
-        skip_existing = True
-        format_track = "{track_title}"
-        quality_audio = "LOSSLESS"
-
-    class FakeSettings:
-        data = FakeSettingsData()
-
-    class FakeDownload:
-        def __init__(self, **kwargs):
-            pass
-
+    class FakeDownload(_FakeDownload):
         def item(self, **kwargs):
             return download_outcome, song_path
 
-    monkeypatch.setattr("tidal_dl.gui.services.download_job_service.Tidal", FakeTidal)
-    monkeypatch.setattr("tidal_dl.gui.services.download_job_service.Settings", FakeSettings)
+    monkeypatch.setattr("tidal_dl.gui.services.download_job_service.Tidal", _fake_tidal(_fake_track()))
+    monkeypatch.setattr("tidal_dl.gui.services.download_job_service.Settings", _fake_settings(tmp_path))
     monkeypatch.setattr("tidal_dl.gui.services.download_job_service.Download", FakeDownload)
 
     service.enqueue_download([123])
@@ -346,43 +406,15 @@ def test_worker_failed_outcome_records_error_without_complete(tmp_path, monkeypa
     service = _service(tmp_path)
     service.enqueue_download([123])
 
-    class FakeTrack:
-        id = 123
-        name = "Song"
-        full_name = "Song"
-        duration = 1
-        artists = ()
-        album = None
-
-    class FakeSession:
-        def track(self, track_id):
-            assert track_id == 123
-            return FakeTrack()
-
-    class FakeTidal:
-        session = FakeSession()
-
     download_path = tmp_path / "downloads"
 
-    class FakeSettingsData:
-        download_base_path = str(download_path)
-        skip_existing = True
-        format_track = "{track_title}"
-        quality_audio = "LOSSLESS"
-
-    class FakeSettings:
-        data = FakeSettingsData()
-
-    class FakeDownload:
-        def __init__(self, **kwargs):
-            pass
-
+    class FakeDownload(_FakeDownload):
         def item(self, **kwargs):
             return DownloadOutcome.FAILED, ""
 
     events = []
-    monkeypatch.setattr("tidal_dl.gui.services.download_job_service.Tidal", FakeTidal)
-    monkeypatch.setattr("tidal_dl.gui.services.download_job_service.Settings", FakeSettings)
+    monkeypatch.setattr("tidal_dl.gui.services.download_job_service.Tidal", _fake_tidal(_fake_track()))
+    monkeypatch.setattr("tidal_dl.gui.services.download_job_service.Settings", _fake_settings(download_path))
     monkeypatch.setattr("tidal_dl.gui.services.download_job_service.Download", FakeDownload)
     service.events.broadcast = events.append
 
@@ -407,16 +439,7 @@ def test_worker_terminalizes_cancelled_claimed_job_without_success_history(tmp_p
     events = []
     service.events.broadcast = events.append
 
-    class FakeSettingsData:
-        download_base_path = str(tmp_path)
-        skip_existing = True
-        format_track = "{track_title}"
-        quality_audio = "LOSSLESS"
-
-    class FakeSettings:
-        data = FakeSettingsData()
-
-    monkeypatch.setattr("tidal_dl.gui.services.download_job_service.Settings", FakeSettings)
+    monkeypatch.setattr("tidal_dl.gui.services.download_job_service.Settings", _fake_settings(tmp_path))
 
     service.execute_job_for_test(job)
 
@@ -488,44 +511,13 @@ def test_worker_executes_upgrade_job_and_marks_new_path(tmp_path, monkeypatch):
         ]
     )
 
-    class FakeArtist:
-        name = "Test Artist"
-
     class FakeAlbum:
         name = "Album"
 
         def image(self, size):
             return f"https://img.example.com/{size}.jpg"
 
-    class FakeTrack:
-        id = 123
-        name = "Song"
-        full_name = "Song"
-        artists = (FakeArtist(),)
-        album = FakeAlbum()
-
-    class FakeSession:
-        def track(self, track_id):
-            assert track_id == 123
-            return FakeTrack()
-
-    class FakeTidal:
-        session = FakeSession()
-
-    class FakeSettingsData:
-        download_base_path = str(tmp_path)
-        skip_existing = True
-        format_track = "{track_title}"
-        quality_audio = "LOSSLESS"
-        upgrade_target_quality = "HI_RES_LOSSLESS"
-
-    class FakeSettings:
-        data = FakeSettingsData()
-
-    class FakeDownload:
-        def __init__(self, **kwargs):
-            pass
-
+    class FakeDownload(_FakeDownload):
         def item(self, **kwargs):
             assert kwargs["duplicate_action_override"] == "redownload"
             return "downloaded", new_path
@@ -547,8 +539,16 @@ def test_worker_executes_upgrade_job_and_marks_new_path(tmp_path, monkeypatch):
         finally:
             reg_db.close()
 
-    monkeypatch.setattr("tidal_dl.gui.services.download_job_service.Tidal", FakeTidal)
-    monkeypatch.setattr("tidal_dl.gui.services.download_job_service.Settings", FakeSettings)
+    monkeypatch.setattr(
+        "tidal_dl.gui.services.download_job_service.Tidal",
+        _fake_tidal(
+            _fake_track(123, "Song", artists=(SimpleNamespace(name="Test Artist"),), album=FakeAlbum())
+        ),
+    )
+    monkeypatch.setattr(
+        "tidal_dl.gui.services.download_job_service.Settings",
+        _fake_settings(tmp_path, upgrade_target_quality="HI_RES_LOSSLESS"),
+    )
     monkeypatch.setattr("tidal_dl.gui.services.download_job_service.Download", FakeDownload)
     monkeypatch.setattr(
         "tidal_dl.gui.services.download_job_service.DownloadOutcome",
@@ -633,44 +633,13 @@ def test_worker_upgrade_renames_replacement_to_original_path_after_cleanup(tmp_p
         ]
     )
 
-    class FakeArtist:
-        name = "Test Artist"
-
     class FakeAlbum:
         name = "Album"
 
         def image(self, size):
             return f"https://img.example.com/{size}.jpg"
 
-    class FakeTrack:
-        id = 123
-        name = "Song"
-        full_name = "Song"
-        artists = (FakeArtist(),)
-        album = FakeAlbum()
-
-    class FakeSession:
-        def track(self, track_id):
-            assert track_id == 123
-            return FakeTrack()
-
-    class FakeTidal:
-        session = FakeSession()
-
-    class FakeSettingsData:
-        download_base_path = str(tmp_path)
-        skip_existing = True
-        format_track = "{track_title}"
-        quality_audio = "LOSSLESS"
-        upgrade_target_quality = "HI_RES_LOSSLESS"
-
-    class FakeSettings:
-        data = FakeSettingsData()
-
-    class FakeDownload:
-        def __init__(self, **kwargs):
-            pass
-
+    class FakeDownload(_FakeDownload):
         def item(self, **kwargs):
             assert kwargs["duplicate_action_override"] == "redownload"
             return "downloaded", replacement_path
@@ -687,8 +656,16 @@ def test_worker_upgrade_renames_replacement_to_original_path_after_cleanup(tmp_p
         trashed.append(path)
         Path(path).unlink(missing_ok=True)
 
-    monkeypatch.setattr("tidal_dl.gui.services.download_job_service.Tidal", FakeTidal)
-    monkeypatch.setattr("tidal_dl.gui.services.download_job_service.Settings", FakeSettings)
+    monkeypatch.setattr(
+        "tidal_dl.gui.services.download_job_service.Tidal",
+        _fake_tidal(
+            _fake_track(123, "Song", artists=(SimpleNamespace(name="Test Artist"),), album=FakeAlbum())
+        ),
+    )
+    monkeypatch.setattr(
+        "tidal_dl.gui.services.download_job_service.Settings",
+        _fake_settings(tmp_path, upgrade_target_quality="HI_RES_LOSSLESS"),
+    )
     monkeypatch.setattr("tidal_dl.gui.services.download_job_service.Download", FakeDownload)
     monkeypatch.setattr(
         "tidal_dl.gui.services.download_job_service.DownloadOutcome",
@@ -742,39 +719,12 @@ def test_claim_progress_event_includes_remaining_queue_counts(tmp_path, monkeypa
     events = []
     service.events.broadcast = events.append
 
-    class FakeTrack:
-        id = 1
-        name = "Song"
-        full_name = "Song"
-        duration = 1
-        artists = ()
-        album = None
-
-    class FakeSession:
-        def track(self, track_id):
-            return FakeTrack()
-
-    class FakeTidal:
-        session = FakeSession()
-
-    class FakeSettingsData:
-        download_base_path = str(tmp_path)
-        skip_existing = True
-        format_track = "{track_title}"
-        quality_audio = "LOSSLESS"
-
-    class FakeSettings:
-        data = FakeSettingsData()
-
-    class FakeDownload:
-        def __init__(self, **kwargs):
-            pass
-
+    class FakeDownload(_FakeDownload):
         def item(self, **kwargs):
             return DownloadOutcome.DOWNLOADED, _write_valid_flac(tmp_path / "Song.flac")
 
-    monkeypatch.setattr("tidal_dl.gui.services.download_job_service.Tidal", FakeTidal)
-    monkeypatch.setattr("tidal_dl.gui.services.download_job_service.Settings", FakeSettings)
+    monkeypatch.setattr("tidal_dl.gui.services.download_job_service.Tidal", _fake_tidal(_fake_track(1)))
+    monkeypatch.setattr("tidal_dl.gui.services.download_job_service.Settings", _fake_settings(tmp_path))
     monkeypatch.setattr("tidal_dl.gui.services.download_job_service.Download", FakeDownload)
 
     job = service.claim_next_for_test()
@@ -824,37 +774,15 @@ def test_cancel_all_during_metadata_does_not_emit_downloading_progress(tmp_path,
     events = []
     service.events.broadcast = events.append
 
-    class FakeTrack:
-        id = 123
-        name = "Song"
-        full_name = "Song"
-        duration = 1
-        artists = ()
-        album = None
-
-    class FakeSession:
-        def track(self, track_id):
-            service.cancel()
-            return FakeTrack()
-
-    class FakeTidal:
-        session = FakeSession()
-
-    class FakeSettingsData:
-        download_base_path = str(tmp_path)
-        skip_existing = True
-        format_track = "{track_title}"
-        quality_audio = "LOSSLESS"
-
-    class FakeSettings:
-        data = FakeSettingsData()
-
     class FakeDownload:
         def __init__(self, **kwargs):
             raise AssertionError("download should not start after cancel-all")
 
-    monkeypatch.setattr("tidal_dl.gui.services.download_job_service.Tidal", FakeTidal)
-    monkeypatch.setattr("tidal_dl.gui.services.download_job_service.Settings", FakeSettings)
+    monkeypatch.setattr(
+        "tidal_dl.gui.services.download_job_service.Tidal",
+        _fake_tidal(_fake_track(), on_track=lambda _track_id: service.cancel()),
+    )
+    monkeypatch.setattr("tidal_dl.gui.services.download_job_service.Settings", _fake_settings(tmp_path))
     monkeypatch.setattr("tidal_dl.gui.services.download_job_service.Download", FakeDownload)
 
     service.execute_job_for_test(job)
@@ -874,40 +802,13 @@ def test_cancel_all_during_retryable_failure_does_not_mark_retrying(tmp_path, mo
     events = []
     service.events.broadcast = events.append
 
-    class FakeTrack:
-        id = 123
-        name = "Song"
-        full_name = "Song"
-        duration = 1
-        artists = ()
-        album = None
-
-    class FakeSession:
-        def track(self, track_id):
-            return FakeTrack()
-
-    class FakeTidal:
-        session = FakeSession()
-
-    class FakeSettingsData:
-        download_base_path = str(tmp_path)
-        skip_existing = True
-        format_track = "{track_title}"
-        quality_audio = "LOSSLESS"
-
-    class FakeSettings:
-        data = FakeSettingsData()
-
-    class FakeDownload:
-        def __init__(self, **kwargs):
-            pass
-
+    class FakeDownload(_FakeDownload):
         def item(self, **kwargs):
             service.cancel()
             raise ConnectionError("network dropped")
 
-    monkeypatch.setattr("tidal_dl.gui.services.download_job_service.Tidal", FakeTidal)
-    monkeypatch.setattr("tidal_dl.gui.services.download_job_service.Settings", FakeSettings)
+    monkeypatch.setattr("tidal_dl.gui.services.download_job_service.Tidal", _fake_tidal(_fake_track()))
+    monkeypatch.setattr("tidal_dl.gui.services.download_job_service.Settings", _fake_settings(tmp_path))
     monkeypatch.setattr("tidal_dl.gui.services.download_job_service.Download", FakeDownload)
     monkeypatch.setattr("tidal_dl.gui.services.download_job_service.time.sleep", lambda *_args: None)
 
@@ -949,34 +850,7 @@ def test_refused_retry_update_finishes_cancel_without_backoff(tmp_path, monkeypa
     slept = []
     service.events.broadcast = events.append
 
-    class FakeTrack:
-        id = 123
-        name = "Song"
-        full_name = "Song"
-        duration = 1
-        artists = ()
-        album = None
-
-    class FakeSession:
-        def track(self, track_id):
-            return FakeTrack()
-
-    class FakeTidal:
-        session = FakeSession()
-
-    class FakeSettingsData:
-        download_base_path = str(tmp_path)
-        skip_existing = True
-        format_track = "{track_title}"
-        quality_audio = "LOSSLESS"
-
-    class FakeSettings:
-        data = FakeSettingsData()
-
-    class FakeDownload:
-        def __init__(self, **kwargs):
-            pass
-
+    class FakeDownload(_FakeDownload):
         def item(self, **kwargs):
             item_calls.append(1)
             raise ConnectionError("network dropped")
@@ -989,8 +863,8 @@ def test_refused_retry_update_finishes_cancel_without_backoff(tmp_path, monkeypa
         return original_update(job_to_update, **fields)
 
     service._update_job = refuse_retrying
-    monkeypatch.setattr("tidal_dl.gui.services.download_job_service.Tidal", FakeTidal)
-    monkeypatch.setattr("tidal_dl.gui.services.download_job_service.Settings", FakeSettings)
+    monkeypatch.setattr("tidal_dl.gui.services.download_job_service.Tidal", _fake_tidal(_fake_track()))
+    monkeypatch.setattr("tidal_dl.gui.services.download_job_service.Settings", _fake_settings(tmp_path))
     monkeypatch.setattr("tidal_dl.gui.services.download_job_service.Download", FakeDownload)
     monkeypatch.setattr(
         "tidal_dl.gui.services.download_job_service.time.sleep",
@@ -1015,43 +889,18 @@ def test_cancel_all_stays_set_while_peer_worker_is_in_flight(tmp_path, monkeypat
     release_item = threading.Event()
     events: list[dict] = []
 
-    class FakeTrack:
-        id = 123
-        name = "Song"
-        full_name = "Song"
-        duration = 1
-        artists = ()
-        album = None
-
-    class FakeSession:
-        def track(self, track_id):
-            return FakeTrack()
-
-    class FakeTidal:
-        session = FakeSession()
-
-    class FakeSettingsData:
-        download_base_path = str(tmp_path)
-        skip_existing = True
-        format_track = "{track_title}"
-        quality_audio = "LOSSLESS"
-        download_delay = False
-        downloads_concurrent_max = 2
-
-    class FakeSettings:
-        data = FakeSettingsData()
-
-    class FakeDownload:
-        def __init__(self, **kwargs):
-            pass
-
+    class FakeDownload(_FakeDownload):
         def item(self, **kwargs):
             item_entered.set()
             assert release_item.wait(timeout=5)
             return DownloadOutcome.DOWNLOADED, _write_valid_flac(tmp_path / "song.flac")
 
     def dependencies():
-        return FakeSettings, FakeTidal, FakeDownload
+        return (
+            _fake_settings(tmp_path, download_delay=False, downloads_concurrent_max=2),
+            _fake_tidal(_fake_track()),
+            FakeDownload,
+        )
 
     service = DownloadJobService(
         db_path=tmp_path / "library.db",
@@ -1068,7 +917,7 @@ def test_cancel_all_stays_set_while_peer_worker_is_in_flight(tmp_path, monkeypat
 
         result = service.cancel()
         assert result["status"] == "cancelled"
-        # Idle worker loops every 0.25s and used to clear the flag immediately.
+        # The cancel flag must survive idle worker loop iterations.
         time.sleep(0.8)
         assert service._cancel_all is True
         assert service._is_cancel_requested(in_flight) is True
@@ -1093,37 +942,10 @@ def test_cancel_all_clears_only_after_all_workers_acknowledge(tmp_path, monkeypa
     second_started = threading.Event()
     item_calls: list[int] = []
 
-    class FakeTrack:
-        def __init__(self, track_id):
-            self.id = track_id
-            self.name = f"Song {track_id}"
-            self.full_name = self.name
-            self.duration = 1
-            self.artists = ()
-            self.album = None
+    def make_track(track_id):
+        return _fake_track(int(track_id), f"Song {track_id}")
 
-    class FakeSession:
-        def track(self, track_id):
-            return FakeTrack(int(track_id))
-
-    class FakeTidal:
-        session = FakeSession()
-
-    class FakeSettingsData:
-        download_base_path = str(tmp_path)
-        skip_existing = True
-        format_track = "{track_title}"
-        quality_audio = "LOSSLESS"
-        download_delay = False
-        downloads_concurrent_max = 2
-
-    class FakeSettings:
-        data = FakeSettingsData()
-
-    class FakeDownload:
-        def __init__(self, **kwargs):
-            pass
-
+    class FakeDownload(_FakeDownload):
         def item(self, **kwargs):
             media = kwargs.get("media")
             track_id = getattr(media, "id", None)
@@ -1136,7 +958,11 @@ def test_cancel_all_clears_only_after_all_workers_acknowledge(tmp_path, monkeypa
             return DownloadOutcome.DOWNLOADED, _write_valid_flac(tmp_path / f"{track_id}.flac")
 
     def dependencies():
-        return FakeSettings, FakeTidal, FakeDownload
+        return (
+            _fake_settings(tmp_path, download_delay=False, downloads_concurrent_max=2),
+            _fake_tidal(make_track),
+            FakeDownload,
+        )
 
     service = DownloadJobService(
         db_path=tmp_path / "library.db",
@@ -1178,42 +1004,20 @@ def test_history_records_delivered_quality_when_session_falls_back(tmp_path, mon
     events = []
     service.events.broadcast = events.append
 
-    class FakeTrack:
-        id = 66024828
-        name = "If I Didn't Have Your Love"
-        full_name = "If I Didn't Have Your Love"
-        duration = 1
-        artists = ()
-        album = None
-
-    class FakeSession:
-        def track(self, track_id):
-            return FakeTrack()
-
-    class FakeTidal:
-        session = FakeSession()
-
-    class FakeSettingsData:
-        download_base_path = str(tmp_path)
-        skip_existing = True
-        format_track = "{track_title}"
-        quality_audio = "HI_RES_LOSSLESS"
-        download_delay = False
-
-    class FakeSettings:
-        data = FakeSettingsData()
-
-    class FakeDownload:
+    class FakeDownload(_FakeDownload):
         last_delivered_quality = "LOSSLESS"
-
-        def __init__(self, **kwargs):
-            pass
 
         def item(self, **kwargs):
             return DownloadOutcome.DOWNLOADED, _write_valid_flac(tmp_path / "cohen.flac")
 
-    monkeypatch.setattr("tidal_dl.gui.services.download_job_service.Tidal", FakeTidal)
-    monkeypatch.setattr("tidal_dl.gui.services.download_job_service.Settings", FakeSettings)
+    monkeypatch.setattr(
+        "tidal_dl.gui.services.download_job_service.Tidal",
+        _fake_tidal(_fake_track(66024828, "If I Didn't Have Your Love")),
+    )
+    monkeypatch.setattr(
+        "tidal_dl.gui.services.download_job_service.Settings",
+        _fake_settings(tmp_path, quality_audio="HI_RES_LOSSLESS", download_delay=False),
+    )
     monkeypatch.setattr("tidal_dl.gui.services.download_job_service.Download", FakeDownload)
 
     service.enqueue_download([66024828])
@@ -2631,19 +2435,8 @@ def test_cancel_by_id_defers_instead_of_raising_while_the_database_is_held(tmp_p
     seed.close()
 
     svc = DownloadJobService(db_path=db_path, autostart=False)
-    writer = LibraryDB(db_path)
-    writer.open()
-    assert writer._conn is not None
-    writer._conn.execute("BEGIN IMMEDIATE")
-    writer._conn.execute(
-        "INSERT INTO library_meta (key, value) VALUES ('held', '1') "
-        "ON CONFLICT(key) DO UPDATE SET value = excluded.value"
-    )
-    try:
-        result = svc.cancel([42])
-    finally:
-        writer._conn.rollback()
-        writer.close()
+    with _held_write_lock(db_path):
+            result = svc.cancel([42])
 
     assert result == {
         "status": "deferred",
@@ -2692,19 +2485,8 @@ def test_cancel_all_defers_and_keeps_the_intent_while_the_database_is_held(tmp_p
     seed.close()
 
     svc = DownloadJobService(db_path=db_path, autostart=False)
-    writer = LibraryDB(db_path)
-    writer.open()
-    assert writer._conn is not None
-    writer._conn.execute("BEGIN IMMEDIATE")
-    writer._conn.execute(
-        "INSERT INTO library_meta (key, value) VALUES ('held', '1') "
-        "ON CONFLICT(key) DO UPDATE SET value = excluded.value"
-    )
-    try:
-        result = svc.cancel()
-    finally:
-        writer._conn.rollback()
-        writer.close()
+    with _held_write_lock(db_path):
+            result = svc.cancel()
 
     assert result["status"] == "deferred"
     assert result["deferred"] is True
@@ -2731,7 +2513,6 @@ def test_cancel_all_defers_and_keeps_the_intent_while_the_database_is_held(tmp_p
 def test_deferred_targeted_cancel_does_not_leak_into_fresh_retry(tmp_path):
     """Task 1.1: deferred cancel([42]) must cancel only original job, never a fresh retry."""
     from tidal_dl.gui.services.download_job_service import DownloadJobService
-    from tidal_dl.helper.library_db import LibraryDB
 
     music_dir = tmp_path / "music"
     db_path = tmp_path / "library.db"
@@ -2793,19 +2574,8 @@ def test_deferred_targeted_cancel_does_not_leak_into_fresh_retry(tmp_path):
             orig_job = svc.get_job(1)
             assert orig_job is not None
 
-            writer = LibraryDB(db_path)
-            writer.open()
-            assert writer._conn is not None
-            writer._conn.execute("BEGIN IMMEDIATE")
-            writer._conn.execute(
-                "INSERT INTO library_meta (key, value) VALUES ('held', '1') "
-                "ON CONFLICT(key) DO UPDATE SET value = excluded.value"
-            )
-            try:
-                resp = await asyncio.to_thread(svc.cancel, [42])
-            finally:
-                writer._conn.rollback()
-                writer.close()
+            with _held_write_lock(db_path):
+                    resp = await asyncio.to_thread(svc.cancel, [42])
 
             assert resp == {
                 "status": "deferred",
@@ -2823,7 +2593,7 @@ def test_deferred_targeted_cancel_does_not_leak_into_fresh_retry(tmp_path):
             assert stored_orig.status.value == "cancelled"
             assert svc.history(limit=10)["downloads"] == []
 
-            # Step 3: enqueue track 42 again; must get a new job ID and complete cleanly.
+            # Enqueue track 42 again; must get a new job ID and complete cleanly.
             assert svc.enqueue_download([42], quality="LOSSLESS") == {
                 "status": "queued",
                 "count": 1,
@@ -2865,7 +2635,6 @@ def test_deferred_targeted_cancel_does_not_leak_into_fresh_retry(tmp_path):
 def test_cancelled_in_flight_job_hitting_network_error_marks_cancelled_not_error(tmp_path):
     """Reproduces the race in test_cancel_endpoint_reports_deferred_instead_of_500."""
     from tidal_dl.gui.services.download_job_service import DownloadJobService
-    from tidal_dl.helper.library_db import LibraryDB
 
     db_path = tmp_path / "library.db"
     track_entered = threading.Event()
@@ -2911,19 +2680,8 @@ def test_cancelled_in_flight_job_hitting_network_error_marks_cancelled_not_error
         svc.start_worker()
         try:
             assert await asyncio.to_thread(track_entered.wait, 5.0)
-            writer = LibraryDB(db_path)
-            writer.open()
-            assert writer._conn is not None
-            writer._conn.execute("BEGIN IMMEDIATE")
-            writer._conn.execute(
-                "INSERT INTO library_meta (key, value) VALUES ('held', '1') "
-                "ON CONFLICT(key) DO UPDATE SET value = excluded.value"
-            )
-            try:
-                resp = await asyncio.to_thread(svc.cancel)
-            finally:
-                writer._conn.rollback()
-                writer.close()
+            with _held_write_lock(db_path):
+                    resp = await asyncio.to_thread(svc.cancel)
 
             assert resp["status"] == "deferred"
             allow_track_fail.set()
@@ -2953,8 +2711,6 @@ def test_cancel_empty_track_ids_is_noop_without_cancelling_other_tracks(tmp_path
     svc = DownloadJobService(db_path=tmp_path / "empty_cancel.db", autostart=False)
     svc.enqueue_download([51], quality="LOSSLESS")
 
-    events = _run_with_events(svc, lambda: None)
-    assert events == []
     res = svc.cancel([])
 
     assert res == {"status": "cancelled", "count": 0, "active_count": 1}
@@ -2967,26 +2723,11 @@ def test_cancel_empty_track_ids_is_noop_without_cancelling_other_tracks(tmp_path
 
 def test_race_writer_unlocks_while_queued_job_becomes_running(tmp_path):
     """Task 1.2 row 1: queued job claimed before delayed retry still stops at checkpoint."""
-    from tidal_dl.gui.services.download_job_service import DownloadJobService
-    from tidal_dl.helper.library_db import LibraryDB
 
     retry_entered = threading.Event()
     allow_retry = threading.Event()
     retry_done = threading.Event()
-
-    class GatedRetryService(DownloadJobService):
-        _cancel_retry_base_delay = 0.005
-        _cancel_retry_max_delay = 0.01
-
-        def _cancel_job_ids_in_database(self, target_job_ids, *, req_id=None):
-            if req_id is not None:
-                retry_entered.set()
-                assert allow_retry.wait(timeout=5.0)
-                try:
-                    return super()._cancel_job_ids_in_database(target_job_ids, req_id=req_id)
-                finally:
-                    retry_done.set()
-            return super()._cancel_job_ids_in_database(target_job_ids, req_id=req_id)
+    GatedRetryService = _gated_cancel_retry_cls(retry_entered, allow_retry, retry_done)
 
     class Track101:
         id = 101
@@ -3025,18 +2766,8 @@ def test_race_writer_unlocks_while_queued_job_becomes_running(tmp_path):
     )
     try:
         svc.enqueue_download([101], quality="LOSSLESS")
-        writer = LibraryDB(db_path)
-        writer.open()
-        writer._conn.execute("BEGIN IMMEDIATE")
-        writer._conn.execute(
-            "INSERT INTO library_meta (key, value) VALUES ('held', '1') "
-            "ON CONFLICT(key) DO UPDATE SET value = excluded.value"
-        )
-        try:
-            resp = svc.cancel([101])
-        finally:
-            writer._conn.rollback()
-            writer.close()
+        with _held_write_lock(db_path):
+                resp = svc.cancel([101])
 
         assert resp["status"] == "deferred"
         assert retry_entered.wait(timeout=5.0)
@@ -3064,28 +2795,13 @@ def test_race_writer_unlocks_while_queued_job_becomes_running(tmp_path):
 
 def test_race_original_completes_before_delayed_cancel_then_requeues(tmp_path):
     """Task 1.2 row 2: completed original and requeued job are both untouched by delayed cancel."""
-    from tidal_dl.gui.services.download_job_service import DownloadJobService
-    from tidal_dl.helper.library_db import LibraryDB
 
     retry_entered = threading.Event()
     allow_retry = threading.Event()
     retry_done = threading.Event()
+    GatedRetryService = _gated_cancel_retry_cls(retry_entered, allow_retry, retry_done)
     music_dir = tmp_path / "music"
     expected_out = music_dir / "Artist" / "Album" / "Track 102.flac"
-
-    class GatedRetryService(DownloadJobService):
-        _cancel_retry_base_delay = 0.005
-        _cancel_retry_max_delay = 0.01
-
-        def _cancel_job_ids_in_database(self, target_job_ids, *, req_id=None):
-            if req_id is not None:
-                retry_entered.set()
-                assert allow_retry.wait(timeout=5.0)
-                try:
-                    return super()._cancel_job_ids_in_database(target_job_ids, req_id=req_id)
-                finally:
-                    retry_done.set()
-            return super()._cancel_job_ids_in_database(target_job_ids, req_id=req_id)
 
     class Track102:
         id = 102
@@ -3129,18 +2845,8 @@ def test_race_original_completes_before_delayed_cancel_then_requeues(tmp_path):
     )
     try:
         svc.enqueue_download([102], quality="LOSSLESS")
-        writer = LibraryDB(db_path)
-        writer.open()
-        writer._conn.execute("BEGIN IMMEDIATE")
-        writer._conn.execute(
-            "INSERT INTO library_meta (key, value) VALUES ('held', '1') "
-            "ON CONFLICT(key) DO UPDATE SET value = excluded.value"
-        )
-        try:
-            resp = svc.cancel([102])
-        finally:
-            writer._conn.rollback()
-            writer.close()
+        with _held_write_lock(db_path):
+                resp = svc.cancel([102])
 
         assert resp["status"] == "deferred"
         assert retry_entered.wait(timeout=5.0)
@@ -3185,7 +2891,6 @@ def test_race_overlapping_targeted_cancel_requests(tmp_path):
     import sqlite3
 
     from tidal_dl.gui.services.download_job_service import DownloadJobService
-    from tidal_dl.helper.library_db import LibraryDB
 
     # Part A: two deferred cancels for one queued job produce one cancelled event & clean state.
     cond_a = threading.Condition()
@@ -3207,19 +2912,9 @@ def test_race_overlapping_targeted_cancel_requests(tmp_path):
     svc_a = OverlapQueuedService(db_path=db_a, autostart=False)
     try:
         svc_a.enqueue_download([103], quality="LOSSLESS")
-        writer = LibraryDB(db_a)
-        writer.open()
-        writer._conn.execute("BEGIN IMMEDIATE")
-        writer._conn.execute(
-            "INSERT INTO library_meta (key, value) VALUES ('held', '1') "
-            "ON CONFLICT(key) DO UPDATE SET value = excluded.value"
-        )
-        try:
-            r1 = svc_a.cancel([103])
-            r2 = svc_a.cancel([103])
-        finally:
-            writer._conn.rollback()
-            writer.close()
+        with _held_write_lock(db_a):
+                r1 = svc_a.cancel([103])
+                r2 = svc_a.cancel([103])
 
         assert r1["status"] == "deferred" and r2["status"] == "deferred"
 
@@ -3302,19 +2997,9 @@ def test_race_overlapping_targeted_cancel_requests(tmp_path):
     try:
         svc_b.enqueue_download([104], quality="LOSSLESS")
         job = svc_b.claim_next_for_test()
-        writer = LibraryDB(db_b)
-        writer.open()
-        writer._conn.execute("BEGIN IMMEDIATE")
-        writer._conn.execute(
-            "INSERT INTO library_meta (key, value) VALUES ('held', '1') "
-            "ON CONFLICT(key) DO UPDATE SET value = excluded.value"
-        )
-        try:
-            b1 = svc_b.cancel([104])
-            b2 = svc_b.cancel([104])
-        finally:
-            writer._conn.rollback()
-            writer.close()
+        with _held_write_lock(db_b):
+                b1 = svc_b.cancel([104])
+                b2 = svc_b.cancel([104])
 
         assert b1["status"] == "deferred" and b2["status"] == "deferred"
         with cond_b:
@@ -3336,7 +3021,6 @@ def test_race_overlapping_targeted_cancel_requests(tmp_path):
 def test_race_different_tracks_targeted_together_leaves_unrelated_intact(tmp_path):
     """Task 1.2 row 4: targeted tracks cancel while unrelated queued/running work completes."""
     from tidal_dl.gui.services.download_job_service import DownloadJobService
-    from tidal_dl.helper.library_db import LibraryDB
 
     retry_done = threading.Event()
     music_dir = tmp_path / "music"
@@ -3401,18 +3085,8 @@ def test_race_different_tracks_targeted_together_leaves_unrelated_intact(tmp_pat
         j204 = svc.claim_next_for_test()
         assert j202.track_id == 202 and j204.track_id == 204
 
-        writer = LibraryDB(db_path)
-        writer.open()
-        writer._conn.execute("BEGIN IMMEDIATE")
-        writer._conn.execute(
-            "INSERT INTO library_meta (key, value) VALUES ('held', '1') "
-            "ON CONFLICT(key) DO UPDATE SET value = excluded.value"
-        )
-        try:
-            resp = svc.cancel([201, 202])
-        finally:
-            writer._conn.rollback()
-            writer.close()
+        with _held_write_lock(db_path):
+                resp = svc.cancel([201, 202])
 
         assert resp["status"] == "deferred"
         assert retry_done.wait(timeout=5.0)
@@ -3443,7 +3117,6 @@ def _run_targeted_retry_failure_case(tmp_path: Path, label: str, exc_message: st
     import sqlite3
 
     from tidal_dl.gui.services.download_job_service import DownloadJobService
-    from tidal_dl.helper.library_db import LibraryDB
 
     retry_done = threading.Event()
 
@@ -3466,18 +3139,8 @@ def _run_targeted_retry_failure_case(tmp_path: Path, label: str, exc_message: st
     svc = FailingRetryService(db_path=db_path, autostart=False)
     try:
         svc.enqueue_download([301], quality="LOSSLESS")
-        writer = LibraryDB(db_path)
-        writer.open()
-        writer._conn.execute("BEGIN IMMEDIATE")
-        writer._conn.execute(
-            "INSERT INTO library_meta (key, value) VALUES ('held', '1') "
-            "ON CONFLICT(key) DO UPDATE SET value = excluded.value"
-        )
-        try:
-            resp = svc.cancel([301])
-        finally:
-            writer._conn.rollback()
-            writer.close()
+        with _held_write_lock(db_path):
+                resp = svc.cancel([301])
 
         assert resp["status"] == "deferred"
         events = _run_with_events(svc, lambda: retry_done.wait(timeout=5.0))
@@ -3507,7 +3170,6 @@ def test_race_deferred_cancel_all_worker_early_ack_and_exhaustion(tmp_path):
     import sqlite3
 
     from tidal_dl.gui.services.download_job_service import DownloadJobService
-    from tidal_dl.helper.library_db import LibraryDB
 
     class IdleSettings:
         data = type(
@@ -3559,18 +3221,8 @@ def test_race_deferred_cancel_all_worker_early_ack_and_exhaustion(tmp_path):
     svc_a2.recover_on_startup()
     svc_a2.start_worker()
     try:
-        writer = LibraryDB(db_a2)
-        writer.open()
-        writer._conn.execute("BEGIN IMMEDIATE")
-        writer._conn.execute(
-            "INSERT INTO library_meta (key, value) VALUES ('held', '1') "
-            "ON CONFLICT(key) DO UPDATE SET value = excluded.value"
-        )
-        try:
-            resp = svc_a2.cancel()
-        finally:
-            writer._conn.rollback()
-            writer.close()
+        with _held_write_lock(db_a2):
+                resp = svc_a2.cancel()
 
         assert resp["status"] == "deferred"
         assert ack_cleared.wait(timeout=5.0)
@@ -3622,18 +3274,8 @@ def test_race_deferred_cancel_all_worker_early_ack_and_exhaustion(tmp_path):
     svc_b.recover_on_startup()
     svc_b.start_worker()
     try:
-        writer = LibraryDB(db_b)
-        writer.open()
-        writer._conn.execute("BEGIN IMMEDIATE")
-        writer._conn.execute(
-            "INSERT INTO library_meta (key, value) VALUES ('held', '1') "
-            "ON CONFLICT(key) DO UPDATE SET value = excluded.value"
-        )
-        try:
-            resp_b = svc_b.cancel()
-        finally:
-            writer._conn.rollback()
-            writer.close()
+        with _held_write_lock(db_b):
+                resp_b = svc_b.cancel()
 
         assert resp_b["status"] == "deferred"
         assert ack_b.wait(timeout=5.0)
@@ -3794,18 +3436,8 @@ def test_race_superseded_cancel_all_retry_cannot_cancel_new_jobs_or_unpause(tmp_
         try:
             def scenario():
                 svc.enqueue_download([1001], quality="LOSSLESS")
-                writer = LibraryDB(db_path)
-                writer.open()
-                writer._conn.execute("BEGIN IMMEDIATE")
-                writer._conn.execute(
-                    "INSERT INTO library_meta (key, value) VALUES ('held', '1') "
-                    "ON CONFLICT(key) DO UPDATE SET value = excluded.value"
-                )
-                try:
-                    resp_a = svc.cancel()
-                finally:
-                    writer._conn.rollback()
-                    writer.close()
+                with _held_write_lock(db_path):
+                        resp_a = svc.cancel()
                 assert resp_a["status"] == "deferred"
                 assert retry_a_started.wait(timeout=5.0)
 
@@ -3862,23 +3494,12 @@ def test_race_superseded_cancel_all_retry_cannot_cancel_new_jobs_or_unpause(tmp_
         try:
             def scenario2():
                 svc2.enqueue_download([2001], quality="LOSSLESS")
-                writer = LibraryDB(db2_path)
-                writer.open()
-                writer._conn.execute("BEGIN IMMEDIATE")
-                writer._conn.execute(
-                    "INSERT INTO library_meta (key, value) VALUES ('held', '1') "
-                    "ON CONFLICT(key) DO UPDATE SET value = excluded.value"
-                )
-                try:
-                    with svc2._cancel_lock:
-                        svc2._cancel_all = True
-                        svc2._cancel_generation += 1
-                        gen1 = svc2._cancel_generation
-                        svc2._cancel_all_cutoffs[gen1] = 1
-                        svc2._cancel_all_pause_gens[gen1] = svc2._pause_generation
-                finally:
-                    writer._conn.rollback()
-                    writer.close()
+                with _held_write_lock(db2_path), svc2._cancel_lock:
+                    svc2._cancel_all = True
+                    svc2._cancel_generation += 1
+                    gen1 = svc2._cancel_generation
+                    svc2._cancel_all_cutoffs[gen1] = 1
+                    svc2._cancel_all_pause_gens[gen1] = svc2._pause_generation
 
                 # Cancel B advances generation, then user pauses & enqueues 2002 (id > cutoff 1).
                 resp_b = svc2.cancel()
@@ -4038,18 +3659,8 @@ def test_race_upgrade_before_and_after_irrevocable_indexing(tmp_path):
     )
     try:
         svc_a.enqueue_upgrade([UpgradeJobInput(track_id=706, old_path=str(old_a), quality="HI_RES_LOSSLESS")])
-        writer = LibraryDB(db_a)
-        writer.open()
-        writer._conn.execute("BEGIN IMMEDIATE")
-        writer._conn.execute(
-            "INSERT INTO library_meta (key, value) VALUES ('held', '1') "
-            "ON CONFLICT(key) DO UPDATE SET value = excluded.value"
-        )
-        try:
-            resp = svc_a.cancel([706])
-        finally:
-            writer._conn.rollback()
-            writer.close()
+        with _held_write_lock(db_a):
+                resp = svc_a.cancel([706])
 
         assert resp["status"] == "deferred"
         assert retry_done_a.wait(timeout=5.0)
@@ -4084,20 +3695,7 @@ def test_race_upgrade_before_and_after_irrevocable_indexing(tmp_path):
     retry_entered_b = threading.Event()
     allow_retry_b = threading.Event()
     retry_done_b = threading.Event()
-
-    class GatedUpgradeServiceB(DownloadJobService):
-        _cancel_retry_base_delay = 0.005
-        _cancel_retry_max_delay = 0.01
-
-        def _cancel_job_ids_in_database(self, target_job_ids, *, req_id=None):
-            if req_id is not None:
-                retry_entered_b.set()
-                assert allow_retry_b.wait(timeout=5.0)
-                try:
-                    return super()._cancel_job_ids_in_database(target_job_ids, req_id=req_id)
-                finally:
-                    retry_done_b.set()
-            return super()._cancel_job_ids_in_database(target_job_ids, req_id=req_id)
+    GatedUpgradeServiceB = _gated_cancel_retry_cls(retry_entered_b, allow_retry_b, retry_done_b)
 
     def on_register_b(_path):
         assert retry_entered_b.wait(timeout=5.0)
@@ -4118,25 +3716,12 @@ def test_race_upgrade_before_and_after_irrevocable_indexing(tmp_path):
     try:
         svc_b.enqueue_upgrade([UpgradeJobInput(track_id=707, old_path=str(old_b), quality="HI_RES_LOSSLESS")])
         job_b = svc_b.claim_next_for_test()
-        writer = LibraryDB(db_b)
-        writer.open()
-        writer._conn.execute("BEGIN IMMEDIATE")
-        writer._conn.execute(
-            "INSERT INTO library_meta (key, value) VALUES ('held', '1') "
-            "ON CONFLICT(key) DO UPDATE SET value = excluded.value"
-        )
-        try:
-            resp_b = svc_b.cancel([707])
-        finally:
-            writer._conn.rollback()
-            writer.close()
+        with _held_write_lock(db_b):
+                resp_b = svc_b.cancel([707])
         assert resp_b["status"] == "deferred"
         assert retry_entered_b.wait(timeout=5.0)
 
         # Simulate crossing into INDEXING right before retry applies, then execute job.
-        # Clear in-memory pending only via the retry executing AFTER INDEXING starts:
-        # first clear _pending_cancel_requests check? No, on_register runs AFTER INDEXING DB update,
-        # and while executing before INDEXING we temporarily simulate delayed retry arriving after INDEXING!
         db_u = svc_b._open_db()
         try:
             assert db_u.update_download_job_if_active(job_b.id, status="indexing", progress=100) is True
@@ -4170,45 +3755,20 @@ def test_race_upgrade_before_and_after_irrevocable_indexing(tmp_path):
 
 def test_race_cancel_after_done_and_deferred_cancel_during_retry_backoff(tmp_path):
     """Task 1.2 row 8: done remains unchanged; deferred cancel wakes retry backoff promptly."""
-    from tidal_dl.gui.services.download_job_service import DownloadJobService
-    from tidal_dl.helper.library_db import LibraryDB
 
     # Part A: done before delayed cancel resolves -> done unchanged, no cancelled event.
     retry_entered = threading.Event()
     allow_retry = threading.Event()
     retry_done = threading.Event()
-
-    class GatedService(DownloadJobService):
-        _cancel_retry_base_delay = 0.005
-        _cancel_retry_max_delay = 0.01
-
-        def _cancel_job_ids_in_database(self, target_job_ids, *, req_id=None):
-            if req_id is not None:
-                retry_entered.set()
-                assert allow_retry.wait(timeout=5.0)
-                try:
-                    return super()._cancel_job_ids_in_database(target_job_ids, req_id=req_id)
-                finally:
-                    retry_done.set()
-            return super()._cancel_job_ids_in_database(target_job_ids, req_id=req_id)
+    GatedService = _gated_cancel_retry_cls(retry_entered, allow_retry, retry_done)
 
     db_done = tmp_path / "done_race.db"
     svc_done = GatedService(db_path=db_done, autostart=False)
     try:
         svc_done.enqueue_download([810], quality="LOSSLESS")
         job = svc_done.claim_next_for_test()
-        writer = LibraryDB(db_done)
-        writer.open()
-        writer._conn.execute("BEGIN IMMEDIATE")
-        writer._conn.execute(
-            "INSERT INTO library_meta (key, value) VALUES ('held', '1') "
-            "ON CONFLICT(key) DO UPDATE SET value = excluded.value"
-        )
-        try:
-            resp = svc_done.cancel([810])
-        finally:
-            writer._conn.rollback()
-            writer.close()
+        with _held_write_lock(db_done):
+                resp = svc_done.cancel([810])
 
         assert resp["status"] == "deferred"
         assert retry_entered.wait(timeout=5.0)
@@ -4245,19 +3805,9 @@ def test_race_cancel_after_done_and_deferred_cancel_during_retry_backoff(tmp_pat
                 if ev.get("status") == "retrying":
                     break
 
-            writer = LibraryDB(tmp_path / "deferred_backoff.db")
-            writer.open()
-            writer._conn.execute("BEGIN IMMEDIATE")
-            writer._conn.execute(
-                "INSERT INTO library_meta (key, value) VALUES ('held', '1') "
-                "ON CONFLICT(key) DO UPDATE SET value = excluded.value"
-            )
-            t0 = time.monotonic()
-            try:
+            with _held_write_lock(tmp_path / "deferred_backoff.db"):
+                t0 = time.monotonic()
                 resp_b = await asyncio.to_thread(svc_b.cancel, [801])
-            finally:
-                writer._conn.rollback()
-                writer.close()
             assert resp_b["status"] == "deferred"
 
             while True:
@@ -4446,7 +3996,6 @@ def test_race_initial_cancel_all_respects_cutoff_pause_and_busy_cutoff(tmp_path)
 def test_race_deferred_cancel_all_live_worker_respects_cutoff(tmp_path):
     """Live autostart workers honor the deferred cancel-all cutoff for freshly enqueued jobs."""
     from tidal_dl.gui.services.download_job_service import DownloadJobService
-    from tidal_dl.helper.library_db import LibraryDB
 
     music = tmp_path / "music_cutoff_worker"
     db_path = tmp_path / "live_worker_cutoff.db"
@@ -4516,18 +4065,8 @@ def test_race_deferred_cancel_all_live_worker_respects_cutoff(tmp_path):
         dependency_provider=lambda: (_Settings, _Tidal, _Download),
     )
     try:
-        writer = LibraryDB(db_path)
-        writer.open()
-        writer._conn.execute("BEGIN IMMEDIATE")
-        writer._conn.execute(
-            "INSERT INTO library_meta (key, value) VALUES ('held', '1') "
-            "ON CONFLICT(key) DO UPDATE SET value = excluded.value"
-        )
-        try:
-            resp = svc.cancel()
-        finally:
-            writer._conn.rollback()
-            writer.close()
+        with _held_write_lock(db_path):
+                resp = svc.cancel()
 
         assert resp["status"] == "deferred"
         assert ack_cleared.wait(timeout=5.0)
@@ -4595,18 +4134,8 @@ def test_race_overlapping_permanent_error_does_not_orphan_pending_cancel(tmp_pat
 
     svc = OverlappingService(db_path=db_path, autostart=False)
     try:
-        writer = LibraryDB(db_path)
-        writer.open()
-        writer._conn.execute("BEGIN IMMEDIATE")
-        writer._conn.execute(
-            "INSERT INTO library_meta (key, value) VALUES ('held', '1') "
-            "ON CONFLICT(key) DO UPDATE SET value = excluded.value"
-        )
-        try:
-            resp_a = svc.cancel()
-        finally:
-            writer._conn.rollback()
-            writer.close()
+        with _held_write_lock(db_path):
+                resp_a = svc.cancel()
 
         assert resp_a["status"] == "deferred"
         assert svc._cancel_all_pending is True
@@ -4758,18 +4287,8 @@ def test_race_overlapping_cutoff_reads_cannot_reverse_cancel_order(tmp_path):
         assert cutoff_a_done.wait(timeout=5.0)
 
         svc_a.enqueue_download([5002], quality="LOSSLESS")
-        writer = LibraryDB(db_a)
-        writer.open()
-        writer._conn.execute("BEGIN IMMEDIATE")
-        writer._conn.execute(
-            "INSERT INTO library_meta (key, value) VALUES ('held', '1') "
-            "ON CONFLICT(key) DO UPDATE SET value = excluded.value"
-        )
-        try:
-            resp_b = svc_a.cancel()
-        finally:
-            writer._conn.rollback()
-            writer.close()
+        with _held_write_lock(db_a):
+                resp_b = svc_a.cancel()
 
         assert resp_b["status"] == "deferred"
         assert retry_b_entered.wait(timeout=5.0)
@@ -4832,18 +4351,8 @@ def test_race_overlapping_cutoff_reads_cannot_reverse_cancel_order(tmp_path):
     )
     try:
         svc_b.enqueue_download([5101], quality="LOSSLESS")
-        writer_b = LibraryDB(db_b)
-        writer_b.open()
-        writer_b._conn.execute("BEGIN IMMEDIATE")
-        writer_b._conn.execute(
-            "INSERT INTO library_meta (key, value) VALUES ('held', '1') "
-            "ON CONFLICT(key) DO UPDATE SET value = excluded.value"
-        )
-        try:
+        with _held_write_lock(db_b):
             resp_1 = svc_b.cancel()
-        finally:
-            writer_b.rollback() if hasattr(writer_b, "rollback") else writer_b._conn.rollback()
-            writer_b.close()
 
         assert resp_1["status"] == "deferred"
         assert svc_b._cancel_all_pending is True

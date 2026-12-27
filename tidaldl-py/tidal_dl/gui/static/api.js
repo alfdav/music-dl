@@ -43,7 +43,6 @@ async function refreshCsrfToken() {
   return ensureUiSecret();
 }
 
-// ---- HELPERS ----
 function textEl(tag, text, className) {
   const el = document.createElement(tag);
   el.textContent = text;
@@ -172,7 +171,6 @@ const ICONS = {
   folder: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>',
 };
 
-// ---- STATE ----
 const state = {
   view: 'home',
   searchQuery: '',
@@ -211,7 +209,6 @@ async function _ensureSettingsLoaded() {
   return _settingsLoad;
 }
 
-// ---- FAVORITES CACHE ----
 // Keyed by path for local tracks or "tidal:{id}" for Tidal tracks
 const _favCache = {};
 
@@ -308,7 +305,9 @@ function _playlistUpgradeCandidates(tracks) {
 }
 
 function _setPlaylistUpgradeBadge(trackList, track, maxQuality) {
-  const row = trackList.querySelector('[data-track-id="' + _trackKey(track) + '"]');
+  // Escape the key: quotes/backslashes in a track key would break (or
+  // silently widen) the attribute selector.
+  const row = trackList.querySelector('[data-track-id="' + CSS.escape(_trackKey(track)) + '"]');
   if (!row) return false;
   const ex = row.querySelector('.upgrade-badge');
   if (ex) ex.remove();
@@ -433,7 +432,14 @@ async function _scanPlaylistUpgrades(tracks, trackList, upgradeBtn, refreshBtn, 
         body: { tracks: allUpgradeable.map(u => ({ path: u.path, tidal_track_id: u.tidal_track_id })) }
       });
       if (resp.count > 0) { refreshDlBadge(); _ensureGlobalSSE(); }
-      toast('Upgrade started for ' + (resp.count || allUpgradeable.length) + ' tracks', 'success');
+      // `resp.count || allUpgradeable.length` would toast success even when
+      // the server queued zero tracks — only fall back when count is absent.
+      const started = typeof resp.count === 'number' ? resp.count : allUpgradeable.length;
+      if (started > 0) {
+        toast('Upgrade started for ' + started + ' tracks', 'success');
+      } else {
+        toast('No tracks were queued for upgrade', 'error');
+      }
     } catch (err) {
       toast('Upgrade failed', 'error');
       upgradeBtn.disabled = false;
@@ -442,7 +448,6 @@ async function _scanPlaylistUpgrades(tracks, trackList, upgradeBtn, refreshBtn, 
   };
 }
 
-// ---- GLOBAL 409 HANDLER ----
 const _origFetch = window.fetch;
 window.fetch = async (...args) => {
   const resp = await _origFetch(...args);
@@ -457,7 +462,6 @@ window.fetch = async (...args) => {
   return resp;
 };
 
-// ---- API ----
 const apiCache = {};
 
 async function api(path, options) {
@@ -543,7 +547,6 @@ async function apiTidal(path, options) {
   }
 }
 
-// ---- TOAST ----
 let toastContainer;
 
 function toast(message, type, durationMs) {
@@ -565,7 +568,6 @@ function toastSticky(contentEl) {
   return contentEl;
 }
 
-// ---- INLINE CONFIRM ----
 function inlineConfirm(message, onYes) {
   const prevFocus = document.activeElement;
   const closeOverlay = () => {
@@ -604,7 +606,6 @@ function inlineConfirm(message, onYes) {
   });
 }
 
-// ---- CONTEXT MENU ----
 const _ctxIcons = {
   folder: '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 4.5V12a1 1 0 001 1h10a1 1 0 001-1V6a1 1 0 00-1-1H8L6.5 3H3a1 1 0 00-1 1v.5z"/></svg>',
   download: '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M14 10.5V13a1 1 0 01-1 1H3a1 1 0 01-1-1v-2.5"/><polyline points="5 7.5 8 10.5 11 7.5"/><line x1="8" y1="10.5" x2="8" y2="2"/></svg>',

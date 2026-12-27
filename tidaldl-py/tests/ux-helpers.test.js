@@ -29,9 +29,8 @@ function loadRevealHelpers() {
   const end = apiSource.indexOf('function _normalizeShortcutPlatform(');
   if (start < 0 || end <= start) throw new Error('reveal helpers not found');
   return new Function(
-    'navigator',
-    `${apiSource.slice(start, end)}\nfunction _navigatorShortcutPlatform() { return "linux"; }\nreturn { _revealActionLabel, _revealedToastText };`,
-  )({});
+    `${apiSource.slice(start, end)}\nreturn { _revealActionLabel, _revealedToastText };`,
+  )();
 }
 
 function loadListeningInsight() {

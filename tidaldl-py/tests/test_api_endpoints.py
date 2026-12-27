@@ -431,8 +431,6 @@ class TestLocalArtworkAvailability:
         db.close()
 
     def test_legacy_unknown_art_returns_fallback_and_records_no_art(self, tmp_path, monkeypatch):
-        from types import SimpleNamespace
-
         import tidal_dl.gui.api.library as library_api
         from tidal_dl.gui import security
 
@@ -613,12 +611,6 @@ class TestDownloadsSnapshot:
         assert "queued_count" in data
         assert "active_count" in data
         assert "paused" in data
-
-    def test_empty_queue_initially(self, client):
-        resp = client.get("/api/downloads/active/snapshot", headers=client._host_header)
-        # May or may not have items; important thing is the key exists
-        data = resp.json()
-        assert "active" in data
 
 
 class TestDownloadsSSE:
@@ -868,7 +860,6 @@ class TestDownloadTrigger:
             "message": "Session needs attention. Use Connect to sign in.",
             "auth_state": "needs_attention",
         }
-        assert "terminal" not in str(resp.json()["detail"]).lower()
         assert oauth == []
         assert client.app.state.download_jobs.snapshot()["queued_count"] == 0
 
@@ -895,7 +886,6 @@ class TestSearchAuth:
             "message": "Session needs attention. Use Connect to sign in.",
             "auth_state": "needs_attention",
         }
-        assert "terminal" not in str(resp.json()["detail"]).lower()
 
 
 class TestDuplicatesPreview:
@@ -1041,8 +1031,8 @@ class TestCSRFBehavior:
     def test_post_with_valid_csrf_token_accepted(self, client):
         """POST with valid CSRF token should not return 403."""
         resp = client.post("/api/library/scan", headers=client._headers)
-        # 200 or any non-403/non-422 indicates CSRF passed
-        assert resp.status_code not in (403,)
+        # 200 or any non-403/non-422 indicates CSRF passed and the body validated
+        assert resp.status_code not in (403, 422)
 
     def test_get_requests_pass_without_csrf_token(self, client):
         """GET requests should never require a CSRF token."""

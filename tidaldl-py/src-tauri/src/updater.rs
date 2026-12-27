@@ -7,9 +7,6 @@ use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::{shutdown_owned_sidecar, spawn_owned_sidecar, Sidecar};
 
-// ---------------------------------------------------------------------------
-// State machine
-// ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -53,9 +50,6 @@ pub struct UpdaterSharedState(pub Mutex<UpdaterState>);
 /// Managed wrapper for a staged update ready to install (update handle + downloaded bytes).
 pub struct StagedUpdate(pub Mutex<Option<(tauri_plugin_updater::Update, Vec<u8>)>>);
 
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
 
 fn set_state(app: &AppHandle, shared: &UpdaterSharedState, new: UpdaterState) {
     info!(
@@ -65,6 +59,18 @@ fn set_state(app: &AppHandle, shared: &UpdaterSharedState, new: UpdaterState) {
     );
     *shared.0.lock().unwrap() = new.clone();
     let _ = app.emit("updater-state-changed", new);
+}
+
+/// True when `canonical` sits inside /Applications or $HOME/Applications.
+/// Component-wise: a plain substring match would also accept paths like
+/// /System/Applications or any directory merely named "Applications".
+#[cfg(target_os = "macos")]
+fn is_supported_install_path(canonical: &std::path::Path, home: Option<std::ffi::OsString>) -> bool {
+    let in_root_applications = canonical.starts_with("/Applications");
+    let in_home_applications = home
+        .map(|h| canonical.starts_with(std::path::Path::new(&h).join("Applications")))
+        .unwrap_or(false);
+    in_root_applications || in_home_applications
 }
 
 /// On macOS, only allow updates when the app bundle lives in /Applications or
@@ -92,11 +98,7 @@ fn check_install_context() -> Result<(), String> {
             );
         }
 
-        // Must be under /Applications or ~/Applications
-        let in_applications =
-            path_str.starts_with("/Applications/") || path_str.contains("/Applications/");
-
-        if !in_applications {
+        if !is_supported_install_path(&canonical, std::env::var_os("HOME")) {
             return Err(format!(
                 "App is not in /Applications (path: {}). Move it there to enable updates.",
                 path_str
@@ -106,9 +108,6 @@ fn check_install_context() -> Result<(), String> {
     Ok(())
 }
 
-// ---------------------------------------------------------------------------
-// Tauri commands
-// ---------------------------------------------------------------------------
 
 #[tauri::command]
 pub async fn get_updater_state(
@@ -221,9 +220,6 @@ fn install_failure_state(
     }
 }
 
-// ---------------------------------------------------------------------------
-// Core check + download logic (used by command and by setup)
-// ---------------------------------------------------------------------------
 
 async fn do_check(app: AppHandle, shared: &UpdaterSharedState, staged: &StagedUpdate) {
     use tauri_plugin_updater::UpdaterExt;
@@ -392,9 +388,6 @@ async fn do_check(app: AppHandle, shared: &UpdaterSharedState, staged: &StagedUp
     }
 }
 
-// ---------------------------------------------------------------------------
-// Automatic check schedule (pure decisions, tested without a network)
-// ---------------------------------------------------------------------------
 
 /// Delay after startup before the first automatic check.
 pub const STARTUP_DELAY: Duration = Duration::from_secs(3);
@@ -704,6 +697,39 @@ mod tests {
             Some("Install failed: disk full Server restart failed: port busy")
         );
         assert_eq!(*staged.lock().unwrap(), Some("downloaded-update"));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn install_path_check_accepts_root_and_home_applications_only() {
+        let home = std::ffi::OsString::from("/Users/tester");
+        assert!(is_supported_install_path(
+            std::path::Path::new("/Applications/Music DL.app/Contents/MacOS/music-dl"),
+            Some(home.clone()),
+        ));
+        assert!(is_supported_install_path(
+            std::path::Path::new("/Users/tester/Applications/Music DL.app/Contents/MacOS/music-dl"),
+            Some(home.clone()),
+        ));
+        // A directory merely named "Applications" elsewhere on disk must not pass.
+        assert!(!is_supported_install_path(
+            std::path::Path::new("/System/Applications/Music DL.app/Contents/MacOS/music-dl"),
+            Some(home.clone()),
+        ));
+        assert!(!is_supported_install_path(
+            std::path::Path::new("/tmp/Applications/Music DL.app/Contents/MacOS/music-dl"),
+            Some(home.clone()),
+        ));
+        // A sibling like /Users/tester/ApplicationsBackup must not pass either.
+        assert!(!is_supported_install_path(
+            std::path::Path::new("/Users/tester/ApplicationsBackup/Music DL.app/Contents/MacOS/music-dl"),
+            Some(home),
+        ));
+        // No HOME set: only /Applications qualifies.
+        assert!(!is_supported_install_path(
+            std::path::Path::new("/Users/tester/Applications/Music DL.app/Contents/MacOS/music-dl"),
+            None,
+        ));
     }
 
     #[test]

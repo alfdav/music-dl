@@ -193,7 +193,7 @@ class PlaybackMixin:
         return tracks
 
     def _windowed_stats(self, since: int) -> dict:
-        """Return play stats for play_events with played_at >= since."""
+        """Return play stats for play_events with played_at >= since, clamped to insights_since when set."""
         assert self._conn
         c = self._conn
         cutoff = self._insights_since_ts()
@@ -296,90 +296,14 @@ class PlaybackMixin:
         c = self._conn
         # Plays before insights_since are left out of every listening stat.
         play_since = self._insights_since_ts() or 0
-
-        # Total plays (from play_events — authoritative source, survives cache prune)
-        total_plays = c.execute(
-            "SELECT COUNT(*) FROM play_events WHERE played_at >= ?", (play_since,)
-        ).fetchone()[0]
-
-        # Top artist (from play_events — authoritative play counts)
-        top_artists_rows = c.execute(
-            """SELECT artist, COUNT(*) as total
-               FROM play_events
-               WHERE artist IS NOT NULL AND played_at >= ?
-               GROUP BY artist ORDER BY total DESC LIMIT 5""",
-            (play_since,),
-        ).fetchall()
-
-        top_artist = None
-        top_artists = []
-        for r in top_artists_rows:
-            best_path = self._artist_cover_path(r["artist"], play_since)
-            # Per-artist stats: track count, album count, top genre
-            artist_tracks = c.execute(
-                "SELECT COUNT(*) FROM scanned WHERE artist = ? AND missing_since IS NULL",
-                (r["artist"],),
-            ).fetchone()[0]
-            artist_albums = c.execute(
-                "SELECT COUNT(DISTINCT album) FROM scanned WHERE artist = ? AND missing_since IS NULL",
-                (r["artist"],),
-            ).fetchone()[0]
-            artist_genre_row = c.execute(
-                "SELECT genre FROM scanned WHERE artist = ? AND missing_since IS NULL "
-                "AND genre IS NOT NULL AND genre != '' GROUP BY genre ORDER BY COUNT(*) DESC LIMIT 1",
-                (r["artist"],),
-            ).fetchone()
-            entry = {
-                "name": r["artist"],
-                "play_count": r["total"],
-                "cover_path": best_path,
-                "track_count": artist_tracks,
-                "album_count": artist_albums,
-                "genre": artist_genre_row["genre"] if artist_genre_row else None,
-            }
-            top_artists.append(entry)
-            if top_artist is None:
-                top_artist = entry
-
-        # Most replayed track (from play_events — authoritative)
-        most_replayed = None
-        mr = c.execute(
-            """SELECT pe.path, COALESCE(s.title, pe.title) AS title, pe.artist,
-                      COALESCE(s.album, pe.album) AS album, s.path AS cover_path,
-                      COUNT(*) as play_count
-               FROM play_events pe
-               LEFT JOIN scanned s ON s.path = pe.path AND s.missing_since IS NULL
-               WHERE pe.played_at >= ?
-                 AND (pe.path IS NOT NULL OR pe.tidal_id IS NOT NULL OR pe.title IS NOT NULL)
-               GROUP BY CASE
-                   WHEN pe.path IS NOT NULL THEN pe.path
-                   WHEN pe.tidal_id IS NOT NULL THEN 'tidal:' || pe.tidal_id
-                   ELSE 'title:' || COALESCE(pe.artist, '') || '|' || COALESCE(pe.title, '')
-                 END
-               ORDER BY play_count DESC LIMIT 1""",
-            (play_since,),
-        ).fetchone()
-        if mr:
-            cover_path = mr["cover_path"] or self._artist_cover_path(mr["artist"], play_since)
-            most_replayed = {
-                "name": _track_name(mr["title"], mr["path"]),
-                "artist": mr["artist"],
-                "album": mr["album"],
-                "play_count": mr["play_count"],
-                "cover_path": cover_path,
-                "path": mr["path"],
-            }
-
-        # Genre breakdown (from play_events — reflects listening behavior)
-        genre_breakdown = [
-            {"genre": r["genre"], "count": r["cnt"]}
-            for r in c.execute(
-                """SELECT genre, COUNT(*) as cnt FROM play_events
-                   WHERE genre IS NOT NULL AND played_at >= ?
-                   GROUP BY genre ORDER BY cnt DESC LIMIT 8""",
-                (play_since,),
-            ).fetchall()
-        ]
+        # Base aggregates (total plays, top artists, most replayed, genres) are
+        # shared with _windowed_stats — same SQL, same cutoff rule.
+        base = self._windowed_stats(play_since)
+        total_plays = base["total_plays"]
+        top_artist = base["top_artist"]
+        top_artists = base["top_artists"]
+        most_replayed = base["most_replayed"]
+        genre_breakdown = base["genre_breakdown"]
 
         top_genre = genre_breakdown[0]["genre"] if genre_breakdown else None
 
@@ -415,7 +339,6 @@ class PlaybackMixin:
         listening_time_hours = round(total_seconds / 3600, 1)
         weekly_activity = [round(h, 1) for h in weekly_activity]
 
-        # Track count + genre breakdown by track count
         track_count = c.execute(
             "SELECT COUNT(*) FROM scanned WHERE status != 'unreadable' AND missing_since IS NULL"
         ).fetchone()[0]
@@ -429,7 +352,6 @@ class PlaybackMixin:
             ).fetchall()
         ]
 
-        # Album count + top artists by album count
         album_count = c.execute(
             "SELECT COUNT(DISTINCT album) FROM scanned WHERE album IS NOT NULL "
             "AND status != 'unreadable' AND missing_since IS NULL"
@@ -478,7 +400,6 @@ class PlaybackMixin:
 
             peak_hour = peak_hours.index(max(peak_hours)) if any(h > 0 for h in peak_hours) else None
 
-            # This week vs last week play counts
             this_week_plays = c.execute(
                 "SELECT COUNT(*) FROM play_events WHERE played_at >= ?",
                 (max(week_start, play_since),),
@@ -498,7 +419,6 @@ class PlaybackMixin:
                 (play_since,),
             ).fetchone()[0]
 
-            # Track count by audio format
             format_breakdown = [
                 {"format": r["format"], "count": r["cnt"]}
                 for r in c.execute(
@@ -508,7 +428,6 @@ class PlaybackMixin:
                 ).fetchall()
             ]
 
-        # Album with most combined plays (from play_events — authoritative source)
         top_album = None
         ta = c.execute(
             """SELECT COALESCE(s.album, pe.album) AS album, pe.artist, COUNT(*) as total,
@@ -536,11 +455,9 @@ class PlaybackMixin:
                 "cover_path": cover_path,
             }
 
-        # Rolling 7-day windowed stats
         seven_days_ago = int(time.time()) - 7 * 86400
         this_week = self._windowed_stats(seven_days_ago)
 
-        # Tracks added in last 30 days
         thirty_days_ago = int(time.time()) - 30 * 86400
         collection_growth = c.execute(
             "SELECT COUNT(*) FROM scanned WHERE scanned_at >= ? AND status != 'unreadable' "

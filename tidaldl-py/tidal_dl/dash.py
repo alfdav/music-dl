@@ -9,45 +9,44 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from typing import List, Optional, Union
 from urllib.parse import urljoin
 from xml.etree import ElementTree
 
 
 @dataclass
 class SegmentTimelineEntry:
-    start_time: Optional[int]
+    start_time: int | None
     duration: int
     repeat: int = 0
 
 
 @dataclass
 class SegmentTemplate:
-    media: Optional[str]
-    initialization: Optional[str]
+    media: str | None
+    initialization: str | None
     start_number: int = 1
     timescale: int = 1
     presentation_time_offset: int = 0
-    timeline: List[SegmentTimelineEntry] = field(default_factory=list)
+    timeline: list[SegmentTimelineEntry] = field(default_factory=list)
 
 
 @dataclass
 class SegmentList:
-    initialization: Optional[str]
-    media_segments: List[str] = field(default_factory=list)
+    initialization: str | None
+    media_segments: list[str] = field(default_factory=list)
 
 
 @dataclass
 class Representation:
-    id: Optional[str]
-    bandwidth: Optional[str]
-    codec: Optional[str]
+    id: str | None
+    bandwidth: str | None
+    codec: str | None
     base_url: str
-    segment_template: Optional[SegmentTemplate]
-    segment_list: Optional[SegmentList]
+    segment_template: SegmentTemplate | None
+    segment_list: SegmentList | None
 
     @property
-    def segments(self) -> List[str]:
+    def segments(self) -> list[str]:
         if self.segment_list is not None:
             return _build_segment_list(self.segment_list, self.base_url)
         if self.segment_template is not None:
@@ -57,24 +56,24 @@ class Representation:
 
 @dataclass
 class AdaptationSet:
-    content_type: Optional[str]
+    content_type: str | None
     base_url: str
-    representations: List[Representation] = field(default_factory=list)
+    representations: list[Representation] = field(default_factory=list)
 
 
 @dataclass
 class Period:
     base_url: str
-    adaptation_sets: List[AdaptationSet] = field(default_factory=list)
+    adaptation_sets: list[AdaptationSet] = field(default_factory=list)
 
 
 @dataclass
 class Manifest:
     base_url: str
-    periods: List[Period] = field(default_factory=list)
+    periods: list[Period] = field(default_factory=list)
 
 
-def parse_manifest(xml: Union[str, bytes]) -> Manifest:
+def parse_manifest(xml: str | bytes) -> Manifest:
     """Parse a DASH manifest into structured objects."""
 
     if isinstance(xml, bytes):
@@ -161,14 +160,14 @@ def _parse_segment_list(element: ElementTree.Element) -> SegmentList:
     return SegmentList(initialization=initialization, media_segments=media_segments)
 
 
-def _build_segment_template(template: SegmentTemplate, base_url: str, representation: Representation) -> List[str]:
-    segments: List[str] = []
+def _build_segment_template(template: SegmentTemplate, base_url: str, representation: Representation) -> list[str]:
+    segments: list[str] = []
 
     if template.initialization:
         segments.append(_complete_url(template.initialization, base_url, representation))
 
     number = template.start_number
-    current_time: Optional[int] = None
+    current_time: int | None = None
     for entry in template.timeline:
         if entry.start_time is not None:
             current_time = entry.start_time
@@ -182,14 +181,13 @@ def _build_segment_template(template: SegmentTemplate, base_url: str, representa
                     _complete_url(media, base_url, representation, number=number, time=current_time)
                 )
             number += 1
-            if current_time is not None:
-                current_time += entry.duration
+            current_time += entry.duration
 
     return segments
 
 
-def _build_segment_list(segment_list: SegmentList, base_url: str) -> List[str]:
-    segments: List[str] = []
+def _build_segment_list(segment_list: SegmentList, base_url: str) -> list[str]:
+    segments: list[str] = []
 
     if segment_list.initialization:
         segments.append(urljoin(base_url, segment_list.initialization))
@@ -205,8 +203,8 @@ def _complete_url(
     base_url: str,
     representation: Representation,
     *,
-    number: Optional[int] = None,
-    time: Optional[int] = None,
+    number: int | None = None,
+    time: int | None = None,
 ) -> str:
     mapping = {
         '$RepresentationID$': representation.id,

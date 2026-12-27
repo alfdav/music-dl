@@ -259,8 +259,8 @@ async function handleModal(
     return;
   }
 
-  if (result.kind === "playlist") deps.queue.setRepeat("all");
   if (result.kind === "playlist") {
+    deps.queue.setRepeat("all");
     if (result.items.length === 0) {
       await interaction.editReply("No playable items in that playlist.");
       return;

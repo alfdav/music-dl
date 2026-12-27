@@ -85,16 +85,6 @@ def db(tmp_path):
     opened.close()
 
 
-class TestUnicodeFormHypothesis:
-    def test_maree_nfc_and_nfd_are_distinct_strings(self):
-        nfc, nfd = _maree_strings()
-        assert "é" in ARTIST_NFC
-        assert ARTIST_NFC != ARTIST_NFD
-        assert nfc != nfd
-        assert _nfc(nfd) == nfc
-        assert unicodedata.normalize("NFD", nfc) == nfd
-
-
 class TestRecordStoresGivenSpelling:
     def test_record_nfd_path_stores_that_spelling_and_get_finds_either_form(self, db):
         """record() used to force NFC. The stored path is now the spelling passed in.

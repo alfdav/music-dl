@@ -107,8 +107,6 @@ def _make_track(track_id: int, isrc: str, name: str = "Opening") -> MagicMock:
 
 
 def _download_for_paths(tmp_path: Path, *, skip_existing: bool = True):
-    from tidal_dl.download import Download
-
     tidal = MagicMock()
     tidal.session = MagicMock()
     tidal.active_source = MagicMock()
@@ -122,15 +120,14 @@ def _download_for_paths(tmp_path: Path, *, skip_existing: bool = True):
     run = Event()
     run.set()
 
-    with patch("tidal_dl.download.path_config_base", return_value=str(tmp_path)):
-        dl = Download(
-            tidal_obj=tidal,
-            path_base=str(tmp_path / "library"),
-            fn_logger=MagicMock(),
-            skip_existing=skip_existing,
-            event_abort=abort,
-            event_run=run,
-        )
+    dl = Download(
+        tidal_obj=tidal,
+        path_base=str(tmp_path / "library"),
+        fn_logger=MagicMock(),
+        skip_existing=skip_existing,
+        event_abort=abort,
+        event_run=run,
+    )
     dl._library_db = LibraryDB(tmp_path / "library.db")
     dl._library_db.open()
     dl.settings.data.skip_duplicate_isrc = True
@@ -156,11 +153,6 @@ def _render_same_folder_dest(dl, track, file_template, list_position=0, list_tot
         f"unresolved template token in rendered dest {dest!r} from {file_template!r}"
     )
     return dest, ext, skip_file, skip_dl
-
-
-# ---------------------------------------------------------------------------
-# Helper: same-folder identity from ISRC / live path
-# ---------------------------------------------------------------------------
 
 
 def test_live_identity_finds_numbered_sibling_via_db(tmp_path):
@@ -247,11 +239,6 @@ def test_live_identity_ignores_other_folder_and_other_isrc(tmp_path):
     assert [p.resolve() for p in found] == [live_a.resolve()]
     assert live_b.exists()
     assert other.exists()
-
-
-# ---------------------------------------------------------------------------
-# has_live_isrc / download-skip / is_local must match library lookup
-# ---------------------------------------------------------------------------
 
 
 def _live_library_row(db, isrc: str):
@@ -359,11 +346,6 @@ def test_skip_duplicate_isrc_skips_when_indexed_sibling_is_library_playable(tmp_
     assert Path(library_row["path"]).resolve() == numbered.resolve()
 
 
-# ---------------------------------------------------------------------------
-# skip_existing + skip_duplicate_isrc must skip template/path mismatch twins
-# ---------------------------------------------------------------------------
-
-
 def test_skip_logic_skips_numbered_cd_rip_when_template_omits_track_num(tmp_path):
     album = tmp_path / "library"
     numbered = _flac(album / "01 - Opening.flac")
@@ -402,11 +384,6 @@ def test_skip_logic_skips_when_db_path_dead_but_tagged_cd_rip_is_live(tmp_path, 
     assert dest.resolve() == numbered.resolve()
     assert numbered.exists()
     assert not (album / "Second Theme.flac").exists()
-
-
-# ---------------------------------------------------------------------------
-# Redownload / upgrade must replace identity, not leave LOSSLESS+HI-RES twins
-# ---------------------------------------------------------------------------
 
 
 def _sha256(data: bytes) -> str:
@@ -565,11 +542,6 @@ def test_copy_skips_when_identity_already_lives_in_destination_folder(tmp_path):
     assert numbered.read_bytes() == b"existing"
 
 
-# ---------------------------------------------------------------------------
-# Upgrade cleanup: stale old_path / album-metadata mismatch / unindexed sibling
-# ---------------------------------------------------------------------------
-
-
 def test_cleanup_removes_unindexed_numbered_sibling_when_old_path_is_stale(tmp_path, monkeypatch):
     album = tmp_path / "Artist Three" / "Third LP"
     stale = album / "Opening.flac"
@@ -656,11 +628,6 @@ def test_collapse_folder_identity_keeps_other_recordings(tmp_path, monkeypatch):
     assert keep.exists()
     assert replacement.exists()
     assert not twin.exists()
-
-
-# ---------------------------------------------------------------------------
-# adopt_original_name must keep a live ISRC row on the final path
-# ---------------------------------------------------------------------------
 
 
 def _assert_live_metadata(row: dict | None, path: Path, *, title: str = "Opening") -> None:
@@ -799,15 +766,9 @@ def test_item_preserves_migrated_metadata_after_adopt(tmp_path):
     track = _make_track(508, ISRC_A, name="Opening")
 
     def fake_download(media, path_media_dst, *_args, **_kwargs):
-        import base64
-
-        tiny_flac = base64.b64decode(
-            "ZkxhQwAAACIBuQG5AAANAAANCsRA8AAAAbnl+CiEcM+L0UCXUFCB5jQfBAAALg0AAABMYXZm"
-            "NjMuMTYuMTAwAQAAABUAAABlbmNvZGVyPUxhdmY2My4xNi4xMDCBAAAA//h5CAABuFUAAACMQw=="
-        )
         written = Path(path_media_dst)
         written.parent.mkdir(parents=True, exist_ok=True)
-        written.write_bytes(tiny_flac)
+        written.write_bytes(_TINY_FLAC_BYTES)
         _record(dl._library_db, written, ISRC_A)
         dl._library_db.commit()
         return True, written

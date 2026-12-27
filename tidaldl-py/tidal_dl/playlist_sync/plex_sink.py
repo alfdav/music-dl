@@ -272,7 +272,7 @@ class PlexWriterSink:
             self._playlists = None
             written = [fresh[0]]
             self._note_added(name_norm, written)
-            rest = [key for key in fresh[1:] if key != fresh[0]]
+            rest = fresh[1:]
             if rest:
                 self._client.add_to_playlist(playlist_key, rest)
                 self._note_added(name_norm, rest)
@@ -316,13 +316,13 @@ def build_plex_sink(
     """Build a writer when the URL, section, and token are all set. Otherwise a null sink."""
     url = str(getattr(cfg, "plex_url", "") or "").strip()
     section = str(getattr(cfg, "plex_section_id", "") or "").strip()
+    dry_run = bool(getattr(cfg, "dry_run", True))
     if not url or not section:
-        return NullPlexSink()
+        return NullPlexSink(dry_run=dry_run)
     resolve = token_resolver or resolve_plex_token
     token = resolve()
     if token is None or not str(token.reveal()).strip():
-        return NullPlexSink()
-    dry_run = bool(getattr(cfg, "dry_run", True))
+        return NullPlexSink(dry_run=dry_run)
     raw_timeout = getattr(cfg, "plex_scan_timeout_sec", 600)
     timeout = 600.0 if raw_timeout is None or raw_timeout == "" else float(raw_timeout)
     client = PlexClient(url, token, section, session=session, read_only=dry_run)

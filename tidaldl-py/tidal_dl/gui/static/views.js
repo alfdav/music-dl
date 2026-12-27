@@ -5,6 +5,7 @@ const navItems = document.querySelectorAll('.nav-item[data-view]');
 let _lastNavHash = '';
 const _viewState = {};
 const _navStack = [];
+const DL_ICON_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;margin-right:4px"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>';
 const _playlistMeta = {};
 
 // ---- NAV STACK ----
@@ -487,7 +488,6 @@ function _renderHomeGrid(container, data, totalPlays) {
     }
   }).observe(grid);
 
-  // Helper: tag a tile with a priority tier for adaptive hiding
   function _t(tile, tier) { tile.dataset.tier = tier; return tile; }
 
   // === Core tiles (always visible) ===
@@ -512,7 +512,7 @@ function _renderHomeGrid(container, data, totalPlays) {
     grid.appendChild(genreTile);
   }
   if (data.weekly_activity && data.weekly_activity.some(v => v > 0)) {
-    const ltTile = _listeningTimeTile(data.listening_time_hours, data.weekly_activity, data);
+    const ltTile = _listeningTimeTile(data.listening_time_hours, data.weekly_activity);
     _bindHomeDataFan(ltTile, 'your_clock');
     grid.appendChild(ltTile);
   }
@@ -529,12 +529,12 @@ function _renderHomeGrid(container, data, totalPlays) {
 
   // === Library tiles (tier 2 — hidden on compact) ===
   if (established || data.track_count > 0) {
-    const tTile = _tracksTile(data.track_count, data.track_genres || [], data);
+    const tTile = _tracksTile(data.track_count, data.track_genres || []);
     _bindHomeDataFan(tTile, 'never_played');
     grid.appendChild(_t(tTile, 2));
   }
   if (established || data.album_count > 0) {
-    const aTile = _albumsTile(data.album_count, data.album_artists, data);
+    const aTile = _albumsTile(data.album_count, data.album_artists);
     _bindHomeDataFan(aTile, 'never_played');
     grid.appendChild(_t(aTile, 2));
   }
@@ -580,7 +580,6 @@ function _artistTile(artist, hero) {
 }
 
 
-// Build an insight line: text with one gold keyword
 function _insight(before, keyword, after) {
   const el = h('div', { className: 'bento-insight-line' });
   if (before) el.appendChild(document.createTextNode(before));
@@ -589,7 +588,6 @@ function _insight(before, keyword, after) {
   return el;
 }
 
-// Build a multi-line insight block
 function _insightBlock(lines) {
   const block = h('div', { className: 'bento-insight' });
   for (const line of lines) {
@@ -672,7 +670,7 @@ function _albumsInsight(count, artists) {
   }
   if (artists && artists.length >= 3) {
     const a = artists[2];
-    if (artists.length >= 2 && a.count === artists[1].count) {
+    if (a.count === artists[1].count) {
       lines.push(_insight('', a.artist, ' tied for second with ' + a.count));
     } else {
       lines.push(_insight('', a.artist, ' rounds it out with ' + a.count));
@@ -698,7 +696,7 @@ function _genreTile(topGenre, breakdown, fromLibrary, onRepeatTrack) {
     tile.appendChild(_onRepeatHalf(onRepeatTrack));
     return tile;
   }
-  // Full-size genre tile — unchanged
+  // Full-size genre tile
   const tile = h('div', { className: 'bento-tile bento-stat-tile' });
   const body = h('div', { className: 'bento-body' });
   body.appendChild(textEl('div', topGenre || 'None', 'bento-label'));
@@ -732,7 +730,7 @@ function _onRepeatHalf(track) {
   return half;
 }
 
-function _listeningTimeTile(hours, weekly, data) {
+function _listeningTimeTile(hours, weekly) {
   const tile = h('div', { className: 'bento-tile bento-stat-tile' });
   const body = h('div', { className: 'bento-body' });
   body.appendChild(textEl('div', Math.round(hours) + 'h', 'bento-label'));
@@ -744,7 +742,7 @@ function _listeningTimeTile(hours, weekly, data) {
   return tile;
 }
 
-function _tracksTile(count, genres, data) {
+function _tracksTile(count, genres) {
   const tile = h('div', { className: 'bento-tile bento-stat-tile' });
   const body = h('div', { className: 'bento-body' });
   body.appendChild(textEl('div', count.toLocaleString(), 'bento-label'));
@@ -757,7 +755,7 @@ function _tracksTile(count, genres, data) {
   return tile;
 }
 
-function _albumsTile(count, artists, data) {
+function _albumsTile(count, artists) {
   const tile = h('div', { className: 'bento-tile bento-stat-tile' });
   const body = h('div', { className: 'bento-body' });
   body.appendChild(textEl('div', count.toLocaleString(), 'bento-label'));
@@ -840,8 +838,7 @@ function _renderRecentStrip(container) {
     });
     card.appendChild(artistEl);
     card.addEventListener('click', () => {
-      if (trackIsPlayable(track)) startPlaybackFromList(track, recentlyPlayed, 'recent');
-      else if (track.id) startPlaybackFromList(track, recentlyPlayed, 'recent');
+      if (trackIsPlayable(track) || track.id) startPlaybackFromList(track, recentlyPlayed, 'recent');
     });
     a11yClick(card);
     strip.appendChild(card);
@@ -1961,7 +1958,7 @@ function _setQueueOrder(tracks, currentTrack, queueSource) {
     const currentIdx = _findTrackIndex(ordered, current);
     const remaining = ordered.filter((_, idx) => idx !== currentIdx);
     state.queue = current ? [current, ..._shuffleTracks(remaining)] : _shuffleTracks(ordered);
-    state.queueIndex = current ? 0 : 0;
+    state.queueIndex = 0;
   } else {
     state.queue = ordered;
     state.queueIndex = current ? _findTrackIndex(ordered, current) : 0;
@@ -1974,7 +1971,7 @@ function _reshuffleCurrentQueue() {
   const currentIdx = _findTrackIndex(state.queueOriginal, current);
   const remaining = state.queueOriginal.filter((_, idx) => idx !== currentIdx);
   state.queue = current ? [current, ..._shuffleTracks(remaining)] : _shuffleTracks(state.queueOriginal);
-  state.queueIndex = current ? 0 : 0;
+  state.queueIndex = 0;
   state.shuffle = true;
   btnShuffle.classList.add('active');
   _saveQueue();
@@ -2079,14 +2076,7 @@ function _buildTrackContextMenuItems(track, row) {
       {
         label: _revealActionLabel(),
         icon: 'folder',
-        action: async () => {
-          try {
-            await api('/downloads/reveal', { method: 'POST', body: { path: localPath } });
-            toast(_revealedToastText(), 'success');
-          } catch (_) {
-            toast('File not found', 'error');
-          }
-        }
+        action: () => _revealPath(localPath)
       },
       // Upgrade Quality — only for local tracks with ISRC below user's target tier
       ...(() => {
@@ -2606,7 +2596,11 @@ async function renderLocalAlbumDetail(container, artistName, albumName, prefetch
 
       if (belowTarget.length > 0) {
         upgradeBtn.style.display = '';
-        upgradeBtn.addEventListener('click', async () => {
+        // onclick (not addEventListener): after a successful probe this is
+        // replaced by the upgrade action below. An addEventListener probe
+        // would survive that replacement and fire again on the next click,
+        // re-running the probe alongside the upgrade.
+        upgradeBtn.onclick = async () => {
           upgradeBtn.disabled = true;
           upgradeBtn.textContent = 'Checking...';
           try {
@@ -2672,7 +2666,14 @@ async function renderLocalAlbumDetail(container, artistName, albumName, prefetch
                     body: { tracks: allUpgradeable.map(u => ({ path: u.path, tidal_track_id: u.tidal_track_id })) }
                   });
                   if (resp.count > 0) { refreshDlBadge(); _ensureGlobalSSE(); }
-                  toast('Upgrade started for ' + (resp.count || allUpgradeable.length) + ' tracks', 'success');
+                  // `resp.count || allUpgradeable.length` would toast success
+                  // even when the server queued zero tracks.
+                  const started = typeof resp.count === 'number' ? resp.count : allUpgradeable.length;
+                  if (started > 0) {
+                    toast('Upgrade started for ' + started + ' tracks', 'success');
+                  } else {
+                    toast('No tracks were queued for upgrade', 'error');
+                  }
                 } catch (err) {
                   toast('Upgrade failed', 'error');
                   upgradeBtn.disabled = false;
@@ -2684,7 +2685,7 @@ async function renderLocalAlbumDetail(container, artistName, albumName, prefetch
             upgradeBtn.textContent = 'Check for Upgrades';
             upgradeBtn.disabled = false;
           }
-        });
+        };
       }
 
       // Show "Complete Album" — lazy Tidal lookup for missing tracks
@@ -2891,7 +2892,7 @@ async function renderAlbumDetail(container, albumId) {
     });
 
     const dlBtn = h('button', { className: 'pill' });
-    dlBtn.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;margin-right:4px"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>Download Album';
+    dlBtn.innerHTML = DL_ICON_SVG + 'Download Album';
     dlBtn.addEventListener('click', async () => {
       const nonLocal = tracks.filter(t => !t.is_local && t.id);
       if (nonLocal.length === 0) {
@@ -4816,7 +4817,7 @@ function renderRecentlyPlayed(container) {
     ['week', 'This Week'],
     ['older', 'Older'],
   ].forEach(([key, label]) => {
-    const pill = h('button', { className: 'recent-filter-pill' + (activeFilter === key ? ' active' : '') });
+    const pill = h('button', { className: 'pill recent-filter-pill' + (activeFilter === key ? ' active' : '') });
     pill.appendChild(textEl('span', label));
     pill.appendChild(textEl('span', String(counts[key]), 'pill-count'));
     pill.addEventListener('click', () => _setRecentFilter(key));
@@ -5362,7 +5363,7 @@ async function loadPlaylistTracks(resultsArea, pl) {
   shuffleBtn.disabled = true;
 
   const dlBtn = h('button', { className: 'pill album-dl-btn' });
-  dlBtn.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;margin-right:4px"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>Download Missing';
+  dlBtn.innerHTML = DL_ICON_SVG + 'Download Missing';
 
   const upgradeBtn = h('button', { className: 'pill album-upgrade-btn' });
   upgradeBtn.textContent = 'Checking upgrades...';
@@ -5450,7 +5451,7 @@ async function loadPlaylistTracks(resultsArea, pl) {
       dlBtn.style.display = 'none';
     } else if (missingCount > 0) {
       dlBtn.style.display = '';
-      dlBtn.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;margin-right:4px"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>Download ' + missingCount + ' Missing';
+      dlBtn.innerHTML = DL_ICON_SVG + 'Download ' + missingCount + ' Missing';
     }
   };
 
@@ -5493,7 +5494,7 @@ async function loadPlaylistTracks(resultsArea, pl) {
         }
       } catch (err) {
         toast('Sync failed: ' + err.message, 'error');
-        dlBtn.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;margin-right:4px"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>Download ' + missingCount + ' Missing';
+        dlBtn.innerHTML = DL_ICON_SVG + 'Download ' + missingCount + ' Missing';
         dlBtn.style.pointerEvents = '';
       }
     });
@@ -5920,12 +5921,6 @@ function refreshActiveDownloads() {
       applyActiveSnapshot(snap, qs.paused);
     }).catch(() => {});
   }, 100);
-}
-
-function _clearActiveDownloads() {
-  const activeEl = document.getElementById('dl-active');
-  if (!activeEl) return;
-  _showActiveEmpty(activeEl);
 }
 
 function _reconcileDownloadUi() {
@@ -6410,7 +6405,7 @@ async function loadDownloadHistory(container) {
         ].forEach(([key, label, count]) => {
           const pill = h('button', {
             type: 'button',
-            className: 'recent-filter-pill' + (_dlHistoryFilter === key ? ' active' : ''),
+            className: 'pill recent-filter-pill' + (_dlHistoryFilter === key ? ' active' : ''),
           });
           pill.appendChild(textEl('span', label));
           pill.appendChild(textEl('span', String(count), 'pill-count'));
@@ -6498,12 +6493,7 @@ async function loadDownloadHistory(container) {
             items.push({
               label: _revealActionLabel(),
               icon: 'folder',
-              action: async () => {
-                try {
-                  await api('/downloads/reveal', { method: 'POST', body: { path: dl.file_path } });
-                  toast(_revealedToastText(), 'success');
-                } catch (_) { toast('File not found', 'error'); }
-              }
+              action: () => _revealPath(dl.file_path)
             });
             items.push('sep');
             items.push({
@@ -6563,12 +6553,7 @@ async function loadDownloadHistory(container) {
             }, svgIcon(ICONS.folder));
             actionEl.addEventListener('click', async (e) => {
               e.stopPropagation();
-              try {
-                await api('/downloads/reveal', { method: 'POST', body: { path: dl.file_path } });
-                toast(_revealedToastText(), 'success');
-              } catch (_) {
-                toast('File not found', 'error');
-              }
+              await _revealPath(dl.file_path);
             });
           }
         } else if (dl.status === 'skipped') {
@@ -6584,12 +6569,7 @@ async function loadDownloadHistory(container) {
             }, svgIcon(ICONS.folder));
             actionEl.addEventListener('click', async (e) => {
               e.stopPropagation();
-              try {
-                await api('/downloads/reveal', { method: 'POST', body: { path: dl.file_path } });
-                toast(_revealedToastText(), 'success');
-              } catch (_) {
-                toast('File not found', 'error');
-              }
+              await _revealPath(dl.file_path);
             });
           }
         } else if (dl.status === 'error' || dl.status === 'unavailable') {

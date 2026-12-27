@@ -13,7 +13,6 @@ import pytest
 
 from tidal_dl.helper.library_db import LibraryDB
 from tidal_dl.helper.library_scanner import (
-    drop_skipped_scan_paths,
     is_skipped_scan_dir,
     path_has_skipped_scan_dir,
     scan_directory,
@@ -707,13 +706,11 @@ class TestTwelveThousandRowFixture:
         assert opened_set == incomplete
         assert {row["path"] for row in worklist} == incomplete
         assert "discovering" in phase_order
-        if "repairing" in phase_order:
-            assert phase_order.index("discovering") < phase_order.index("repairing")
-        assert not any(phase == "repairing" and path in complete for path, phase in zip(opened, phases_at_open))
+        assert "repairing" in phase_order
+        assert phase_order.index("discovering") < phase_order.index("repairing")
 
 
 def test_drop_skipped_scan_paths_still_centralized() -> None:
-    assert callable(drop_skipped_scan_paths)
     assert is_skipped_scan_dir("#recycle")
     assert is_skipped_scan_dir(".Trash")
     sql = visible_scanned_path_sql()

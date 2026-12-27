@@ -133,6 +133,21 @@ def _require_exact_quality(requested: Quality | str, delivered: Quality | str | 
         )
 
 
+def _raise_listed_hires_mismatch(
+    requested: Quality | str | None, delivered_quality: Quality | str | None, formats: list[str] | None
+) -> None:
+    """Raise the shared listed-Hi-Res mismatch error."""
+    requested_name = quality_name(requested).upper()
+    delivered = quality_name(delivered_quality).upper() if delivered_quality else "LOSSLESS"
+    offered = ""
+    if formats and any(str(item).upper() == "FLAC_HIRES" for item in formats):
+        offered = "; Tidal offers FLAC_HIRES"
+    raise QualityMismatchError(
+        f"Quality mismatch: requested {requested_name} for listed Hi-Res track "
+        f"but received {delivered}{offered} and no unencrypted Hi-Res stream is available."
+    )
+
+
 class StreamMixin:
     def _pace_stream_api(self, enabled: bool) -> float:
         """Pace Tidal stream-info/auth API calls. No-op when disabled."""
@@ -325,15 +340,7 @@ class StreamMixin:
             return
         if self._accept_session_capped_cd():
             return
-        requested_name = quality_name(requested).upper()
-        delivered = quality_name(quality).upper() if quality else "LOSSLESS"
-        offered = ""
-        if formats and any(str(item).upper() == "FLAC_HIRES" for item in formats):
-            offered = "; Tidal offers FLAC_HIRES"
-        raise QualityMismatchError(
-            f"Quality mismatch: requested {requested_name} for listed Hi-Res track "
-            f"but received {delivered}{offered} and no unencrypted Hi-Res stream is available."
-        )
+        _raise_listed_hires_mismatch(requested, quality, formats)
 
     def _prefer_listed_hires(
         self,
@@ -377,15 +384,8 @@ class StreamMixin:
             return hifi_info
         if self._accept_session_capped_cd():
             return None
-        requested_name = quality_name(requested).upper()
-        delivered = quality_name(getattr(stream, "audio_quality", None)).upper() if getattr(stream, "audio_quality", None) else "LOSSLESS"
-        offered = ""
-        if formats and any(str(item).upper() == "FLAC_HIRES" for item in formats):
-            offered = "; Tidal offers FLAC_HIRES"
-        raise QualityMismatchError(
-            f"Quality mismatch: requested {requested_name} for listed Hi-Res track "
-            f"but received {delivered}{offered} and no unencrypted Hi-Res stream is available."
-        )
+        delivered_quality = getattr(stream, "audio_quality", None)
+        _raise_listed_hires_mismatch(requested, delivered_quality, formats)
 
     def _get_stream_info(
         self,
@@ -411,9 +411,7 @@ class StreamMixin:
         Returns:
             tuple[StreamManifest | None, str, bool, Stream | None]: Stream info.
         """
-        # ------------------------------------------------------------------
         # Hi-Fi API path (Track only) — stateless, no session lock required
-        # ------------------------------------------------------------------
         if (
             isinstance(media, Track)
             and self.tidal.active_source == DownloadSource.HIFI_API
@@ -475,7 +473,6 @@ class StreamMixin:
                 self.fn_logger.warning(f"Hi-Fi API failed for '{name_builder_item(media)}'. Falling back to OAuth.")
                 # Fall through to OAuth path below
 
-        # ------------------------------------------------------------------
         # OAuth path — CRITICAL: broad lock serializes session credential changes
         #
         # THE PROBLEM: The shared tidalapi session must switch credentials to
@@ -487,7 +484,6 @@ class StreamMixin:
         #
         # DO NOT "OPTIMIZE" THIS by making the lock more granular.
         # Correctness > Performance.
-        # ------------------------------------------------------------------
         track_info: TrackStreamInfo | None = None
         with self.tidal.stream_lock:
             old_audio, old_video, bound_audio, bound_video = self._bind_call_quality(

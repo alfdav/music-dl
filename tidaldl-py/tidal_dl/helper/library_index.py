@@ -22,7 +22,12 @@ from tidal_dl.helper.library_db.utils import (
     prefer_listed_spelling,
     sqlite_int64,
 )
-from tidal_dl.helper.library_reconcile import canon_path
+from tidal_dl.helper.library_reconcile import (
+    RECONCILE_MIN_INTERVAL_SEC,
+    _row_identity,
+    canon_path,
+    should_skip_mass_missing,
+)
 from tidal_dl.helper.library_scanner import (
     LIBRARY_AUDIO_EXTENSIONS,
     art_available_from_audio,
@@ -391,19 +396,7 @@ def _migrate_moved_scan_paths(
     for path in stale:
         row = db.get(path)
         if row:
-            vanished.append(FileIdentity(
-                path=row["path"],
-                size=row.get("file_size"),
-                mtime=row.get("file_mtime"),
-                inode=sqlite_int64(row.get("file_inode")),
-                device=sqlite_int64(row.get("file_device")),
-                duration=row.get("duration"),
-                codec=row.get("codec"),
-                title=row.get("title"),
-                artist=row.get("artist"),
-                album=row.get("album"),
-                isrc=row.get("isrc"),
-            ))
+            vanished.append(_row_identity(row))
 
     listing = on_disk_by_key or {}
     appeared = []
@@ -521,10 +514,7 @@ def _align_scan_spellings(
         if path == actual and file_size is not None and file_inode is not None:
             continue
         needs = True
-        try:
-            identities[actual] = _file_identity_fields(Path(actual), allowed_dirs=allowed)
-        except OSError:
-            identities[actual] = {}
+        identities[actual] = _file_identity_fields(Path(actual), allowed_dirs=allowed)
     if needs:
         db.align_stored_paths(on_disk_by_key, identities, canonical_library_path)
 
@@ -594,13 +584,14 @@ def _migrate_volume_prefixes(db: LibraryDB, scan_dirs: list[Path]) -> None:
         scan_leaf = Path(current_prefix).name
         old_prefix = None
         for sp in stored_paths:
-            if not sp.startswith(scan_parent + "/"):
+            # os.sep so remount detection also works on Windows paths.
+            parent_sep = scan_parent + os.sep
+            if not sp.startswith(parent_sep):
                 continue
-            remainder = sp[len(scan_parent) + 1:]
-            stored_leaf = remainder.split("/")[0]
+            remainder = sp[len(parent_sep):]
+            stored_leaf = remainder.split(os.sep)[0]
             if stored_leaf != scan_leaf:
-                candidate = scan_parent + "/" + stored_leaf
-                old_prefix = candidate
+                old_prefix = scan_parent + os.sep + stored_leaf
                 break
         if not old_prefix:
             continue
@@ -675,7 +666,7 @@ class LibraryIndex:
         with self._scan_lock:
             if self._scan_running or self._reconcile_running:
                 return {"status": "already_running", **self._reconcile_progress}
-            if not force and self._reconcile_last_at and (now - self._reconcile_last_at) < 60:
+            if not force and self._reconcile_last_at and (now - self._reconcile_last_at) < RECONCILE_MIN_INTERVAL_SEC:
                 return {"status": "debounced", **self._reconcile_progress}
             self._reconcile_running = True
             self._reconcile_progress = _new_reconcile_progress(phase="preparing")
@@ -698,7 +689,7 @@ class LibraryIndex:
         with self._scan_lock:
             if self._scan_running or self._reconcile_running:
                 return
-            if not force and self._reconcile_last_at and (time.time() - self._reconcile_last_at) < 60:
+            if not force and self._reconcile_last_at and (time.time() - self._reconcile_last_at) < RECONCILE_MIN_INTERVAL_SEC:
                 return
             self._reconcile_running = True
             self._reconcile_progress = _new_reconcile_progress(phase="preparing")
@@ -861,7 +852,10 @@ class LibraryIndex:
 
             if any(music_root_offline(root, db) for root in scan_dirs):
                 logger.warning("Library folder is offline — skipping scan to preserve cache")
-                self._update_scan_progress(
+                # Must COMPLETE (not just update) progress: without resetting
+                # _scan_running, one offline scan blocks every future scan
+                # until process restart.
+                self._complete_scan_progress(
                     phase="error", scanned=0, total=0, done=True, error=_UNREADABLE_ROOT_ERROR
                 )
                 return
@@ -1074,7 +1068,7 @@ class LibraryIndex:
             skipped_stale = {path for path in stale if path_has_skipped_scan_dir(path)}
             unreadable_stale = {path for path in stale if _under_any_dir(path, protected)}
             prune = stale - skipped_stale - unreadable_stale - migrated_old
-            if len(prune) > 0.5 * len(prune_base) and len(prune_base) > 100:
+            if should_skip_mass_missing(len(prune_base), len(prune)):
                 logger.warning(
                     "Skipping prune: %d/%d paths would be removed — possible volume remount",
                     len(prune),

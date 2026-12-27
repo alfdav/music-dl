@@ -61,8 +61,6 @@ def test_loopback_ui_has_only_required_desktop_permissions():
         "shell:allow-open",
         *(f"allow-{command}" for command in DESKTOP_COMMANDS),
     }
-    assert "process:allow-restart" not in permissions
-    assert "shell:allow-spawn" not in permissions
 
 
 def test_tauri_build_registers_all_desktop_commands_for_acl():
