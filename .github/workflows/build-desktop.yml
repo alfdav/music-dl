@@ -228,31 +228,17 @@ jobs:
           path: artifacts
 
       - name: Generate release notes
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           TAG="${GITHUB_REF_NAME}"
-          REPO="${GITHUB_REPOSITORY}"
 
-          PREV_TAG=$(gh release list \
-            --repo "$REPO" \
-            --exclude-drafts \
-            --exclude-pre-releases \
-            --limit 20 \
-            --json tagName \
-            --jq "map(select(.tagName != \"$TAG\"))[0].tagName")
+          # The updater notes come from updatelog.md, not PR titles. A missing
+          # section for the tag fails the release (set -euo pipefail).
+          python scripts/edge_channel.py notes \
+            --changelog tidaldl-py/updatelog.md \
+            --version "$TAG" > RELEASE_NOTES_PLAIN.md
 
-          if [ -n "${PREV_TAG}" ] && [ "${PREV_TAG}" != "null" ]; then
-            gh api "repos/${REPO}/releases/generate-notes" \
-              -f tag_name="$TAG" \
-              -f previous_tag_name="$PREV_TAG" > release-notes.json
-          else
-            gh api "repos/${REPO}/releases/generate-notes" \
-              -f tag_name="$TAG" > release-notes.json
-          fi
-
-          jq -r '.body' release-notes.json > RELEASE_NOTES.md
+          cp RELEASE_NOTES_PLAIN.md RELEASE_NOTES.md
 
           # Always append the install instructions so every release
           # tells users how to get music-dl on macOS and Linux.
@@ -286,7 +272,7 @@ jobs:
             --artifacts-dir artifacts \
             --version "$TAG" \
             --base-url "$BASE_URL" \
-            --notes "$(cat RELEASE_NOTES.md)" \
+            --notes "$(cat RELEASE_NOTES_PLAIN.md)" \
             --output latest.json
 
           echo "Generated latest.json:"

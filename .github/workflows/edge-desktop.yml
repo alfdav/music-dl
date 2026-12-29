@@ -204,6 +204,7 @@ jobs:
       - name: Generate edge manifest
         run: |
           set -euo pipefail
+          EDGE_NOTES="$(python scripts/edge_channel.py notes --changelog tidaldl-py/updatelog.md --version Unreleased || echo "Rolling edge build from master commit ${GITHUB_SHA}.")"
           python scripts/edge_channel.py prepare \
             --run-number "${GITHUB_RUN_NUMBER}" \
             --endpoint "${EDGE_MANIFEST_URL}" \
@@ -213,7 +214,7 @@ jobs:
             --artifacts-dir artifacts \
             --version "$EDGE_VERSION" \
             --base-url "$EDGE_BASE_URL" \
-            --notes "Rolling edge build from master commit ${GITHUB_SHA}." \
+            --notes "$EDGE_NOTES" \
             --output latest.json
           cat latest.json
 
@@ -222,6 +223,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          EDGE_NOTES="$(python scripts/edge_channel.py notes --changelog tidaldl-py/updatelog.md --version Unreleased || echo "Rolling edge build from master commit ${GITHUB_SHA}.")"
           git tag -f edge "${GITHUB_SHA}"
           git push origin refs/tags/edge --force
 
@@ -229,12 +231,12 @@ jobs:
             gh release edit edge \
               --repo "${GITHUB_REPOSITORY}" \
               --title "music-dl edge" \
-              --notes "Rolling edge build from master commit ${GITHUB_SHA}."
+              --notes "$EDGE_NOTES"
           else
             gh release create edge \
               --repo "${GITHUB_REPOSITORY}" \
               --title "music-dl edge" \
-              --notes "Rolling edge build from master commit ${GITHUB_SHA}." \
+              --notes "$EDGE_NOTES" \
               --prerelease
           fi
 

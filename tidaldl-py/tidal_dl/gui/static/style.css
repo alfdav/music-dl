@@ -5766,7 +5766,8 @@ body {
   flex-wrap: wrap;
   gap: 12px;
 }
-.updater-settings .updater-btn-install {
+.updater-settings .updater-btn-install,
+.updater-card .updater-btn-install {
   padding: 8px 20px;
   border: none;
   border-radius: var(--radius-sm);
@@ -5778,7 +5779,200 @@ body {
   cursor: pointer;
   transition: opacity 0.15s;
 }
-.updater-settings .updater-btn-install:hover { opacity: 0.85; }
+.updater-settings .updater-btn-install:hover,
+.updater-card .updater-btn-install:hover { opacity: 0.85; }
+
+/* Update card (desktop) */
+.updater-card {
+  position: fixed;
+  bottom: 112px;
+  right: 24px;
+  z-index: 90;
+  width: min(440px, calc(100vw - 48px));
+  max-width: 440px;
+  padding: 20px 20px 18px 22px;
+  background: var(--glass);
+  border: 1px solid var(--glass-border);
+  border-left: 3px solid var(--accent);
+  border-radius: var(--radius);
+  box-shadow: 0 16px 48px rgba(0, 0, 0, 0.5);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  color: var(--text);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.updater-card--error { border-left-color: var(--red); }
+.updater-card-kicker {
+  font-family: var(--mono);
+  font-size: 0.7rem;
+  letter-spacing: 1.2px;
+  text-transform: uppercase;
+  color: var(--accent);
+}
+.updater-card--error .updater-card-kicker { color: var(--red); }
+.updater-card-title {
+  font-family: var(--serif);
+  font-size: 1.5rem;
+  font-weight: 600;
+  line-height: 1.2;
+  color: var(--text);
+}
+.updater-card-meta {
+  font-size: 0.85rem;
+  color: var(--text-secondary);
+}
+.updater-card-version {
+  align-self: flex-start;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: var(--surface-hover);
+  border: 1px solid var(--glass-border);
+  font-family: var(--mono);
+  font-size: 0.75rem;
+  color: var(--text-secondary);
+}
+.updater-card-section-label {
+  font-family: var(--mono);
+  font-size: 0.7rem;
+  letter-spacing: 1px;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+.updater-card-notes {
+  list-style: none;
+  max-height: 196px;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 0.88rem;
+  color: var(--text-secondary);
+}
+.updater-card-notes li {
+  padding-left: 14px;
+  position: relative;
+  line-height: 1.4;
+}
+.updater-card-notes li::before {
+  content: '–';
+  position: absolute;
+  left: 0;
+  color: var(--accent);
+}
+.updater-card-more {
+  align-self: flex-start;
+  color: var(--accent);
+  font-size: 0.82rem;
+  text-decoration: none;
+}
+.updater-card-more:hover { text-decoration: underline; }
+.updater-card-foot {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 4px;
+}
+.updater-card-size {
+  font-family: var(--mono);
+  font-size: 0.75rem;
+  color: var(--text-muted);
+}
+.updater-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.updater-card-copy {
+  align-self: flex-start;
+  color: var(--text-secondary);
+  font-size: 0.78rem;
+  text-decoration: underline;
+}
+.updater-card-copy:hover { color: var(--text); }
+.updater-card-foot-note {
+  font-size: 0.75rem;
+  color: var(--text-muted);
+}
+.updater-card .updater-progress-wrap {
+  height: 6px;
+  background: var(--surface-active);
+  border-radius: 3px;
+  overflow: hidden;
+}
+.updater-card .updater-progress-bar {
+  height: 100%;
+  background: var(--accent);
+  border-radius: 3px;
+  transition: width 0.3s ease;
+}
+.updater-card .updater-progress-bar--indeterminate {
+  width: 40%;
+  animation: updaterIndeterminate 1.4s ease-in-out infinite;
+}
+@keyframes updaterIndeterminate {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(250%); }
+}
+.updater-card-line {
+  font-size: 0.85rem;
+  color: var(--text-secondary);
+}
+.updater-card-checks {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 0.85rem;
+}
+.updater-check {
+  display: grid;
+  grid-template-columns: 18px 1fr;
+  column-gap: 8px;
+  align-items: start;
+}
+.updater-check-icon { font-weight: 600; }
+.updater-check--ok .updater-check-icon { color: var(--green); }
+.updater-check--bad .updater-check-icon { color: var(--red); }
+.updater-check-text { color: var(--text); }
+.updater-check-hint {
+  grid-column: 2;
+  color: var(--text-muted);
+  font-size: 0.8rem;
+}
+.updater-card-btn-ghost {
+  background: transparent;
+  border-color: transparent;
+  color: var(--text-muted);
+}
+.updater-card-btn-ghost:hover {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+@media (prefers-reduced-motion: reduce) {
+  .updater-card .updater-progress-bar--indeterminate { animation: none; width: 100%; opacity: 0.5; }
+  .updater-card .updater-progress-bar { transition: none; }
+}
+
+/* Updater settings rows */
+.updater-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 8px 0;
+  border-top: 1px solid var(--glass-border);
+}
+.updater-row-label {
+  font-size: 0.82rem;
+  color: var(--text-muted);
+}
+.updater-row-value {
+  font-size: 0.85rem;
+  color: var(--text);
+  text-align: right;
+}
 
 /* Update notification toast */
 .toast-update {

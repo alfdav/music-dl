@@ -1,5 +1,5 @@
 use std::sync::Mutex;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use log::info;
 use serde::{Deserialize, Serialize};
@@ -22,6 +22,14 @@ pub enum UpdatePhase {
     UnsupportedInstallContext,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct UpdateCheck {
+    pub id: String,
+    pub ok: bool,
+    pub message: String,
+    pub hint: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UpdaterState {
     pub phase: UpdatePhase,
@@ -31,6 +39,18 @@ pub struct UpdaterState {
     pub error: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub progress_pct: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notes: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub release_date: Option<String>,
+    #[serde(default)]
+    pub downloaded_bytes: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total_bytes: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_checked_at: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub checks: Option<Vec<UpdateCheck>>,
 }
 
 impl Default for UpdaterState {
@@ -40,8 +60,245 @@ impl Default for UpdaterState {
             version: None,
             error: None,
             progress_pct: None,
+            notes: None,
+            release_date: None,
+            downloaded_bytes: 0,
+            total_bytes: None,
+            last_checked_at: None,
+            checks: None,
         }
     }
+}
+
+/// True when a byte-counter state emit is due: the first chunk, or 250 ms
+/// since the last byte emit.
+pub fn emit_bytes_due(last_emit: Option<Instant>, now: Instant) -> bool {
+    last_emit.map_or(true, |last| {
+        now.saturating_duration_since(last) >= Duration::from_millis(250)
+    })
+}
+
+fn now_unix_secs() -> i64 {
+    SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ErrorClue {
+    DamagedDownload,
+    NoSpace,
+    PermissionDenied,
+    Network,
+}
+
+pub fn error_clue(raw_error: &str) -> Option<ErrorClue> {
+    let lower = raw_error.to_lowercase();
+    if lower.contains("signature verification failed") {
+        Some(ErrorClue::DamagedDownload)
+    } else if lower.contains("no space left on device") {
+        Some(ErrorClue::NoSpace)
+    } else if lower.contains("permission denied") {
+        Some(ErrorClue::PermissionDenied)
+    } else if lower.contains("dns error")
+        || lower.contains("failed to lookup address")
+        || lower.contains("error sending request")
+    {
+        Some(ErrorClue::Network)
+    } else {
+        None
+    }
+}
+
+pub struct UpdateCheckContext {
+    pub location_ok: Option<bool>,
+    pub free_bytes: Option<u64>,
+    pub needed_bytes: Option<u64>,
+    pub writable_ok: Option<bool>,
+    pub raw_error: String,
+}
+
+pub fn format_bytes(n: u64) -> String {
+    const MIB: u64 = 1024 * 1024;
+    const GIB: u64 = 1024 * MIB;
+    fn one_decimal(value: f64, unit: &str) -> String {
+        let s = format!("{value:.1}");
+        let s = s.strip_suffix(".0").unwrap_or(&s);
+        format!("{s} {unit}")
+    }
+    if n == 0 {
+        "0 KB".to_string()
+    } else if n.div_ceil(1024) < 1024 {
+        format!("{} KB", n.div_ceil(1024))
+    } else if n < GIB {
+        one_decimal(n as f64 / MIB as f64, "MB")
+    } else {
+        one_decimal(n as f64 / GIB as f64, "GB")
+    }
+}
+
+pub fn free_disk_space(path: &std::path::Path) -> Option<u64> {
+    fs4::available_space(path).ok()
+}
+
+pub fn dir_is_writable(path: &std::path::Path) -> bool {
+    let probe = path.join(format!(".music-dl-write-test-{}", std::process::id()));
+    match std::fs::OpenOptions::new().write(true).create_new(true).open(&probe) {
+        Ok(_) => {
+            let _ = std::fs::remove_file(&probe);
+            true
+        }
+        // A stale probe from a prior crash already proves the folder accepts new files.
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => true,
+        Err(_) => false,
+    }
+}
+
+/// Folder the update is written to: the folder that holds the `.app` bundle
+/// on macOS, the folder that holds the AppImage on Linux, else the exe's folder.
+fn install_target_dir_for(
+    exe: &std::path::Path,
+    appimage: Option<&std::ffi::OsStr>,
+    os: &str,
+) -> Option<std::path::PathBuf> {
+    if os == "macos" {
+        if let Some(bundle) = exe
+            .ancestors()
+            .find(|a| a.extension().is_some_and(|e| e.eq_ignore_ascii_case("app")))
+        {
+            return bundle.parent().map(|p| p.to_path_buf());
+        }
+        return exe.parent().map(|p| p.to_path_buf());
+    }
+    if os == "linux" {
+        if let Some(img) = appimage.filter(|p| !p.is_empty()) {
+            if let Some(parent) = std::path::Path::new(img).parent() {
+                return Some(parent.to_path_buf());
+            }
+        }
+    }
+    exe.parent().map(|p| p.to_path_buf())
+}
+
+fn install_target_dir(exe: &std::path::Path) -> Option<std::path::PathBuf> {
+    let appimage = std::env::var_os("APPIMAGE");
+    install_target_dir_for(exe, appimage.as_deref(), std::env::consts::OS)
+}
+
+fn disk_space_hint(free: u64, needed: u64) -> String {
+    format!(
+        "{} free — the update needs about {}. Free up space, then try again.",
+        format_bytes(free),
+        format_bytes(needed)
+    )
+}
+
+pub fn location_check(ok: bool) -> UpdateCheck {
+    UpdateCheck {
+        id: "location".to_string(),
+        ok,
+        message: if ok {
+            "App is in the Applications folder".to_string()
+        } else {
+            "Move the app to your Applications folder, then try again.".to_string()
+        },
+        hint: None,
+    }
+}
+
+pub fn run_update_checks(ctx: &UpdateCheckContext) -> Vec<UpdateCheck> {
+    let mut checks = Vec::new();
+    if let Some(ok) = ctx.location_ok {
+        checks.push(location_check(ok));
+    }
+    if let (Some(free), Some(needed)) = (ctx.free_bytes, ctx.needed_bytes) {
+        let free_s = format_bytes(free);
+        let ok = free >= needed;
+        checks.push(UpdateCheck {
+            id: "disk_space".to_string(),
+            ok,
+            message: if ok {
+                format!("Enough free space ({free_s} free)")
+            } else {
+                "Not enough free space".to_string()
+            },
+            hint: if ok { None } else { Some(disk_space_hint(free, needed)) },
+        });
+    }
+    if let Some(ok) = ctx.writable_ok {
+        checks.push(UpdateCheck {
+            id: "writable".to_string(),
+            ok,
+            message: if ok {
+                "App folder can be updated".to_string()
+            } else {
+                "The app folder can't be updated".to_string()
+            },
+            hint: if ok {
+                None
+            } else {
+                Some("Check its permissions or move the app to Applications.".to_string())
+            },
+        });
+    }
+    if let Some(clue) = error_clue(&ctx.raw_error) {
+        let (message, hint) = match clue {
+            ErrorClue::DamagedDownload => (
+                "The download looked damaged",
+                Some("Download it again to get a fresh copy.".to_string()),
+            ),
+            ErrorClue::NoSpace => (
+                "Not enough free space",
+                match (ctx.free_bytes, ctx.needed_bytes) {
+                    (Some(free), Some(needed)) => Some(disk_space_hint(free, needed)),
+                    _ => None,
+                },
+            ),
+            ErrorClue::PermissionDenied => (
+                "The app folder can't be updated",
+                Some("Check its permissions or move the app to Applications.".to_string()),
+            ),
+            ErrorClue::Network => (
+                "Couldn't reach the update server",
+                Some("Check your connection, then try again.".to_string()),
+            ),
+        };
+        checks.push(UpdateCheck {
+            id: "error_clue".to_string(),
+            ok: false,
+            message: message.to_string(),
+            hint,
+        });
+    }
+    checks
+}
+
+/// Build the plain-English checks for a failed update. Probes the folder the
+/// update will be written to, not the executable's own folder.
+fn build_checks(
+    raw_error: &str,
+    staged_len: Option<usize>,
+    expected_bytes: Option<u64>,
+) -> Vec<UpdateCheck> {
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| install_target_dir(&p));
+    #[cfg(target_os = "macos")]
+    let location_ok = Some(check_install_context().is_ok());
+    #[cfg(not(target_os = "macos"))]
+    let location_ok = None;
+    let needed_bytes = staged_len
+        .or(expected_bytes.map(|n| n as usize))
+        .map(|n| (n as u64) * 2);
+    let ctx = UpdateCheckContext {
+        location_ok,
+        free_bytes: exe_dir.as_deref().and_then(free_disk_space),
+        needed_bytes,
+        writable_ok: exe_dir.as_deref().map(dir_is_writable),
+        raw_error: raw_error.to_string(),
+    };
+    run_update_checks(&ctx)
 }
 
 /// Managed wrapper for shared updater state.
@@ -116,6 +373,349 @@ pub async fn get_updater_state(
     Ok(state.0.lock().unwrap().clone())
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct UpdateReportDetails {
+    pub platform: String,
+    pub error: Option<String>,
+    pub logs: Option<String>,
+}
+
+fn update_platform() -> String {
+    let os = match std::env::consts::OS {
+        "macos" => "macOS",
+        "windows" => "Windows",
+        "linux" => "Linux",
+        other => other,
+    };
+    let arch = match std::env::consts::ARCH {
+        "aarch64" => "arm64",
+        "x86_64" => "x86_64",
+        other => other,
+    };
+    format!("{os} ({arch})")
+}
+
+fn home_dir_string() -> Option<String> {
+    #[cfg(windows)]
+    let var = "USERPROFILE";
+    #[cfg(not(windows))]
+    let var = "HOME";
+    std::env::var(var).ok().filter(|h| !h.is_empty())
+}
+
+/// Last `max_lines` lines of `text`, capped to the last `max_chars` chars.
+pub fn tail_lines(text: &str, max_lines: usize, max_chars: usize) -> String {
+    let lines: Vec<&str> = text.lines().collect();
+    let start = lines.len().saturating_sub(max_lines);
+    let joined = lines[start..].join("\n");
+    let count = joined.chars().count();
+    if count <= max_chars {
+        joined
+    } else {
+        joined.chars().skip(count - max_chars).collect()
+    }
+}
+
+const REDACTED: &str = "[REDACTED]";
+const SENSITIVE_KEYS: [&str; 10] = [
+    "token",
+    "secret",
+    "password",
+    "passwd",
+    "api_key",
+    "api-key",
+    "apikey",
+    "access_token",
+    "refresh_token",
+    "authorization",
+];
+
+fn is_word_char(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
+}
+
+fn starts_with_ignore_ascii_case(s: &str, at: usize, pat: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() >= at + pat.len() && b[at..at + pat.len()].eq_ignore_ascii_case(pat.as_bytes())
+}
+
+/// `(?i)\bBearer\s+[A-Za-z0-9._\-~+/=]+` -> `Bearer [REDACTED]`
+fn redact_bearer(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = String::with_capacity(s.len());
+    let (mut i, mut last) = (0, 0);
+    while i < b.len() {
+        if starts_with_ignore_ascii_case(s, i, "bearer")
+            && (i == 0 || !is_word_char(b[i - 1]))
+            && b.get(i + 6).is_some_and(|c| c.is_ascii_whitespace())
+        {
+            let mut j = i + 6;
+            while j < b.len() && b[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            let tok_start = j;
+            while j < b.len() && is_bearer_token_char(b[j]) {
+                j += 1;
+            }
+            if j > tok_start {
+                out.push_str(&s[last..i]);
+                out.push_str("Bearer [REDACTED]");
+                last = j;
+                i = j;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    out.push_str(&s[last..]);
+    out
+}
+
+fn is_bearer_token_char(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b'~' | b'+' | b'/' | b'=')
+}
+
+fn is_url_terminator(b: u8) -> bool {
+    b.is_ascii_whitespace() || b == b'"' || b == b'\''
+}
+
+/// URL redaction: userinfo `scheme://user:pass@` -> `scheme://[REDACTED]@`,
+/// query `?…` -> `?[REDACTED]`, fragment `#…` -> `#[REDACTED]`.
+fn redact_url_queries(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = String::with_capacity(s.len());
+    let (mut i, mut last) = (0, 0);
+    while i < b.len() {
+        let scheme_len = if b[i..].starts_with(b"https://") {
+            8
+        } else if b[i..].starts_with(b"http://") {
+            7
+        } else {
+            i += 1;
+            continue;
+        };
+        let start = i + scheme_len;
+        let mut end = start;
+        while end < b.len() && !is_url_terminator(b[end]) {
+            end += 1;
+        }
+        // Authority runs from after the scheme to the first '/', '?' or '#'.
+        let mut auth_end = start;
+        while auth_end < end && !matches!(b[auth_end], b'/' | b'?' | b'#') {
+            auth_end += 1;
+        }
+        let userinfo = (start..auth_end).rev().find(|&k| b[k] == b'@');
+        let rest_start = match userinfo {
+            Some(at) => {
+                out.push_str(&s[last..start]);
+                out.push_str(REDACTED);
+                last = at;
+                at
+            }
+            None => start,
+        };
+        // The first '?' or '#' masks everything after it in the URL.
+        if let Some(pos) = (rest_start..end).find(|&k| b[k] == b'?' || b[k] == b'#') {
+            out.push_str(&s[last..=pos]);
+            out.push_str(REDACTED);
+            last = end;
+            i = end;
+            continue;
+        }
+        i = if userinfo.is_some() { end } else { i + 1 };
+    }
+    out.push_str(&s[last..]);
+    out
+}
+
+/// `(?i)\b(token|secret|password|passwd|api[_-]?key|access_token|refresh_token|authorization)\s*[:=]\s*\S+`
+/// -> `$1=[REDACTED]`. The `authorization` key masks its whole value (rest of line); other keys
+/// mask one token, and a `Bearer` value is left alone since `redact_bearer` owns it.
+fn redact_key_values(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = String::with_capacity(s.len());
+    let (mut i, mut last) = (0, 0);
+    while i < b.len() {
+        if i == 0 || !is_word_char(b[i - 1]) {
+            if let Some(key) = SENSITIVE_KEYS
+                .iter()
+                .find(|k| starts_with_ignore_ascii_case(s, i, k))
+            {
+                let mut j = i + key.len();
+                // Only spaces/tabs between the key and its separator; the one newline
+                // crossed after the separator is handled below.
+                while j < b.len() && (b[j] == b' ' || b[j] == b'\t') {
+                    j += 1;
+                }
+                if j < b.len() && (b[j] == b':' || b[j] == b'=') {
+                    j += 1;
+                    while j < b.len() && (b[j] == b' ' || b[j] == b'\t') {
+                        j += 1;
+                    }
+                    // A value on the next line still belongs to the key: cross one line break
+                    // (CRLF counts as one) plus spaces/tabs. Form feed is not crossed.
+                    if j < b.len() && (b[j] == b'\r' || b[j] == b'\n') {
+                        if b[j] == b'\r' && b.get(j + 1) == Some(&b'\n') {
+                            j += 2;
+                        } else {
+                            j += 1;
+                        }
+                        while j < b.len() && (b[j] == b' ' || b[j] == b'\t') {
+                            j += 1;
+                        }
+                    }
+                    let val_start = j;
+                    if key.eq_ignore_ascii_case("authorization") {
+                        // Authorization carries a scheme plus credential: mask the rest of the
+                        // line. An already-redacted `Bearer [REDACTED]` from `redact_bearer` is
+                        // kept, but anything after it on the line is dropped.
+                        let bearer_redacted = "Bearer [REDACTED]";
+                        if starts_with_ignore_ascii_case(s, val_start, bearer_redacted) {
+                            let keep_end = val_start + bearer_redacted.len();
+                            j = keep_end;
+                            // Drop trailing tokens on the line until one rules 3-5 own (URL,
+                            // long run, sensitive key=value), which are then redacted in place.
+                            loop {
+                                while j < b.len() && (b[j] == b' ' || b[j] == b'\t') {
+                                    j += 1;
+                                }
+                                // Any whitespace ends the line for this loop (CR, form feed);
+                                // the token scan below also stops on whitespace, so without
+                                // this the loop could spin on an empty token.
+                                if j >= b.len() || b[j].is_ascii_whitespace() {
+                                    break;
+                                }
+                                let tok_start = j;
+                                while j < b.len() && !b[j].is_ascii_whitespace() {
+                                    j += 1;
+                                }
+                                if is_owned_by_later_rules(&s[tok_start..j]) {
+                                    j = tok_start;
+                                    break;
+                                }
+                            }
+                            if j > keep_end {
+                                out.push_str(&s[last..keep_end]);
+                                last = j;
+                                i = j;
+                                continue;
+                            }
+                        } else {
+                            while j < b.len() && b[j] != b'\n' {
+                                j += 1;
+                            }
+                            if j > val_start {
+                                out.push_str(&s[last..i]);
+                                out.push_str(&s[i..i + key.len()]);
+                                out.push_str("=[REDACTED]");
+                                last = j;
+                                i = j;
+                                continue;
+                            }
+                        }
+                    } else {
+                        while j < b.len() && !b[j].is_ascii_whitespace() {
+                            j += 1;
+                        }
+                        // A `Bearer` value is left alone: `redact_bearer` owns it.
+                        if j > val_start && !s[val_start..j].eq_ignore_ascii_case("bearer") {
+                            out.push_str(&s[last..i]);
+                            out.push_str(&s[i..i + key.len()]);
+                            out.push_str("=[REDACTED]");
+                            last = j;
+                            i = j;
+                            continue;
+                        }
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    out.push_str(&s[last..]);
+    out
+}
+
+/// True when a whitespace-delimited token is redacted by URL-query, key=value, or long-run rules.
+fn is_owned_by_later_rules(tok: &str) -> bool {
+    if tok.starts_with("http://") || tok.starts_with("https://") {
+        return true;
+    }
+    if tok.len() >= 32 && tok.bytes().all(is_long_run_char) {
+        return true;
+    }
+    match tok.find(['=', ':']) {
+        Some(pos) => SENSITIVE_KEYS
+            .iter()
+            .any(|k| k.eq_ignore_ascii_case(&tok[..pos])),
+        None => false,
+    }
+}
+
+/// `[A-Za-z0-9+/=_-]{32,}` -> `[REDACTED]`
+fn redact_long_runs(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = String::with_capacity(s.len());
+    let mut i = 0;
+    while i < b.len() {
+        if is_long_run_char(b[i]) {
+            let start = i;
+            while i < b.len() && is_long_run_char(b[i]) {
+                i += 1;
+            }
+            if i - start >= 32 {
+                out.push_str(REDACTED);
+            } else {
+                out.push_str(&s[start..i]);
+            }
+        } else {
+            let ch = s[i..].chars().next().unwrap();
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+    }
+    out
+}
+
+fn is_long_run_char(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'=' | b'_' | b'-')
+}
+
+pub fn redact_update_text(text: &str, home: Option<&str>) -> String {
+    let s = match home {
+        Some(h) if !h.is_empty() => text.replace(h, "~"),
+        _ => text.to_string(),
+    };
+    let s = redact_bearer(&s);
+    let s = redact_url_queries(&s);
+    let s = redact_key_values(&s);
+    redact_long_runs(&s)
+}
+
+/// Redact before capping so a cut mid-line cannot leave part of a path or secret.
+fn redacted_log_tail(contents: &str, home: Option<&str>) -> String {
+    tail_lines(&redact_update_text(contents, home), 20, 4000)
+}
+
+#[tauri::command]
+pub async fn get_update_report_details(
+    _app: AppHandle,
+    shared: State<'_, UpdaterSharedState>,
+) -> Result<UpdateReportDetails, String> {
+    let error = shared.0.lock().unwrap().error.clone();
+    let home = home_dir_string();
+    let error = error.map(|e| redact_update_text(&e, home.as_deref()));
+    let logs = crate::desktop_log_file()
+        .ok()
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .map(|contents| redacted_log_tail(&contents, home.as_deref()));
+    Ok(UpdateReportDetails {
+        platform: update_platform(),
+        error,
+        logs,
+    })
+}
+
 #[tauri::command]
 pub async fn check_for_updates(
     app: AppHandle,
@@ -151,24 +751,24 @@ pub async fn install_update(
     // Give sidecar time to die (brief blocking sleep is acceptable here)
     std::thread::sleep(Duration::from_secs(2));
 
+    let version = update.version.clone();
     set_state(
         &app,
         &shared,
         UpdaterState {
             phase: UpdatePhase::Installing,
-            version: None,
-            error: None,
-            progress_pct: None,
+            version: Some(version.clone()),
+            ..Default::default()
         },
     );
 
     // Install and restart
-    let version = update.version.clone();
+    let staged_len = bytes.len();
     if let Err(e) = update.install(&bytes) {
         info!("updater: install failed");
         // Keep the staged update so the user can retry, and bring the server
         // back so the app keeps working.
-        let failed = handle_install_failure(
+        let mut failed = handle_install_failure(
             version,
             e.to_string(),
             &staged.0,
@@ -176,6 +776,7 @@ pub async fn install_update(
             || spawn_owned_sidecar(&app, &sidecar.0, false),
         );
         let message = failed.error.clone().unwrap_or_default();
+        failed.checks = Some(build_checks(&message, Some(staged_len), None));
         set_state(&app, &shared, failed);
         return Err(message);
     }
@@ -216,7 +817,7 @@ fn install_failure_state(
         phase: UpdatePhase::Error,
         version,
         error: Some(error),
-        progress_pct: None,
+        ..Default::default()
     }
 }
 
@@ -232,9 +833,9 @@ async fn do_check(app: AppHandle, shared: &UpdaterSharedState, staged: &StagedUp
             shared,
             UpdaterState {
                 phase: UpdatePhase::UnsupportedInstallContext,
-                version: None,
                 error: Some(msg),
-                progress_pct: None,
+                checks: Some(vec![location_check(false)]),
+                ..Default::default()
             },
         );
         return;
@@ -245,9 +846,7 @@ async fn do_check(app: AppHandle, shared: &UpdaterSharedState, staged: &StagedUp
         shared,
         UpdaterState {
             phase: UpdatePhase::Checking,
-            version: None,
-            error: None,
-            progress_pct: None,
+            ..Default::default()
         },
     );
 
@@ -255,14 +854,16 @@ async fn do_check(app: AppHandle, shared: &UpdaterSharedState, staged: &StagedUp
         Ok(u) => u,
         Err(e) => {
             info!("updater: init error");
+            let raw_error = format!("Updater init error: {e}");
             set_state(
                 &app,
                 shared,
                 UpdaterState {
                     phase: UpdatePhase::Error,
-                    version: None,
-                    error: Some(format!("Updater init error: {e}")),
-                    progress_pct: None,
+                    error: Some(raw_error.clone()),
+                    last_checked_at: Some(now_unix_secs()),
+                    checks: Some(build_checks(&raw_error, None, None)),
+                    ..Default::default()
                 },
             );
             return;
@@ -272,6 +873,13 @@ async fn do_check(app: AppHandle, shared: &UpdaterSharedState, staged: &StagedUp
     match updater.check().await {
         Ok(Some(update)) => {
             let version = update.version.clone();
+            let notes = update.body.clone();
+            // Update::date is Option<OffsetDateTime>; send RFC3339 for the UI.
+            let release_date = update.date.and_then(|d| {
+                d.format(&time::format_description::well_known::Rfc3339)
+                    .ok()
+            });
+            let last_checked_at = Some(now_unix_secs());
             info!("updater: update available — v{version}");
             set_state(
                 &app,
@@ -279,8 +887,10 @@ async fn do_check(app: AppHandle, shared: &UpdaterSharedState, staged: &StagedUp
                 UpdaterState {
                     phase: UpdatePhase::UpdateAvailable,
                     version: Some(version.clone()),
-                    error: None,
-                    progress_pct: None,
+                    notes: notes.clone(),
+                    release_date: release_date.clone(),
+                    last_checked_at,
+                    ..Default::default()
                 },
             );
 
@@ -291,13 +901,18 @@ async fn do_check(app: AppHandle, shared: &UpdaterSharedState, staged: &StagedUp
                 UpdaterState {
                     phase: UpdatePhase::Downloading,
                     version: Some(version.clone()),
-                    error: None,
                     progress_pct: Some(0),
+                    notes: notes.clone(),
+                    release_date: release_date.clone(),
+                    last_checked_at,
+                    ..Default::default()
                 },
             );
 
             let mut bytes_so_far: usize = 0;
             let mut last_progress_pct: Option<u8> = Some(0);
+            let mut total_bytes: Option<u64> = None;
+            let mut last_emit: Option<Instant> = None;
             match update
                 .download(
                     |chunk_len, content_len| {
@@ -305,23 +920,31 @@ async fn do_check(app: AppHandle, shared: &UpdaterSharedState, staged: &StagedUp
                         if bytes_so_far % (512 * 1024) < chunk_len {
                             info!("updater: downloaded {} KB", bytes_so_far / 1024);
                         }
-                        if let Some(total) = content_len {
-                            if total > 0 {
-                                let pct = ((bytes_so_far as u64 * 100) / total).min(100) as u8;
-                                if Some(pct) != last_progress_pct {
-                                    last_progress_pct = Some(pct);
-                                    set_state(
-                                        &app,
-                                        shared,
-                                        UpdaterState {
-                                            phase: UpdatePhase::Downloading,
-                                            version: Some(version.clone()),
-                                            error: None,
-                                            progress_pct: Some(pct),
-                                        },
-                                    );
-                                }
+                        let total = content_len.filter(|&t| t > 0);
+                        total_bytes = total;
+                        let pct = total.map(|t| ((bytes_so_far as u64 * 100) / t).min(100) as u8);
+                        let pct_changed = pct.is_some() && pct != last_progress_pct;
+                        let now = Instant::now();
+                        if pct_changed || emit_bytes_due(last_emit, now) {
+                            if pct_changed {
+                                last_progress_pct = pct;
                             }
+                            last_emit = Some(now);
+                            set_state(
+                                &app,
+                                shared,
+                                UpdaterState {
+                                    phase: UpdatePhase::Downloading,
+                                    version: Some(version.clone()),
+                                    progress_pct: last_progress_pct,
+                                    notes: notes.clone(),
+                                    release_date: release_date.clone(),
+                                    downloaded_bytes: bytes_so_far as u64,
+                                    total_bytes: total,
+                                    last_checked_at,
+                                    ..Default::default()
+                                },
+                            );
                         }
                     },
                     || {
@@ -332,6 +955,7 @@ async fn do_check(app: AppHandle, shared: &UpdaterSharedState, staged: &StagedUp
             {
                 Ok(bytes) => {
                     info!("updater: download complete, staged for install");
+                    let downloaded_bytes = bytes.len() as u64;
                     *staged.0.lock().unwrap() = Some((update, bytes));
                     set_state(
                         &app,
@@ -339,21 +963,29 @@ async fn do_check(app: AppHandle, shared: &UpdaterSharedState, staged: &StagedUp
                         UpdaterState {
                             phase: UpdatePhase::ReadyToInstall,
                             version: Some(version),
-                            error: None,
                             progress_pct: Some(100),
+                            notes,
+                            release_date,
+                            downloaded_bytes,
+                            total_bytes,
+                            last_checked_at,
+                            ..Default::default()
                         },
                     );
                 }
                 Err(e) => {
                     info!("updater: download failed");
+                    let raw_error = format!("Download failed: {e}");
                     set_state(
                         &app,
                         shared,
                         UpdaterState {
                             phase: UpdatePhase::Error,
                             version: Some(version),
-                            error: Some(format!("Download failed: {e}")),
-                            progress_pct: None,
+                            error: Some(raw_error.clone()),
+                            last_checked_at: Some(now_unix_secs()),
+                            checks: Some(build_checks(&raw_error, None, total_bytes)),
+                            ..Default::default()
                         },
                     );
                 }
@@ -366,22 +998,23 @@ async fn do_check(app: AppHandle, shared: &UpdaterSharedState, staged: &StagedUp
                 shared,
                 UpdaterState {
                     phase: UpdatePhase::UpToDate,
-                    version: None,
-                    error: None,
-                    progress_pct: None,
+                    last_checked_at: Some(now_unix_secs()),
+                    ..Default::default()
                 },
             );
         }
         Err(e) => {
             info!("updater: check failed");
+            let raw_error = format!("Check failed: {e}");
             set_state(
                 &app,
                 shared,
                 UpdaterState {
                     phase: UpdatePhase::Error,
-                    version: None,
-                    error: Some(format!("Check failed: {e}")),
-                    progress_pct: None,
+                    error: Some(raw_error.clone()),
+                    last_checked_at: Some(now_unix_secs()),
+                    checks: Some(build_checks(&raw_error, None, None)),
+                    ..Default::default()
                 },
             );
         }
@@ -746,8 +1379,8 @@ mod tests {
             *shared.0.lock().unwrap() = UpdaterState {
                 phase: UpdatePhase::ReadyToInstall,
                 version: Some("2.1.0".into()),
-                error: None,
                 progress_pct: Some(100),
+                ..Default::default()
             };
         });
         assert_eq!(checks, 1);
@@ -767,6 +1400,226 @@ mod tests {
         let step = run_auto_check_step(&shared, 2, || checks += 1);
         assert_eq!(checks, 0);
         assert_eq!(step, None);
+    }
+
+    #[test]
+    fn byte_emits_are_throttled_to_250ms() {
+        let t0 = std::time::Instant::now();
+        assert!(emit_bytes_due(None, t0));
+        assert!(!emit_bytes_due(Some(t0), t0 + Duration::from_millis(100)));
+        assert!(emit_bytes_due(Some(t0), t0 + Duration::from_millis(250)));
+    }
+
+    #[test]
+    fn updater_state_serializes_new_fields_and_omits_none() {
+        let state = UpdaterState {
+            notes: Some("- Fixed thing".to_string()),
+            downloaded_bytes: 12,
+            total_bytes: Some(38),
+            last_checked_at: Some(100),
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&state).unwrap();
+        assert!(json.contains("\"notes\":\"- Fixed thing\""));
+        assert!(json.contains("\"downloaded_bytes\":12"));
+        assert!(json.contains("\"total_bytes\":38"));
+        assert!(!json.contains("release_date"));
+        assert!(!json.contains("checks"));
+    }
+
+    #[test]
+    fn error_clue_maps_known_failures() {
+        assert_eq!(error_clue("signature verification failed"), Some(ErrorClue::DamagedDownload));
+        assert_eq!(error_clue("No space left on device (os error 28)"), Some(ErrorClue::NoSpace));
+        assert_eq!(error_clue("Permission denied (os error 13)"), Some(ErrorClue::PermissionDenied));
+        assert_eq!(error_clue("dns error: failed to lookup address"), Some(ErrorClue::Network));
+        assert_eq!(error_clue("something else"), None);
+    }
+
+    #[test]
+    fn checks_report_disk_space_failure_with_plain_hint() {
+        let checks = run_update_checks(&UpdateCheckContext {
+            location_ok: Some(true),
+            free_bytes: Some(120 * 1024 * 1024),
+            needed_bytes: Some(160 * 1024 * 1024),
+            writable_ok: Some(true),
+            raw_error: "Install failed: No space left on device".to_string(),
+        });
+        let disk = checks.iter().find(|c| c.id == "disk_space").unwrap();
+        assert!(!disk.ok);
+        assert_eq!(disk.message, "Not enough free space");
+        assert_eq!(disk.hint.as_deref(), Some("120 MB free — the update needs about 160 MB. Free up space, then try again."));
+        assert_eq!(checks.iter().filter(|c| c.id == "error_clue").count(), 1);
+    }
+
+    #[test]
+    fn disk_check_passes_at_exact_threshold_and_is_skipped_when_unknown() {
+        let ok = run_update_checks(&UpdateCheckContext {
+            location_ok: None,
+            free_bytes: Some(100),
+            needed_bytes: Some(100),
+            writable_ok: None,
+            raw_error: String::new(),
+        });
+        assert!(ok.iter().find(|c| c.id == "disk_space").unwrap().ok);
+        let skipped = run_update_checks(&UpdateCheckContext {
+            location_ok: None,
+            free_bytes: None,
+            needed_bytes: None,
+            writable_ok: None,
+            raw_error: String::new(),
+        });
+        assert!(skipped.iter().all(|c| c.id != "disk_space"));
+    }
+
+    #[test]
+    fn format_bytes_uses_plain_units() {
+        assert_eq!(format_bytes(0), "0 KB");
+        assert_eq!(format_bytes(100), "1 KB");
+        assert_eq!(format_bytes(512 * 1024), "512 KB");
+        assert_eq!(format_bytes(1024 * 1024 - 1), "1 MB");
+        assert_eq!(format_bytes(120 * 1024 * 1024), "120 MB");
+        assert_eq!(format_bytes(1536 * 1024 * 1024), "1.5 GB");
+        assert_eq!(format_bytes(2 * 1024 * 1024 * 1024), "2 GB");
+    }
+
+    #[test]
+    fn install_target_dir_picks_the_folder_the_update_replaces() {
+        use std::ffi::OsStr;
+        use std::path::Path;
+        assert_eq!(
+            install_target_dir_for(
+                Path::new("/Applications/Music DL.app/Contents/MacOS/music-dl"),
+                None,
+                "macos",
+            ),
+            Some(Path::new("/Applications").to_path_buf()),
+        );
+        assert_eq!(
+            install_target_dir_for(
+                Path::new("/Users/example/Applications/Music DL.app/Contents/MacOS/music-dl"),
+                Some(OsStr::new("/tmp/.mount_abc/music-dl.AppImage")),
+                "macos",
+            ),
+            Some(Path::new("/Users/example/Applications").to_path_buf()),
+        );
+        assert_eq!(
+            install_target_dir_for(Path::new("/usr/bin/music-dl"), None, "macos"),
+            Some(Path::new("/usr/bin").to_path_buf()),
+        );
+        assert_eq!(
+            install_target_dir_for(
+                Path::new("/tmp/.mount_abc/music-dl"),
+                Some(OsStr::new("/home/example/Apps/music-dl.AppImage")),
+                "linux",
+            ),
+            Some(Path::new("/home/example/Apps").to_path_buf()),
+        );
+        assert_eq!(
+            install_target_dir_for(Path::new("/usr/bin/music-dl"), Some(OsStr::new("")), "linux"),
+            Some(Path::new("/usr/bin").to_path_buf()),
+        );
+        assert_eq!(
+            install_target_dir_for(
+                Path::new("C:/Program Files/Music DL/music-dl.exe"),
+                Some(OsStr::new("/tmp/x.AppImage")),
+                "windows",
+            ),
+            Some(Path::new("C:/Program Files/Music DL").to_path_buf()),
+        );
+    }
+
+    #[test]
+    fn dir_is_writable_treats_existing_probe_as_writable_without_touching_it() {
+        let dir = std::env::temp_dir().join(format!("music-dl-write-test-dir-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let probe = dir.join(format!(".music-dl-write-test-{}", std::process::id()));
+        std::fs::write(&probe, "keep me").unwrap();
+        assert!(dir_is_writable(&dir));
+        assert_eq!(std::fs::read_to_string(&probe).unwrap(), "keep me");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn report_log_tail_redacts_before_capping_so_cut_lines_do_not_leak() {
+        let secret = format!("password={}", "hunter2".repeat(600));
+        let tail = redacted_log_tail(&secret, None);
+        assert!(tail.contains("password=[REDACTED]"));
+        assert!(!tail.contains("hunter2"));
+
+        let deep = format!("/Users/example/{}/file", "dir/".repeat(1000));
+        let tail = redacted_log_tail(&deep, Some("/Users/example"));
+        assert!(!tail.contains("Users"));
+        assert!(!tail.contains("example/"));
+    }
+
+    #[test]
+    fn redact_update_text_scrubs_home_secrets_queries_and_blobs() {
+        let raw = "/Users/example/Library/Logs failed: Authorization: Bearer abc.def-123 https://x.test/dl?token=zzz password=hunter2 deadbeefdeadbeefdeadbeefdeadbeef00";
+        let out = redact_update_text(raw, Some("/Users/example"));
+        assert!(out.starts_with("~/Library/Logs"));
+        assert!(out.contains("Bearer [REDACTED]"));
+        assert!(out.contains("https://x.test/dl?[REDACTED]"));
+        assert!(out.contains("password=[REDACTED]"));
+        assert!(out.contains("[REDACTED]"));
+        assert!(!out.contains("hunter2"));
+        assert!(!out.contains("zzz"));
+        assert!(!out.contains("deadbeefdeadbeef"));
+    }
+
+    #[test]
+    fn redact_update_text_masks_whole_authorization_value() {
+        let out = redact_update_text("Authorization: Basic dXNlcjpwYXNz", None);
+        assert!(out.contains("Authorization=[REDACTED]"));
+        assert!(!out.contains("dXNlcjpwYXNz"));
+        assert!(!out.contains("Basic"));
+    }
+
+    #[test]
+    fn redact_update_text_drops_trailing_text_after_redacted_bearer() {
+        let out = redact_update_text("Authorization: Bearer tok extra", None);
+        assert!(out.contains("Bearer [REDACTED]"));
+        assert!(!out.contains("extra"));
+    }
+
+    #[test]
+    fn redact_update_text_terminates_on_crlf_after_redacted_bearer() {
+        let out = redact_update_text("Authorization: Bearer [REDACTED]\r\nnext", None);
+        assert!(out.contains("Bearer [REDACTED]"));
+        assert!(out.contains("next"));
+        let out = redact_update_text("Authorization: Bearer [REDACTED]\x0cnext", None);
+        assert!(out.contains("Bearer [REDACTED]"));
+        assert!(out.contains("next"));
+    }
+
+    #[test]
+    fn redact_update_text_masks_value_on_next_line() {
+        let out = redact_update_text("password:\nhunter2", None);
+        assert_eq!(out, "password=[REDACTED]");
+        let out = redact_update_text("Authorization:\r\n Basic x", None);
+        assert!(out.contains("Authorization=[REDACTED]"));
+        assert!(!out.contains("Basic"));
+        assert!(!out.contains(" x"));
+    }
+
+    #[test]
+    fn redact_update_text_masks_url_userinfo_and_fragment() {
+        let out = redact_update_text("https://user:pass@host/path", None);
+        assert_eq!(out, "https://[REDACTED]@host/path");
+        assert!(!out.contains("pass"));
+        let out = redact_update_text("https://host/path#token", None);
+        assert_eq!(out, "https://host/path#[REDACTED]");
+        assert!(!out.contains("token"));
+        let out = redact_update_text("see https://user:pass@host/p?a=1#frag now", None);
+        assert_eq!(out, "see https://[REDACTED]@host/p?[REDACTED] now");
+    }
+
+    #[test]
+    fn tail_lines_keeps_last_lines_and_caps_chars() {
+        let text = "one\ntwo\nthree\nfour\n";
+        assert_eq!(tail_lines(text, 2, 100), "three\nfour");
+        assert!(tail_lines(&"x".repeat(500), 5, 100).len() <= 100);
     }
 
     #[test]

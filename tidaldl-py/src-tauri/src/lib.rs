@@ -449,6 +449,10 @@ fn desktop_log_dir() -> Result<PathBuf, String> {
     Ok(config_dir()?.join(LOG_DIR_NAME))
 }
 
+pub(crate) fn desktop_log_file() -> Result<PathBuf, String> {
+    Ok(desktop_log_dir()?.join(format!("{DESKTOP_LOG_FILE_NAME}.log")))
+}
+
 fn desktop_log_builder(log_dir: PathBuf) -> tauri_plugin_log::Builder {
     let mut builder = tauri_plugin_log::Builder::default()
         .level(log::LevelFilter::Info)
@@ -1360,6 +1364,7 @@ pub fn run() {
         .plugin(tauri_plugin_window_state::Builder::default().build())
         .invoke_handler(tauri::generate_handler![
             updater::get_updater_state,
+            updater::get_update_report_details,
             updater::check_for_updates,
             updater::install_update,
             sidecar_status,
