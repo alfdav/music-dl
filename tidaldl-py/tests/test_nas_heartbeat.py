@@ -12,7 +12,7 @@ def test_nas_heartbeat_heals_once_when_root_returns(monkeypatch, tmp_path):
     root.mkdir()
     states = iter([False, True, True])
     calls: list[bool] = []
-    monkeypatch.setattr(library_index, "_configured_music_paths", lambda: [root])
+    monkeypatch.setattr(library_index, "configured_music_roots", lambda *_args: [root])
     monkeypatch.setattr(
         library_index,
         "music_root_online",

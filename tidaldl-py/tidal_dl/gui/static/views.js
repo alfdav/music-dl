@@ -3392,77 +3392,14 @@ let librarySort = 'artist';
 let libraryQuery = '';
 let libraryScanPoll = null;
 const LIBRARY_PAGE_SIZE = 50;
-const LIBRARY_ALBUM_BATCH_SIZE = 80;
 let libraryOffset = 0;
 let libraryTotal = 0;
-let libraryArtistTracks = [];
 let _libSearchTimer = null;
 let _libRequestId = 0;
-const _libraryAlbumCache = new Map();
 const _failedAlbumArtUrls = new Set();
 
 async function loadLibraryRecentAlbumsPage(limit, offset) {
   return api('/library/recent-albums?limit=' + limit + '&offset=' + offset);
-}
-
-function _getLibraryAlbumState(query) {
-  const key = query || '';
-  let state = _libraryAlbumCache.get(key);
-  if (!state) {
-    state = {
-      total: 0,
-      albums: [],
-      byId: new Set(),
-      hasMore: true,
-      nextOffset: 0,
-      inFlight: null,
-    };
-    _libraryAlbumCache.set(key, state);
-  }
-  return state;
-}
-
-async function _loadNextLibraryAlbumPage(query) {
-  const key = query || '';
-  const state = _getLibraryAlbumState(key);
-  if (!state.hasMore) return [];
-  if (state.inFlight) return state.inFlight;
-  const offset = state.nextOffset;
-  const params = new URLSearchParams({
-    limit: String(LIBRARY_ALBUM_BATCH_SIZE),
-    offset: String(offset),
-  });
-  if (key) params.set('q', key);
-  state.inFlight = api('/library/albums?' + params.toString())
-    .then((data) => {
-      const incoming = data.albums || [];
-      const added = [];
-      for (const album of incoming) {
-        if (state.byId.has(album.id)) continue;
-        state.byId.add(album.id);
-        state.albums.push(album);
-        added.push(album);
-      }
-      state.total = typeof data.total === 'number' ? data.total : state.albums.length;
-      state.nextOffset = offset + incoming.length;
-      state.hasMore = typeof data.has_more === 'boolean'
-        ? data.has_more
-        : state.nextOffset < state.total;
-      if (incoming.length === 0) state.hasMore = false;
-      return added;
-    })
-    .finally(() => {
-      state.inFlight = null;
-    });
-  return state.inFlight;
-}
-
-async function _getLibraryAlbums(query) {
-  const state = _getLibraryAlbumState(query);
-  if (state.albums.length === 0 && state.hasMore) {
-    await _loadNextLibraryAlbumPage(query);
-  }
-  return state;
 }
 
 function _groupingDecisionPayload(assessment, decision, canonicalTitle) {
@@ -3545,7 +3482,6 @@ function _openGroupingReview(album) {
         method: 'POST',
         body: _groupingDecisionPayload(assessment, decision, titleSelect.value),
       });
-      _libraryAlbumCache.clear();
       close();
       navigate('library');
     } catch (err) {
@@ -3621,23 +3557,6 @@ function _renderAlbumCard(album) {
   });
   a11yClick(card);
   return card;
-}
-
-function _appendMissingAlbumCards(grid, state, rendered, reqId, maxCards) {
-  // Single DOM writer for the gallery: appends cached cards the grid is missing.
-  // Because the cursor moves with the grid, a page that resolved for a stale view
-  // cannot leave a gap the next request would skip past.
-  if (reqId !== _libRequestId || !grid || !grid.isConnected) return rendered;
-  const target = maxCards === undefined
-    ? state.albums.length
-    : Math.min(state.albums.length, rendered + maxCards);
-  if (rendered >= target) return rendered;
-  const fragment = document.createDocumentFragment();
-  for (let i = rendered; i < target; i++) {
-    fragment.appendChild(_renderAlbumCard(state.albums[i]));
-  }
-  grid.appendChild(fragment);
-  return target;
 }
 
 function renderRecentAlbumRow(album) {
@@ -4325,8 +4244,7 @@ async function triggerReconcile(btn, resultsArea) {
         clearInterval(poll);
         labelEl.textContent = origLabel;
         btn.disabled = false;
-        _libraryAlbumCache.clear();
-        await loadLibrary(resultsArea);
+          await loadLibrary(resultsArea);
         const moved = (status.migrated || 0) + (status.indexed || 0);
         if (status.phase === 'error' || status.error) {
           toast('Folder refresh failed', 'error');
@@ -4366,8 +4284,7 @@ async function triggerScan(btn, resultsArea, rescan) {
         textNode.textContent = origLabel;
         btn.classList.remove('scanning');
         btn.style.pointerEvents = '';
-        _libraryAlbumCache.clear();
-        _failedAlbumArtUrls.clear();
+          _failedAlbumArtUrls.clear();
         await loadLibrary(resultsArea);
         if (status.phase === 'error' || status.error) {
           toast('Library sync failed — previous library kept', 'error');
