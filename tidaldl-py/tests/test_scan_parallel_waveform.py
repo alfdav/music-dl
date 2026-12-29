@@ -66,6 +66,7 @@ def test_waveform_cache_rejects_changed_file(tmp_path) -> None:
     assert not _waveform_cache_fresh(
         {"file_size": st.st_size + 1, "file_mtime": int(st.st_mtime)}, track
     )
+    assert not _waveform_cache_fresh({}, track)
 
 
 def test_record_clears_waveform_when_file_identity_changes(tmp_path) -> None:
@@ -93,4 +94,39 @@ def test_record_clears_waveform_when_file_identity_changes(tmp_path) -> None:
     assert row is not None
     assert row["waveform"] is None
     assert row["waveform_hires"] is None
+    db.close()
+
+
+def test_record_clears_legacy_waveform_when_identity_is_first_set(tmp_path) -> None:
+    db = LibraryDB(tmp_path / "library.db")
+    db.open()
+    track = tmp_path / "Song.flac"
+    track.write_bytes(b"first")
+    db.record(str(track), status="tagged", title="Song")
+    db.set_waveform(str(track), "[1]", "[1]")
+
+    db.record(
+        str(track),
+        status="tagged",
+        title="Song",
+        file_size=5,
+        file_mtime=10,
+    )
+    row = db.get(str(track))
+    assert row is not None
+    assert row["waveform"] is None
+    assert row["waveform_hires"] is None
+
+    db.set_waveform(
+        str(track),
+        "[2]",
+        "[2]",
+        file_size=5,
+        file_mtime=10,
+    )
+    row = db.get(str(track))
+    assert row is not None
+    assert row["file_size"] == 5
+    assert row["file_mtime"] == 10
+    assert row["waveform"] == "[2]"
     db.close()

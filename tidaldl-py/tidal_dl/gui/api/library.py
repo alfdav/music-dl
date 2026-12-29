@@ -323,11 +323,14 @@ def _rows_to_tracks(rows: list[dict]) -> list[dict]:
         results = parallel_storage_probe(readable_audio_file, check_paths)
         for index, result in zip(check_indexes, results):
             flags[index] = result
+
+    def _prechecked_playable(index: int, flag: bool | None) -> bool | None:
+        if flag is None:
+            return rows[index].get("missing_since") is None
+        return None if needs_heal[index] and not flag else bool(flag)
+
     return [
-        _db_row_to_track(
-            row,
-            prechecked_playable=(None if needs_heal[index] and not flag else bool(flag)),
-        )
+        _db_row_to_track(row, prechecked_playable=_prechecked_playable(index, flag))
         for index, (row, flag) in enumerate(zip(rows, flags))
     ]
 

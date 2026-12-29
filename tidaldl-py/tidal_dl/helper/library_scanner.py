@@ -333,28 +333,33 @@ def _release_row_probe_slot(_future: Future[bool]) -> None:
     _storage_row_probe_slots.release()
 
 
-def parallel_storage_probe(fn: Callable[[Any], bool], items: list[Any], timeout: float = 2.0) -> list[bool]:
-    """Run bounded filesystem checks with a per-batch timeout.
+def parallel_storage_probe(
+    fn: Callable[[Any], bool], items: list[Any], timeout: float = 2.0
+) -> list[bool | None]:
+    """Run bounded filesystem checks within one overall deadline.
 
-    Each batch submits at most the number of free row-probe slots. A hung call
-    keeps its slot until it finishes, so later checks fail fast instead of
-    piling up behind it. Root probes use a separate pool.
+    Busy slots are waited for, not treated as hung. Unfinished checks return
+    ``None`` (unknown) so callers do not hide existing files as missing. A hung
+    call keeps its slot until it finishes, and root probes use a separate pool.
     """
-    results: list[bool] = []
+    results: list[bool | None] = []
     index = 0
+    deadline = time.monotonic() + timeout
     while index < len(items):
         futures: list[Future[bool]] = []
         while index < len(items) and len(futures) < _STORAGE_ROW_PROBE_WORKERS:
-            if not _storage_row_probe_slots.acquire(blocking=False):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or not _storage_row_probe_slots.acquire(timeout=remaining):
                 break
             future = _storage_row_probe_pool.submit(fn, items[index])
             future.add_done_callback(_release_row_probe_slot)
             futures.append(future)
             index += 1
         if not futures:
-            results.extend([False] * (len(items) - index))
+            results.extend([None] * (len(items) - index))
             break
-        done, _pending = wait(futures, timeout=timeout)
+        remaining = max(0.0, deadline - time.monotonic())
+        done, _pending = wait(futures, timeout=remaining)
         for future in futures:
             if future in done:
                 try:
@@ -362,7 +367,7 @@ def parallel_storage_probe(fn: Callable[[Any], bool], items: list[Any], timeout:
                 except Exception:  # noqa: BLE001
                     results.append(False)
             else:
-                results.append(False)
+                results.append(None)
     return results
 
 

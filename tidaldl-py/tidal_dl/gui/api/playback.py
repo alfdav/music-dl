@@ -399,17 +399,15 @@ def serve_bot_stream(token: str):
 
 
 def _waveform_cache_fresh(row: dict, path: Path) -> bool:
+    size = row.get("file_size")
+    mtime = row.get("file_mtime")
+    if size is None or mtime is None:
+        return False
     try:
         st = path.stat()
     except OSError:
         return False
-    size = row.get("file_size")
-    mtime = row.get("file_mtime")
-    if size is not None and int(size) != st.st_size:
-        return False
-    if mtime is not None and int(mtime) != int(st.st_mtime):
-        return False
-    return True
+    return int(size) == st.st_size and int(mtime) == int(st.st_mtime)
 
 
 def _waveform_for_path(path: str):
@@ -456,7 +454,26 @@ def _waveform_for_path(path: str):
         # Not cached — extract on demand (single ffmpeg decode) and store
         both = extract_both(validated_path)
         if both:
-            db.set_waveform(stored_path, peaks_to_json(both[0]), peaks_to_json(both[1]))
+            from tidal_dl.helper.library_db.utils import sqlite_int64
+
+            identity = {}
+            try:
+                st = validated_path.stat()
+            except OSError:
+                st = None
+            if st is not None:
+                identity = {
+                    "file_size": st.st_size,
+                    "file_mtime": int(st.st_mtime),
+                    "file_inode": sqlite_int64(st.st_ino),
+                    "file_device": sqlite_int64(st.st_dev),
+                }
+            db.set_waveform(
+                stored_path,
+                peaks_to_json(both[0]),
+                peaks_to_json(both[1]),
+                **identity,
+            )
     finally:
         db.release_transaction()
 

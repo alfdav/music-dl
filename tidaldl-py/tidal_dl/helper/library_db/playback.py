@@ -80,12 +80,37 @@ class PlaybackMixin:
         ).fetchone()
         return row[0] if row and row[0] else None
 
-    def set_waveform(self, path: str, display_json: str, hires_json: str) -> None:
-        """Cache extracted waveform peaks for one stored path."""
+    def set_waveform(
+        self,
+        path: str,
+        display_json: str,
+        hires_json: str,
+        *,
+        file_size: int | None = None,
+        file_mtime: int | None = None,
+        file_inode: int | None = None,
+        file_device: int | None = None,
+    ) -> None:
+        """Cache extracted waveform peaks and refresh file identity for one path."""
         assert self._conn
+        from tidal_dl.helper.library_db.utils import sqlite_int64
+
         self._conn.execute(
-            "UPDATE scanned SET waveform = ?, waveform_hires = ? WHERE path = ?",
-            (display_json, hires_json, path),
+            """UPDATE scanned SET waveform = ?, waveform_hires = ?,
+                   file_size = COALESCE(?, file_size),
+                   file_mtime = COALESCE(?, file_mtime),
+                   file_inode = COALESCE(?, file_inode),
+                   file_device = COALESCE(?, file_device)
+               WHERE path = ?""",
+            (
+                display_json,
+                hires_json,
+                file_size,
+                file_mtime,
+                sqlite_int64(file_inode),
+                sqlite_int64(file_device),
+                path,
+            ),
         )
         self.commit()
 

@@ -224,7 +224,7 @@ def test_row_probe_fails_fast_when_workers_hang():
     finally:
         release.set()
 
-    assert results == [False] * (workers * 2)
+    assert results == [None] * (workers * 2)
     assert elapsed < 2.0
 
 
