@@ -24,7 +24,7 @@ import time
 import unicodedata
 import weakref
 from collections.abc import Callable
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor, wait
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -226,6 +226,14 @@ _storage_probe_pool = ThreadPoolExecutor(
 _storage_io_pool = ThreadPoolExecutor(
     max_workers=_STORAGE_IO_WORKERS, thread_name_prefix="music-io"
 )
+# Row checks have their own pool so a hung file stat cannot starve the root
+# heartbeat probes. Slots cap queued work: a timed-out call keeps its slot
+# until the worker actually returns.
+_STORAGE_ROW_PROBE_WORKERS = 8
+_storage_row_probe_pool = ThreadPoolExecutor(
+    max_workers=_STORAGE_ROW_PROBE_WORKERS, thread_name_prefix="music-row-probe"
+)
+_storage_row_probe_slots = threading.BoundedSemaphore(_STORAGE_ROW_PROBE_WORKERS)
 _storage_lock = threading.Lock()
 _storage_online: dict[str, tuple[float, bool]] = {}
 _storage_probes: dict[str, tuple[Future[bool], float]] = {}
@@ -321,16 +329,40 @@ def _run_holding_slot(loop, slots: asyncio.Semaphore, fn: Callable[..., Any], ar
             pass
 
 
+def _release_row_probe_slot(_future: Future[bool]) -> None:
+    _storage_row_probe_slots.release()
+
+
 def parallel_storage_probe(fn: Callable[[Any], bool], items: list[Any], timeout: float = 2.0) -> list[bool]:
-    """Run bounded filesystem checks on the shared probe pool without new threads."""
-    futures = [_storage_probe_pool.submit(fn, item) for item in items]
-    deadline = time.monotonic() + timeout
+    """Run bounded filesystem checks with a per-batch timeout.
+
+    Each batch submits at most the number of free row-probe slots. A hung call
+    keeps its slot until it finishes, so later checks fail fast instead of
+    piling up behind it. Root probes use a separate pool.
+    """
     results: list[bool] = []
-    for future in futures:
-        try:
-            results.append(bool(future.result(timeout=max(0.0, deadline - time.monotonic()))))
-        except Exception:  # noqa: BLE001
-            results.append(False)
+    index = 0
+    while index < len(items):
+        futures: list[Future[bool]] = []
+        while index < len(items) and len(futures) < _STORAGE_ROW_PROBE_WORKERS:
+            if not _storage_row_probe_slots.acquire(blocking=False):
+                break
+            future = _storage_row_probe_pool.submit(fn, items[index])
+            future.add_done_callback(_release_row_probe_slot)
+            futures.append(future)
+            index += 1
+        if not futures:
+            results.extend([False] * (len(items) - index))
+            break
+        done, _pending = wait(futures, timeout=timeout)
+        for future in futures:
+            if future in done:
+                try:
+                    results.append(bool(future.result()))
+                except Exception:  # noqa: BLE001
+                    results.append(False)
+            else:
+                results.append(False)
     return results
 
 

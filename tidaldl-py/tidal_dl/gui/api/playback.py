@@ -398,6 +398,20 @@ def serve_bot_stream(token: str):
     raise HTTPException(status_code=400, detail="Unknown stream kind")
 
 
+def _waveform_cache_fresh(row: dict, path: Path) -> bool:
+    try:
+        st = path.stat()
+    except OSError:
+        return False
+    size = row.get("file_size")
+    mtime = row.get("file_mtime")
+    if size is not None and int(size) != st.st_size:
+        return False
+    if mtime is not None and int(mtime) != int(st.st_mtime):
+        return False
+    return True
+
+
 def _waveform_for_path(path: str):
     from tidal_dl.gui.api.library import (
         _library_path_storage_offline,
@@ -428,7 +442,12 @@ def _waveform_for_path(path: str):
         row = db.get(path) or db.get(str(validated_path))
         stored_path = row["path"] if row and row.get("path") else str(validated_path)
 
-        if row and row.get("waveform") and row.get("waveform_hires"):
+        if (
+            row
+            and row.get("waveform")
+            and row.get("waveform_hires")
+            and _waveform_cache_fresh(row, validated_path)
+        ):
             display = peaks_from_json(row["waveform"])
             hires = peaks_from_json(row["waveform_hires"])
             if display and hires:
@@ -452,7 +471,7 @@ async def get_waveform(path: str = Query(..., description="Absolute path to audi
 
     Display peaks (~100) define the static bar shape.
     Hires peaks (~10/sec) drive per-frame animation during playback.
-    Both are extracted at scan time and cached in the library DB.
+    Both are extracted on first play and cached in the library DB.
     """
     from tidal_dl.helper.library_scanner import StorageTimeoutError, run_storage_io
 

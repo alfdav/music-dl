@@ -183,6 +183,42 @@ class TestLocalMetadataResolution:
         assert (track.read_bytes(), track.stat().st_mtime_ns) == before
         db.close()
 
+    def test_reconcile_repair_progress_counts_missing_rows(self, tmp_path):
+        from tidal_dl.helper.library_index import default_index
+
+        root = tmp_path / "music"
+        track = root / "Artist" / "Album" / "Song.wav"
+        track.parent.mkdir(parents=True)
+        with wave.open(str(track), "wb") as audio:
+            audio.setnchannels(1)
+            audio.setsampwidth(2)
+            audio.setframerate(44100)
+            audio.writeframes(b"\x00\x00" * 100)
+        missing = root / "Artist" / "Album" / "Missing.wav"
+
+        db = LibraryDB(tmp_path / "library.db")
+        db.open()
+        for path in (track, missing):
+            db.record(
+                str(path),
+                status="needs_isrc",
+                artist="Unknown Artist",
+                title="Track 05",
+                album="Album",
+            )
+        db.commit()
+
+        progress: list[dict] = []
+        repaired = default_index._reconcile_library_rows(
+            db,
+            scan_dirs=[root],
+            on_progress=lambda **kw: progress.append(kw),
+        )
+        assert repaired == 1
+        assert progress
+        assert progress[-1]["scanned"] == progress[-1]["total"] == 2
+        db.close()
+
     def test_codec_family_distinguishes_aac_and_alac(self):
         from tidal_dl.helper.library_scanner import codec_family as _codec_family
 

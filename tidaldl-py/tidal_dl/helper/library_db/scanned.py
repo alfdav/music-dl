@@ -562,8 +562,22 @@ class ScannedMixin:
                    quality = COALESCE(excluded.quality, scanned.quality),
                    format = COALESCE(excluded.format, scanned.format),
                    genre = COALESCE(excluded.genre, scanned.genre),
-                   waveform = COALESCE(excluded.waveform, scanned.waveform),
-                   waveform_hires = COALESCE(excluded.waveform_hires, scanned.waveform_hires),
+                   waveform = CASE
+                       WHEN excluded.status = 'unreadable' THEN NULL
+                       WHEN excluded.waveform IS NOT NULL THEN excluded.waveform
+                       WHEN (excluded.file_size IS NOT NULL AND scanned.file_size IS NOT NULL AND excluded.file_size != scanned.file_size)
+                         OR (excluded.file_mtime IS NOT NULL AND scanned.file_mtime IS NOT NULL AND excluded.file_mtime != scanned.file_mtime)
+                       THEN NULL
+                       ELSE scanned.waveform
+                   END,
+                   waveform_hires = CASE
+                       WHEN excluded.status = 'unreadable' THEN NULL
+                       WHEN excluded.waveform_hires IS NOT NULL THEN excluded.waveform_hires
+                       WHEN (excluded.file_size IS NOT NULL AND scanned.file_size IS NOT NULL AND excluded.file_size != scanned.file_size)
+                         OR (excluded.file_mtime IS NOT NULL AND scanned.file_mtime IS NOT NULL AND excluded.file_mtime != scanned.file_mtime)
+                       THEN NULL
+                       ELSE scanned.waveform_hires
+                   END,
                    art_available = COALESCE(excluded.art_available, scanned.art_available),
                    codec = COALESCE(excluded.codec, scanned.codec),
                    metadata_complete = CASE
@@ -616,8 +630,22 @@ class ScannedMixin:
                    quality = excluded.quality,
                    format = excluded.format,
                    genre = excluded.genre,
-                   waveform = COALESCE(excluded.waveform, scanned.waveform),
-                   waveform_hires = COALESCE(excluded.waveform_hires, scanned.waveform_hires),
+                   waveform = CASE
+                       WHEN excluded.status = 'unreadable' THEN NULL
+                       WHEN excluded.waveform IS NOT NULL THEN excluded.waveform
+                       WHEN (excluded.file_size IS NOT NULL AND scanned.file_size IS NOT NULL AND excluded.file_size != scanned.file_size)
+                         OR (excluded.file_mtime IS NOT NULL AND scanned.file_mtime IS NOT NULL AND excluded.file_mtime != scanned.file_mtime)
+                       THEN NULL
+                       ELSE scanned.waveform
+                   END,
+                   waveform_hires = CASE
+                       WHEN excluded.status = 'unreadable' THEN NULL
+                       WHEN excluded.waveform_hires IS NOT NULL THEN excluded.waveform_hires
+                       WHEN (excluded.file_size IS NOT NULL AND scanned.file_size IS NOT NULL AND excluded.file_size != scanned.file_size)
+                         OR (excluded.file_mtime IS NOT NULL AND scanned.file_mtime IS NOT NULL AND excluded.file_mtime != scanned.file_mtime)
+                       THEN NULL
+                       ELSE scanned.waveform_hires
+                   END,
                    art_available = COALESCE(excluded.art_available, scanned.art_available),
                    codec = COALESCE(excluded.codec, scanned.codec),
                    metadata_complete = COALESCE(

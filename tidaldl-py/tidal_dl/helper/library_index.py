@@ -690,13 +690,16 @@ def nas_heartbeat_once() -> dict[str, bool]:
             statuses[key] = online
     if reconnected:
         try:
-            default_index.request_heal(force=True)
+            heal_result = default_index.request_heal(force=True)
         except Exception as exc:  # noqa: BLE001
             logger.warning("NAS heartbeat reconnect heal failed: %s", exc)
         else:
-            for key in reconnected:
-                _nas_heartbeat_last[key] = True
-                statuses[key] = True
+            if isinstance(heal_result, dict) and heal_result.get("status") == "started":
+                for key in reconnected:
+                    _nas_heartbeat_last[key] = True
+                    statuses[key] = True
+            else:
+                logger.info("NAS heartbeat reconnect heal deferred: %s", heal_result)
     return statuses
 
 
@@ -845,19 +848,18 @@ class LibraryIndex:
         report(phase="repairing", scanned=0, total=total, done=False)
         allowed_dirs = [str(directory) for directory in scan_dirs]
         paths = [row["path"] for row in eligible]
-        for path, (meta, art_available, identity_fields, err) in _iter_metadata_reads(
-            paths, scan_dirs, allowed_dirs, require_file=True
+        for processed, (path, (meta, art_available, identity_fields, err)) in enumerate(
+            _iter_metadata_reads(paths, scan_dirs, allowed_dirs, require_file=True),
+            start=1,
         ):
             if err:
                 kind, error_name = err
                 if kind != "skip" or error_name != "NotFound":
                     logger.warning("Skipping file: %s", error_name)
-                continue
-            if meta is None and not identity_fields:
-                continue
-            pending.append(_pending_record(path, meta, art_available, identity_fields))
-            repaired += 1
-            report(phase="repairing", scanned=repaired, total=total, done=False)
+            elif meta is not None or identity_fields:
+                pending.append(_pending_record(path, meta, art_available, identity_fields))
+                repaired += 1
+            report(phase="repairing", scanned=processed, total=total, done=False)
             if len(pending) >= 50:
                 _flush_scan_records(db, pending)
         _flush_scan_records(db, pending)
