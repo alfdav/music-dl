@@ -951,7 +951,6 @@ def extract_release_metadata(easy_tags: object, raw_tags: object) -> dict:
 
 
 _COVER_DIR_CACHE: dict[str, bool] = {}
-_COVER_DIR_INFLIGHT: dict[str, threading.Event] = {}
 _COVER_DIR_CACHE_LOCK = threading.Lock()
 _COVER_DIR_CACHE_ACTIVE = False
 
@@ -977,24 +976,9 @@ def _sibling_cover_available(parent: pathlib.Path) -> bool:
     from tidal_dl.helper.release_gallery import COVER_NAMES
 
     key = str(parent)
-    wait_event: threading.Event | None = None
     with _COVER_DIR_CACHE_LOCK:
-        if _COVER_DIR_CACHE_ACTIVE:
-            if key in _COVER_DIR_CACHE:
-                return _COVER_DIR_CACHE[key]
-            wait_event = _COVER_DIR_INFLIGHT.get(key)
-            if wait_event is None:
-                wait_event = threading.Event()
-                _COVER_DIR_INFLIGHT[key] = wait_event
-                wait_event = None  # this thread owns the lookup
-            else:
-                owner = False
-        else:
-            owner = True
-    if wait_event is not None:
-        wait_event.wait(timeout=5.0)
-        with _COVER_DIR_CACHE_LOCK:
-            return _COVER_DIR_CACHE.get(key, False)
+        if _COVER_DIR_CACHE_ACTIVE and key in _COVER_DIR_CACHE:
+            return _COVER_DIR_CACHE[key]
     wanted = {name.casefold() for name in COVER_NAMES}
     found = False
     try:
@@ -1004,13 +988,10 @@ def _sibling_cover_available(parent: pathlib.Path) -> bool:
                     found = True
                     break
     except OSError:
-        found = False
+        return False
     with _COVER_DIR_CACHE_LOCK:
         if _COVER_DIR_CACHE_ACTIVE:
             _COVER_DIR_CACHE[key] = found
-            done = _COVER_DIR_INFLIGHT.pop(key, None)
-            if done is not None:
-                done.set()
     return found
 
 
