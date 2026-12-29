@@ -956,6 +956,12 @@ _COVER_DIR_CACHE_TTL_SEC = 30.0
 _COVER_DIR_CACHE_MAX = 4096
 
 
+def clear_cover_cache() -> None:
+    """Drop cached sibling-cover lookups at the start of a scan/reconcile pass."""
+    with _COVER_DIR_CACHE_LOCK:
+        _COVER_DIR_CACHE.clear()
+
+
 def _sibling_cover_available(parent: pathlib.Path) -> bool:
     """One directory listing per album instead of eight cover-name stats per track."""
     from tidal_dl.helper.release_gallery import COVER_NAMES

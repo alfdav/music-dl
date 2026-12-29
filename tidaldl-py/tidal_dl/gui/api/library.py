@@ -13,8 +13,8 @@ from __future__ import annotations
 import logging
 import os
 import sqlite3
-from concurrent.futures import ThreadPoolExecutor
 from base64 import b64decode
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Annotated, Any
 

@@ -16,7 +16,6 @@ from mutagen import File as MutagenFile
 from tidal_dl.config import Settings
 from tidal_dl.constants import (
     NAS_HEARTBEAT_DEFAULT_SEC,
-    NAS_HEARTBEAT_MAX_SEC,
     NAS_HEARTBEAT_MIN_SEC,
     clamp_nas_heartbeat_interval,
 )
@@ -37,6 +36,7 @@ from tidal_dl.helper.library_reconcile import (
 from tidal_dl.helper.library_scanner import (
     LIBRARY_AUDIO_EXTENSIONS,
     art_available_from_audio,
+    clear_cover_cache,
     drop_skipped_scan_paths,
     drop_stale_library_rows,
     flush_record_batch,
@@ -165,11 +165,15 @@ _METADATA_READ_WORKERS = 8
 
 
 def _read_file_metadata(
-    file_path: Path, scan_dirs: list[Path], allowed_dirs: list[str]
+    file_path: Path,
+    scan_dirs: list[Path],
+    allowed_dirs: list[str],
+    *,
+    require_file: bool = False,
 ) -> tuple[dict | None, bool, dict, tuple[str, str] | None]:
     """Read tags, art presence, and file identity for one path (thread-safe)."""
     try:
-        if not file_path.is_file():
+        if require_file and not file_path.is_file():
             return None, False, {}, ("skip", "NotFound")
         meta = _read_metadata(file_path, scan_dirs)
         art_available = _meta_art(meta, file_path)
@@ -789,7 +793,9 @@ class LibraryIndex:
             for offset in range(0, total, 100):
                 chunk = eligible[offset:offset + 100]
                 results = list(pool.map(
-                    lambda row: _read_file_metadata(Path(row["path"]), scan_dirs, allowed_dirs),
+                    lambda row: _read_file_metadata(
+                        Path(row["path"]), scan_dirs, allowed_dirs, require_file=True
+                    ),
                     chunk,
                 ))
                 for row, (meta, art_available, identity_fields, err) in zip(chunk, results):
@@ -843,6 +849,7 @@ class LibraryIndex:
 
     def _background_path_reconcile(self) -> None:
         db = None
+        clear_cover_cache()
         self._update_reconcile_progress(phase="walking")
         try:
             scan_dirs = _scan_directories()
@@ -909,6 +916,7 @@ class LibraryIndex:
 
     def _background_scan(self, rescan: bool, force: bool = False) -> None:
         """Walk all configured dirs, read tags for unknown files, prune deleted ones."""
+        clear_cover_cache()
         full_walk = rescan or force
         db = None
         self._update_scan_progress(**_new_scan_progress(phase="preparing"))
