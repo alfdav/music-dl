@@ -841,7 +841,12 @@ class LibraryIndex:
                     chunk,
                 )
                 for row, (meta, art_available, identity_fields, err) in zip(chunk, results):
-                    if err or (meta is None and not identity_fields):
+                    if err:
+                        kind, error_name = err
+                        if kind != "skip" or error_name != "NotFound":
+                            logger.warning("Skipping file: %s", error_name)
+                        continue
+                    if meta is None and not identity_fields:
                         continue
                     pending.append(_pending_record(row["path"], meta, art_available, identity_fields))
                     repaired += 1
