@@ -496,7 +496,7 @@ class TestAppJsFeatureMarkers:
 
     def test_album_view_caches_and_batches_rendering(self):
         js = read_gui_js()
-        assert "_libraryAlbumCache" in js
+        assert "_renderLibraryPager" in js
         assert "_getLibraryAlbums" in js
         assert "_appendMissingAlbumCards" in js
         assert "requestAnimationFrame" in js

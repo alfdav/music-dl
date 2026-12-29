@@ -46,7 +46,7 @@ def test_tauri_build_checks_qol_static_markers():
     assert "js=read_gui_js()" in build_command
     assert "Continue Listening" in build_command
     assert "Smart Shuffle" in build_command
-    assert "_libraryAlbumCache" in build_command
+    assert "_renderLibraryPager" in build_command
 
 
 def test_loopback_ui_has_only_required_desktop_permissions():
