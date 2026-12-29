@@ -15,6 +15,7 @@ Supported formats and tag locations (mirrors the write logic in metadata.py):
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import functools
 import os
 import pathlib
@@ -25,6 +26,8 @@ import unicodedata
 import weakref
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, cast
 
@@ -950,25 +953,19 @@ def extract_release_metadata(easy_tags: object, raw_tags: object) -> dict:
     }
 
 
-_COVER_DIR_CACHE: dict[str, bool] = {}
-_COVER_DIR_CACHE_LOCK = threading.Lock()
-_COVER_DIR_CACHE_ACTIVE = False
+_cover_cache_var: ContextVar[dict[str, bool] | None] = ContextVar(
+    "cover_dir_cache", default=None
+)
 
 
-def begin_cover_cache_pass() -> None:
-    """Enable a per-scan/reconcile sibling-cover cache and clear stale entries."""
-    global _COVER_DIR_CACHE_ACTIVE
-    with _COVER_DIR_CACHE_LOCK:
-        _COVER_DIR_CACHE.clear()
-        _COVER_DIR_CACHE_ACTIVE = True
-
-
-def end_cover_cache_pass() -> None:
-    """Disable and clear the pass-scoped sibling-cover cache."""
-    global _COVER_DIR_CACHE_ACTIVE
-    with _COVER_DIR_CACHE_LOCK:
-        _COVER_DIR_CACHE.clear()
-        _COVER_DIR_CACHE_ACTIVE = False
+@contextmanager
+def cover_cache_pass():
+    """Scope sibling-cover caching to one scan/reconcile pass and its workers."""
+    token = _cover_cache_var.set({})
+    try:
+        yield
+    finally:
+        _cover_cache_var.reset(token)
 
 
 def _sibling_cover_available(parent: pathlib.Path) -> bool:
@@ -976,9 +973,9 @@ def _sibling_cover_available(parent: pathlib.Path) -> bool:
     from tidal_dl.helper.release_gallery import COVER_NAMES
 
     key = str(parent)
-    with _COVER_DIR_CACHE_LOCK:
-        if _COVER_DIR_CACHE_ACTIVE and key in _COVER_DIR_CACHE:
-            return _COVER_DIR_CACHE[key]
+    cache = _cover_cache_var.get()
+    if cache is not None and key in cache:
+        return cache[key]
     wanted = {name.casefold() for name in COVER_NAMES}
     found = False
     try:
@@ -989,9 +986,8 @@ def _sibling_cover_available(parent: pathlib.Path) -> bool:
                     break
     except OSError:
         return False
-    with _COVER_DIR_CACHE_LOCK:
-        if _COVER_DIR_CACHE_ACTIVE:
-            _COVER_DIR_CACHE[key] = found
+    if cache is not None:
+        cache[key] = found
     return found
 
 

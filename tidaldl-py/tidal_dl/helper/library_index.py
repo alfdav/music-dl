@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextvars
 import logging
 import os
 import sqlite3
@@ -36,8 +37,7 @@ from tidal_dl.helper.library_reconcile import (
 from tidal_dl.helper.library_scanner import (
     LIBRARY_AUDIO_EXTENSIONS,
     art_available_from_audio,
-    begin_cover_cache_pass,
-    end_cover_cache_pass,
+    cover_cache_pass,
     drop_skipped_scan_paths,
     drop_stale_library_rows,
     flush_record_batch,
@@ -846,15 +846,17 @@ class LibraryIndex:
         report(phase="repairing", scanned=0, total=total, done=False)
         allowed_dirs = [str(directory) for directory in scan_dirs]
         workers = min(_METADATA_READ_WORKERS, len(eligible))
+        ctx = contextvars.copy_context()
         with ThreadPoolExecutor(max_workers=workers) as pool:
             for offset in range(0, total, 100):
                 chunk = eligible[offset:offset + 100]
-                results = list(pool.map(
-                    lambda row: _read_file_metadata(
-                        Path(row["path"]), scan_dirs, allowed_dirs, require_file=True
+                results = pool.map(
+                    lambda row: ctx.copy().run(
+                        _read_file_metadata,
+                        Path(row["path"]), scan_dirs, allowed_dirs, require_file=True,
                     ),
                     chunk,
-                ))
+                )
                 for row, (meta, art_available, identity_fields, err) in zip(chunk, results):
                     if err or (meta is None and not identity_fields):
                         continue
@@ -868,9 +870,10 @@ class LibraryIndex:
 
     def _background_path_reconcile(self) -> None:
         db = None
-        begin_cover_cache_pass()
+        cache_ctx = cover_cache_pass()
         self._update_reconcile_progress(phase="walking")
         try:
+            cache_ctx.__enter__()
             scan_dirs = _scan_directories()
             if any(_scan_root_unlistable(root) for root in scan_dirs):
                 logger.warning("Library folder is not readable — skipping reconcile to preserve cache")
@@ -928,7 +931,7 @@ class LibraryIndex:
             logger.warning("Path reconcile failed: %s", exc)
             self._complete_reconcile_progress(phase="error", done=True, error=str(exc))
         finally:
-            end_cover_cache_pass()
+            cache_ctx.__exit__(None, None, None)
             if db is not None:
                 db.release_transaction()
             with self._scan_lock:
@@ -936,11 +939,12 @@ class LibraryIndex:
 
     def _background_scan(self, rescan: bool, force: bool = False) -> None:
         """Walk all configured dirs, read tags for unknown files, prune deleted ones."""
-        begin_cover_cache_pass()
+        cache_ctx = cover_cache_pass()
         full_walk = rescan or force
         db = None
         self._update_scan_progress(**_new_scan_progress(phase="preparing"))
         try:
+            cache_ctx.__enter__()
             scan_dirs = _scan_directories()
             _backup_library_db(Path(path_config_base()) / "library.db")
             db = library_db()
@@ -1080,14 +1084,17 @@ class LibraryIndex:
             path_list = list(new_paths)
             if path_list:
                 workers = min(_METADATA_READ_WORKERS, len(path_list))
+                ctx = contextvars.copy_context()
                 with ThreadPoolExecutor(max_workers=workers) as pool:
                     for offset in range(0, len(path_list), 100):
                         batch = path_list[offset:offset + 100]
                         listed_batch = [on_disk_by_key.get(path_str, path_str) for path_str in batch]
-                        results = list(pool.map(
-                            lambda listed: _read_file_metadata(Path(listed), scan_dirs, allowed),
+                        results = pool.map(
+                            lambda listed: ctx.copy().run(
+                                _read_file_metadata, Path(listed), scan_dirs, allowed
+                            ),
                             listed_batch,
-                        ))
+                        )
                         for listed, (meta, art_available, identity_fields, err) in zip(listed_batch, results):
                             if err:
                                 kind, error_name = err
@@ -1214,7 +1221,7 @@ class LibraryIndex:
             logger.warning("Scan failed: %s", exc)
             self._complete_scan_progress(phase="error", done=True, error=str(exc))
         finally:
-            end_cover_cache_pass()
+            cache_ctx.__exit__(None, None, None)
             if db is not None:
                 db.release_transaction()
             with self._scan_lock:
