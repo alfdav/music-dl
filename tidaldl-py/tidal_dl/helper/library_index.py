@@ -262,29 +262,28 @@ def _backfill_file_identity(
 
 
 def _iter_metadata_reads(
-    items: list[tuple[object, str]],
+    paths: list[str],
     scan_dirs: list[Path],
     allowed_dirs: list[str],
     *,
     require_file: bool = False,
 ):
-    """Yield (payload, metadata result) incrementally across chunked workers."""
-    if not items:
+    """Yield (path, metadata result) incrementally across chunked workers."""
+    if not paths:
         return
     ctx = contextvars.copy_context()
-    workers = min(_METADATA_READ_WORKERS, len(items))
+    workers = min(_METADATA_READ_WORKERS, len(paths))
     with ThreadPoolExecutor(max_workers=workers) as pool:
-        for offset in range(0, len(items), 100):
-            chunk = items[offset:offset + 100]
-            paths = [Path(path) for _payload, path in chunk]
+        for offset in range(0, len(paths), 100):
+            chunk = paths[offset:offset + 100]
             results = pool.map(
                 lambda path: ctx.copy().run(
-                    _read_file_metadata, path, scan_dirs, allowed_dirs, require_file=require_file
+                    _read_file_metadata, Path(path), scan_dirs, allowed_dirs, require_file=require_file
                 ),
-                paths,
+                chunk,
             )
-            for item, result in zip(chunk, results):
-                yield item, result
+            for path, result in zip(chunk, results):
+                yield path, result
 
 
 def _pending_record(
@@ -846,9 +845,9 @@ class LibraryIndex:
         report = on_progress or self._update_scan_progress
         report(phase="repairing", scanned=0, total=total, done=False)
         allowed_dirs = [str(directory) for directory in scan_dirs]
-        items = [(row, row["path"]) for row in eligible]
-        for (row, path), (meta, art_available, identity_fields, err) in _iter_metadata_reads(
-            items, scan_dirs, allowed_dirs, require_file=True
+        paths = [row["path"] for row in eligible]
+        for path, (meta, art_available, identity_fields, err) in _iter_metadata_reads(
+            paths, scan_dirs, allowed_dirs, require_file=True
         ):
             if err:
                 kind, error_name = err
@@ -1077,12 +1076,9 @@ class LibraryIndex:
                 allowed = [str(directory) for directory in scan_dirs]
                 path_list = list(new_paths)
                 if path_list:
-                    items = [
-                        (on_disk_by_key.get(path_str, path_str), on_disk_by_key.get(path_str, path_str))
-                        for path_str in path_list
-                    ]
-                    for (listed, _path), (meta, art_available, identity_fields, err) in _iter_metadata_reads(
-                        items, scan_dirs, allowed
+                    listed_paths = [on_disk_by_key.get(path_str, path_str) for path_str in path_list]
+                    for listed, (meta, art_available, identity_fields, err) in _iter_metadata_reads(
+                        listed_paths, scan_dirs, allowed
                     ):
                         if err:
                             kind, error_name = err
