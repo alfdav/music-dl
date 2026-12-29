@@ -2560,8 +2560,8 @@ describe('navigation stack', () => {
     const mount = libraryMountSource();
     expect(mount).toBeTruthy();
     expect(mount).not.toMatch(/^\s*libraryQuery = '';/m);
-    expect(mount).toContain('loadLibraryAlbums(resultsArea, libraryQuery)');
-    expect(mount).toContain('loadLibraryArtistGrouped(resultsArea, libraryQuery)');
+    expect(mount).toContain('loadLibraryAlbums(resultsArea, libraryQuery, 0)');
+    expect(mount).toContain('loadLibraryArtistGrouped(resultsArea, libraryQuery, 0)');
   });
 });
 

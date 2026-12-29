@@ -87,6 +87,10 @@ QUALITY_STRING_TO_ENUM: dict[str, Quality] = {
 # Fleetwood Mac – "Dreams" is widely available and tagged HI_RES_LOSSLESS.
 QUALITY_PROBE_TRACK_ID: str = "59727857"
 
+NAS_HEARTBEAT_MIN_SEC: int = 15
+NAS_HEARTBEAT_MAX_SEC: int = 600
+NAS_HEARTBEAT_DEFAULT_SEC: int = 60
+
 
 class QualityVideo(StrEnum):
     P360 = "360"

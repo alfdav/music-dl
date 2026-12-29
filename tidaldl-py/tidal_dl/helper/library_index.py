@@ -167,10 +167,10 @@ def _read_file_metadata(
         art_available = _meta_art(meta, file_path)
         identity_fields = _file_identity_fields(file_path, allowed_dirs=allowed_dirs)
         return meta, art_available, identity_fields, None
-    except OSError:
-        return None, False, {}, "io"
-    except (OverflowError, ValueError):
-        return None, False, {}, "skip"
+    except OSError as exc:
+        return None, False, {}, ("io", type(exc).__name__)
+    except (OverflowError, ValueError) as exc:
+        return None, False, {}, ("skip", type(exc).__name__)
 
 
 def _configured_music_paths() -> list[Path]:
@@ -602,9 +602,11 @@ def _migrate_volume_prefixes(db: LibraryDB, scan_dirs: list[Path]) -> None:
         logger.info("Volume prefix migration complete — %d paths updated", count)
 
 
-_NAS_HEARTBEAT_MIN_SEC = 15
-_NAS_HEARTBEAT_MAX_SEC = 600
-_NAS_HEARTBEAT_DEFAULT_SEC = 60
+from tidal_dl.constants import (
+    NAS_HEARTBEAT_DEFAULT_SEC as _NAS_HEARTBEAT_DEFAULT_SEC,
+    NAS_HEARTBEAT_MAX_SEC as _NAS_HEARTBEAT_MAX_SEC,
+    NAS_HEARTBEAT_MIN_SEC as _NAS_HEARTBEAT_MIN_SEC,
+)
 _nas_heartbeat_last: dict[str, bool] = {}
 
 
@@ -613,7 +615,10 @@ def nas_heartbeat_once() -> dict[str, bool]:
     statuses: dict[str, bool] = {}
     for root in _configured_music_paths():
         key = str(root)
-        online = music_root_online(root, library_db)
+        try:
+            online = music_root_online(root, library_db)
+        except Exception:  # noqa: BLE001
+            online = False
         previous = _nas_heartbeat_last.get(key)
         if previous is False and online:
             try:
@@ -640,14 +645,15 @@ def run_nas_heartbeat(stop_event: threading.Event) -> None:
     while not stop_event.is_set():
         enabled, interval = _nas_heartbeat_config()
         statuses: dict[str, bool] = {}
+        failed = False
         if enabled:
             try:
                 statuses = nas_heartbeat_once()
             except Exception:  # noqa: BLE001, S110
-                statuses = {}
+                failed = True
         if not enabled:
             delay = 30.0
-        elif statuses and not all(statuses.values()):
+        elif failed or (statuses and not all(statuses.values())):
             delay = float(min(interval, _NAS_HEARTBEAT_MIN_SEC))
         else:
             delay = float(interval)
@@ -765,61 +771,64 @@ class LibraryIndex:
             if not path_has_skipped_scan_dir(row["path"])
         ]
         total = len(eligible)
+        if not eligible:
+            return 0
         report = on_progress or self._update_scan_progress
-        if total:
-            report(phase="repairing", scanned=0, total=total, done=False)
+        report(phase="repairing", scanned=0, total=total, done=False)
         allowed_dirs = [str(directory) for directory in scan_dirs]
-        workers = min(_METADATA_READ_WORKERS, max(1, total))
+        workers = min(_METADATA_READ_WORKERS, len(eligible))
         with ThreadPoolExecutor(max_workers=workers) as pool:
-            results = list(pool.map(
-                lambda row: _read_file_metadata(Path(row["path"]), scan_dirs, allowed_dirs),
-                eligible,
-            ))
-        for row, (meta, _art, identity_fields, err) in zip(eligible, results):
-            if err or (meta is None and not identity_fields):
-                continue
-            if meta:
-                pending.append({
-                    "path": row["path"],
-                    "status": "tagged" if meta["isrc"] else "needs_isrc",
-                    "isrc": meta["isrc"] or None,
-                    "artist": meta["artist"],
-                    "title": meta["name"],
-                    "album": meta["album"],
-                    "album_artist": meta.get("album_artist"),
-                    "release_date": meta.get("release_date"),
-                    "track_number": meta.get("track_number"),
-                    "track_total": meta.get("track_total"),
-                    "disc_number": meta.get("disc_number"),
-                    "disc_total": meta.get("disc_total"),
-                    "musicbrainz_release_id": meta.get("musicbrainz_release_id"),
-                    "musicbrainz_release_group_id": meta.get("musicbrainz_release_group_id"),
-                    "provider_namespace": meta.get("provider_namespace"),
-                    "provider_album_id": meta.get("provider_album_id"),
-                    "barcode": meta.get("barcode"),
-                    "duration": meta["duration"],
-                    "genre": meta.get("genre"),
-                    "quality": meta["quality"],
-                    "fmt": meta["format"],
-                    "codec": meta["codec"],
-                    "metadata_complete": True,
-                    "metadata_source": meta.get("metadata_source"),
-                    "audio_digest": meta.get("audio_digest"),
-                    "audio_digest_kind": meta.get("audio_digest_kind"),
-                    **identity_fields,
-                })
-            else:
-                pending.append({
-                    "path": row["path"],
-                    "status": "unreadable",
-                    "codec": "unknown",
-                    "metadata_complete": True,
-                    **identity_fields,
-                })
-            repaired += 1
-            report(phase="repairing", scanned=repaired, total=total, done=False)
-            if len(pending) >= 50:
-                _flush_scan_records(db, pending)
+            for offset in range(0, total, 100):
+                chunk = eligible[offset:offset + 100]
+                results = list(pool.map(
+                    lambda row: _read_file_metadata(Path(row["path"]), scan_dirs, allowed_dirs),
+                    chunk,
+                ))
+                for row, (meta, _art, identity_fields, err) in zip(chunk, results):
+                    if err or (meta is None and not identity_fields):
+                        continue
+                    if meta:
+                        pending.append({
+                            "path": row["path"],
+                            "status": "tagged" if meta["isrc"] else "needs_isrc",
+                            "isrc": meta["isrc"] or None,
+                            "artist": meta["artist"],
+                            "title": meta["name"],
+                            "album": meta["album"],
+                            "album_artist": meta.get("album_artist"),
+                            "release_date": meta.get("release_date"),
+                            "track_number": meta.get("track_number"),
+                            "track_total": meta.get("track_total"),
+                            "disc_number": meta.get("disc_number"),
+                            "disc_total": meta.get("disc_total"),
+                            "musicbrainz_release_id": meta.get("musicbrainz_release_id"),
+                            "musicbrainz_release_group_id": meta.get("musicbrainz_release_group_id"),
+                            "provider_namespace": meta.get("provider_namespace"),
+                            "provider_album_id": meta.get("provider_album_id"),
+                            "barcode": meta.get("barcode"),
+                            "duration": meta["duration"],
+                            "genre": meta.get("genre"),
+                            "quality": meta["quality"],
+                            "fmt": meta["format"],
+                            "codec": meta["codec"],
+                            "metadata_complete": True,
+                            "metadata_source": meta.get("metadata_source"),
+                            "audio_digest": meta.get("audio_digest"),
+                            "audio_digest_kind": meta.get("audio_digest_kind"),
+                            **identity_fields,
+                        })
+                    else:
+                        pending.append({
+                            "path": row["path"],
+                            "status": "unreadable",
+                            "codec": "unknown",
+                            "metadata_complete": True,
+                            **identity_fields,
+                        })
+                    repaired += 1
+                    report(phase="repairing", scanned=repaired, total=total, done=False)
+                    if len(pending) >= 50:
+                        _flush_scan_records(db, pending)
         _flush_scan_records(db, pending)
         return repaired
 
@@ -1032,75 +1041,72 @@ class LibraryIndex:
             )
             allowed = [str(directory) for directory in scan_dirs]
             path_list = list(new_paths)
-            workers = min(_METADATA_READ_WORKERS, max(1, len(path_list)))
-            with ThreadPoolExecutor(max_workers=workers) as pool:
-                for offset in range(0, len(path_list), 100):
-                    batch = path_list[offset:offset + 100]
-                    listed_batch = [on_disk_by_key.get(path_str, path_str) for path_str in batch]
-                    results = list(pool.map(
-                        lambda listed: _read_file_metadata(Path(listed), scan_dirs, allowed),
-                        listed_batch,
-                    ))
-                    prepared: list[tuple] = []
-                    for listed, (meta, art_available, identity_fields, err) in zip(listed_batch, results):
-                        if err == "io":
-                            logger.warning("Skipping file: %s", "OSError")
-                            io_error_dirs.add(canon_path(str(Path(listed).parent)))
-                            continue
-                        if err:
-                            logger.warning("Skipping file: %s", "ValueError")
-                            continue
-                        prepared.append((listed, Path(listed), art_available, meta, identity_fields))
-                    for listed, file_path, art_available, meta, identity_fields in prepared:
-                        if meta:
-                            pending.append({
-                                "path": listed,
-                                "status": "tagged" if meta["isrc"] else "needs_isrc",
-                                "isrc": meta["isrc"] or None,
-                                "artist": meta["artist"],
-                                "title": meta["name"],
-                                "album": meta["album"],
-                                "album_artist": meta.get("album_artist"),
-                                "release_date": meta.get("release_date"),
-                                "track_number": meta.get("track_number"),
-                                "track_total": meta.get("track_total"),
-                                "disc_number": meta.get("disc_number"),
-                                "disc_total": meta.get("disc_total"),
-                                "musicbrainz_release_id": meta.get("musicbrainz_release_id"),
-                                "musicbrainz_release_group_id": meta.get("musicbrainz_release_group_id"),
-                                "provider_namespace": meta.get("provider_namespace"),
-                                "provider_album_id": meta.get("provider_album_id"),
-                                "barcode": meta.get("barcode"),
-                                "duration": meta["duration"],
-                                "genre": meta.get("genre"),
-                                "quality": meta["quality"],
-                                "fmt": meta["format"],
-                                "codec": meta["codec"],
-                                "metadata_complete": True,
-                                "metadata_source": meta.get("metadata_source"),
-                                "audio_digest": meta.get("audio_digest"),
-                                "audio_digest_kind": meta.get("audio_digest_kind"),
-                                "art_available": art_available,
-                                **identity_fields,
-                            })
-                        else:
-                            pending.append({
-                                "path": listed,
-                                "status": "unreadable",
-                                "art_available": art_available,
-                                "codec": "unknown",
-                                "metadata_complete": True,
-                                **identity_fields,
-                            })
-                        indexed += 1
-                        if len(pending) >= 50:
-                            _flush_scan_records(db, pending)
-                        self._update_scan_progress(
-                            phase="indexing",
-                            scanned=indexed,
-                            total=len(new_paths),
-                            done=False,
-                        )
+            if path_list:
+                workers = min(_METADATA_READ_WORKERS, len(path_list))
+                with ThreadPoolExecutor(max_workers=workers) as pool:
+                    for offset in range(0, len(path_list), 100):
+                        batch = path_list[offset:offset + 100]
+                        listed_batch = [on_disk_by_key.get(path_str, path_str) for path_str in batch]
+                        results = list(pool.map(
+                            lambda listed: _read_file_metadata(Path(listed), scan_dirs, allowed),
+                            listed_batch,
+                        ))
+                        for listed, (meta, art_available, identity_fields, err) in zip(listed_batch, results):
+                            if err:
+                                kind, error_name = err
+                                if kind == "io":
+                                    io_error_dirs.add(canon_path(str(Path(listed).parent)))
+                                logger.warning("Skipping file: %s", error_name)
+                                continue
+                            if meta:
+                                pending.append({
+                                    "path": listed,
+                                    "status": "tagged" if meta["isrc"] else "needs_isrc",
+                                    "isrc": meta["isrc"] or None,
+                                    "artist": meta["artist"],
+                                    "title": meta["name"],
+                                    "album": meta["album"],
+                                    "album_artist": meta.get("album_artist"),
+                                    "release_date": meta.get("release_date"),
+                                    "track_number": meta.get("track_number"),
+                                    "track_total": meta.get("track_total"),
+                                    "disc_number": meta.get("disc_number"),
+                                    "disc_total": meta.get("disc_total"),
+                                    "musicbrainz_release_id": meta.get("musicbrainz_release_id"),
+                                    "musicbrainz_release_group_id": meta.get("musicbrainz_release_group_id"),
+                                    "provider_namespace": meta.get("provider_namespace"),
+                                    "provider_album_id": meta.get("provider_album_id"),
+                                    "barcode": meta.get("barcode"),
+                                    "duration": meta["duration"],
+                                    "genre": meta.get("genre"),
+                                    "quality": meta["quality"],
+                                    "fmt": meta["format"],
+                                    "codec": meta["codec"],
+                                    "metadata_complete": True,
+                                    "metadata_source": meta.get("metadata_source"),
+                                    "audio_digest": meta.get("audio_digest"),
+                                    "audio_digest_kind": meta.get("audio_digest_kind"),
+                                    "art_available": art_available,
+                                    **identity_fields,
+                                })
+                            else:
+                                pending.append({
+                                    "path": listed,
+                                    "status": "unreadable",
+                                    "art_available": art_available,
+                                    "codec": "unknown",
+                                    "metadata_complete": True,
+                                    **identity_fields,
+                                })
+                            indexed += 1
+                            if len(pending) >= 50:
+                                _flush_scan_records(db, pending)
+                            self._update_scan_progress(
+                                phase="indexing",
+                                scanned=indexed,
+                                total=len(new_paths),
+                                done=False,
+                            )
             _flush_scan_records(db, pending)
             if not full_walk:
                 backfilled = _backfill_file_identity(

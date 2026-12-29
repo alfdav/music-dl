@@ -62,7 +62,10 @@ def get_settings() -> dict:
         "extract_flac": d.extract_flac,
         "download_delay": d.download_delay,
         "nas_heartbeat_enabled": bool(getattr(d, "nas_heartbeat_enabled", True)),
-        "nas_heartbeat_interval_sec": int(getattr(d, "nas_heartbeat_interval_sec", 60) or 60),
+        "nas_heartbeat_interval_sec": max(
+            15,
+            min(600, int(getattr(d, "nas_heartbeat_interval_sec", 60) or 60)),
+        ),
         "edition_advice_enabled": bool(getattr(d, "edition_advice_enabled", False)),
         "edition_scorer_status": _edition_scorer_status(),
         "insights_since": _insights_since(),

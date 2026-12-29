@@ -966,12 +966,16 @@ def _sibling_cover_available(parent: pathlib.Path) -> bool:
         hit = _COVER_DIR_CACHE.get(key)
         if hit is not None and now - hit[0] < _COVER_DIR_CACHE_TTL_SEC:
             return hit[1]
+    wanted = {name.casefold() for name in COVER_NAMES}
     found = False
     try:
-        names = {entry.name for entry in os.scandir(parent) if entry.is_file()}
-        found = any(name in names for name in COVER_NAMES)
+        with os.scandir(parent) as entries:
+            for entry in entries:
+                if entry.name.casefold() in wanted and entry.is_file():
+                    found = True
+                    break
     except OSError:
-        found = False
+        return False
     with _COVER_DIR_CACHE_LOCK:
         if len(_COVER_DIR_CACHE) >= _COVER_DIR_CACHE_MAX:
             _COVER_DIR_CACHE.clear()

@@ -11,6 +11,7 @@ from tidal_dl.constants import (
     DownloadSource,
     InitialKey,
     MetadataTargetUPC,
+    NAS_HEARTBEAT_DEFAULT_SEC,
     QualityVideo,
 )
 
@@ -265,7 +266,7 @@ class Settings(_JsonDataclassMixin):
     api_cache_ttl_sec: int = 300
     scan_paths: str = ""
     nas_heartbeat_enabled: bool = True
-    nas_heartbeat_interval_sec: int = 60
+    nas_heartbeat_interval_sec: int = NAS_HEARTBEAT_DEFAULT_SEC
     upgrade_target_quality: str = "HI_RES_LOSSLESS"
     edition_advice_enabled: bool = False
     edition_scorer_path: str = ""

@@ -3811,9 +3811,9 @@ function renderLibrary(container) {
       sortSegmented.querySelectorAll('.pill').forEach(p => p.classList.remove('active'));
       pill.classList.add('active');
       if (sort === 'album') {
-        loadLibraryAlbums(resultsArea, libraryQuery);
+        loadLibraryAlbums(resultsArea, libraryQuery, 0);
       } else if (sort === 'artist') {
-        loadLibraryArtistGrouped(resultsArea, libraryQuery);
+        loadLibraryArtistGrouped(resultsArea, libraryQuery, 0);
       } else {
         loadLibrary(resultsArea);
       }
@@ -3854,9 +3854,9 @@ function renderLibrary(container) {
       libraryQuery = libInput.value.trim();
       libraryOffset = 0;
       if (librarySort === 'album') {
-        loadLibraryAlbums(resultsArea, libraryQuery);
+        loadLibraryAlbums(resultsArea, libraryQuery, 0);
       } else if (librarySort === 'artist') {
-        loadLibraryArtistGrouped(resultsArea, libraryQuery);
+        loadLibraryArtistGrouped(resultsArea, libraryQuery, 0);
       } else {
         loadLibrary(resultsArea);
       }
@@ -3889,11 +3889,11 @@ function renderLibrary(container) {
 
     // Load cached results — user clicks Sync Library to scan
     if (librarySort === 'album') {
-      loadLibraryAlbums(resultsArea, libraryQuery);
+      loadLibraryAlbums(resultsArea, libraryQuery, 0);
     } else if (librarySort === 'artist') {
-      loadLibraryArtistGrouped(resultsArea, libraryQuery);
+      loadLibraryArtistGrouped(resultsArea, libraryQuery, 0);
     } else {
-      loadLibrary(resultsArea, false);
+      loadLibrary(resultsArea);
     }
   } else {
     loadLibraryRecentAlbumsExpanded(resultsArea, false);
@@ -4329,7 +4329,7 @@ async function triggerReconcile(btn, resultsArea) {
         btn.disabled = false;
         libraryOffset = 0;
         _libraryAlbumCache.clear();
-        await loadLibrary(resultsArea, false);
+        await loadLibrary(resultsArea);
         const moved = (status.migrated || 0) + (status.indexed || 0);
         if (status.phase === 'error' || status.error) {
           toast('Folder refresh failed', 'error');
@@ -4372,7 +4372,7 @@ async function triggerScan(btn, resultsArea, rescan) {
         libraryOffset = 0;
         _libraryAlbumCache.clear();
         _failedAlbumArtUrls.clear();
-        await loadLibrary(resultsArea, false);
+        await loadLibrary(resultsArea);
         if (status.phase === 'error' || status.error) {
           toast('Library sync failed — previous library kept', 'error');
         } else {
@@ -4411,11 +4411,12 @@ function _renderLibraryPager(resultsArea, offset, limit, total, onPage) {
   resultsArea.appendChild(pager);
 }
 
-async function loadLibrary(resultsArea, append) {
+async function loadLibrary(resultsArea, offset = 0) {
   const reqId = ++_libRequestId;
+  libraryOffset = offset;
   try {
     const data = await api('/library?sort=' + librarySort +
-      '&limit=' + LIBRARY_PAGE_SIZE + '&offset=' + libraryOffset +
+      '&limit=' + LIBRARY_PAGE_SIZE + '&offset=' + offset +
       (libraryQuery ? '&q=' + encodeURIComponent(libraryQuery) : ''));
     if (reqId !== _libRequestId) return 0; // stale response, discard
     const tracks = data.tracks || [];
@@ -4426,6 +4427,9 @@ async function loadLibrary(resultsArea, append) {
       textEl('div', 'Library', 'results-title'),
       textEl('div', libraryTotal + ' tracks', 'results-count')
     ));
+    if (tracks.length === 0 && libraryTotal > 0 && offset > 0) {
+      return loadLibrary(resultsArea, 0);
+    }
     if (tracks.length === 0) {
       const emptyTitle = libraryQuery ? 'Nothing for "' + libraryQuery + '"' : 'No music here yet';
       const emptySub = libraryQuery ? 'Try different words or check the spelling.' : 'Hit Sync Library in the sidebar to bring in your collection.';
@@ -4442,36 +4446,34 @@ async function loadLibrary(resultsArea, append) {
     resultsArea.appendChild(trackList);
     tracks.forEach((track, i) => {
       track.local_path = track.path;
-      trackList.appendChild(renderTrackRow(track, libraryOffset + i + 1, tracks));
+      trackList.appendChild(renderTrackRow(track, offset + i + 1, tracks));
     });
-    _renderLibraryPager(resultsArea, libraryOffset, LIBRARY_PAGE_SIZE, libraryTotal, (page) => {
-      libraryOffset = (page - 1) * LIBRARY_PAGE_SIZE;
-      loadLibrary(resultsArea, false);
+    _renderLibraryPager(resultsArea, offset, LIBRARY_PAGE_SIZE, libraryTotal, (page) => {
+      loadLibrary(resultsArea, (page - 1) * LIBRARY_PAGE_SIZE);
       resultsArea.scrollTop = 0;
     });
 
     return tracks.length;
   } catch (err) {
-    if (!append) {
-      while (resultsArea.firstChild) resultsArea.removeChild(resultsArea.firstChild);
-      resultsArea.appendChild(h('div', { className: 'empty-state' },
-        textEl('div', 'Can\'t reach your library', 'empty-state-title'),
-        textEl('div', 'Check that your music folder is mounted and try again.', 'empty-state-sub')
-      ));
-    }
+    while (resultsArea.firstChild) resultsArea.removeChild(resultsArea.firstChild);
+    resultsArea.appendChild(h('div', { className: 'empty-state' },
+      textEl('div', 'Can\'t reach your library', 'empty-state-title'),
+      textEl('div', 'Check that your music folder is mounted and try again.', 'empty-state-sub')
+    ));
     return 0;
   }
 }
 
-async function loadLibraryAlbums(resultsArea, query) {
+async function loadLibraryAlbums(resultsArea, query, offset = 0) {
   const reqId = ++_libRequestId;
+  libraryOffset = offset;
   while (resultsArea.firstChild) resultsArea.removeChild(resultsArea.firstChild);
   resultsArea.appendChild(h('div', { className: 'skeleton-row' }));
 
   try {
     const params = new URLSearchParams({
       limit: String(LIBRARY_PAGE_SIZE),
-      offset: String(libraryOffset),
+      offset: String(offset),
     });
     if (query) params.set('q', query);
     const data = await api('/library/albums?' + params.toString());
@@ -4485,6 +4487,9 @@ async function loadLibraryAlbums(resultsArea, query) {
     ));
 
     const albums = data.albums || [];
+    if (albums.length === 0 && total > 0 && offset > 0) {
+      return loadLibraryAlbums(resultsArea, query, 0);
+    }
     if (albums.length === 0) {
       resultsArea.appendChild(h('div', { className: 'empty-state' },
         textEl('div', query ? 'No albums match "' + query + '"' : 'No albums yet', 'empty-state-title'),
@@ -4496,9 +4501,8 @@ async function loadLibraryAlbums(resultsArea, query) {
     const grid = h('div', { className: 'album-gallery' });
     albums.forEach(album => grid.appendChild(_renderAlbumCard(album)));
     resultsArea.appendChild(grid);
-    _renderLibraryPager(resultsArea, libraryOffset, LIBRARY_PAGE_SIZE, total, (page) => {
-      libraryOffset = (page - 1) * LIBRARY_PAGE_SIZE;
-      loadLibraryAlbums(resultsArea, query);
+    _renderLibraryPager(resultsArea, offset, LIBRARY_PAGE_SIZE, total, (page) => {
+      loadLibraryAlbums(resultsArea, query, (page - 1) * LIBRARY_PAGE_SIZE);
       resultsArea.scrollTop = 0;
     });
   } catch (err) {
@@ -4538,15 +4542,14 @@ function _groupArtistTracks(tracks) {
   return groups;
 }
 
-async function loadLibraryArtistGrouped(resultsArea, query, append) {
+async function loadLibraryArtistGrouped(resultsArea, query, offset = 0) {
   const reqId = ++_libRequestId;
-  if (!append) {
-    while (resultsArea.firstChild) resultsArea.removeChild(resultsArea.firstChild);
-    resultsArea.appendChild(h('div', { className: 'skeleton-row' }));
-  }
+  libraryOffset = offset;
+  while (resultsArea.firstChild) resultsArea.removeChild(resultsArea.firstChild);
+  resultsArea.appendChild(h('div', { className: 'skeleton-row' }));
 
   try {
-    const data = await api('/library?sort=artist&limit=' + LIBRARY_PAGE_SIZE + '&offset=' + libraryOffset +
+    const data = await api('/library?sort=artist&limit=' + LIBRARY_PAGE_SIZE + '&offset=' + offset +
       (query ? '&q=' + encodeURIComponent(query) : ''));
     if (reqId !== _libRequestId) return;
     const tracks = data.tracks || [];
@@ -4559,6 +4562,9 @@ async function loadLibraryArtistGrouped(resultsArea, query, append) {
       textEl('div', countText, 'results-count')
     ));
 
+    if (tracks.length === 0 && totalTracks > 0 && offset > 0) {
+      return loadLibraryArtistGrouped(resultsArea, query, 0);
+    }
     if (tracks.length === 0) {
       const emptyTitle = query ? 'Nothing for \u201c' + query + '\u201d' : 'No music here yet';
       const emptySub = query ? 'Try different words or check the spelling.' : 'Hit Sync Library in the sidebar to bring in your collection.';
@@ -4573,7 +4579,7 @@ async function loadLibraryArtistGrouped(resultsArea, query, append) {
     const groups = _groupArtistTracks(tracks);
     const wrapper = h('div', { className: 'library-artist-groups' });
     wrapper.appendChild(renderTrackHeader());
-    let globalNum = libraryOffset;
+    let globalNum = offset;
     groups.forEach(g => {
       wrapper.appendChild(h('div', { className: 'artist-group-header' },
         textEl('div', g.artist, 'artist-group-name'),
@@ -4587,9 +4593,8 @@ async function loadLibraryArtistGrouped(resultsArea, query, append) {
       wrapper.appendChild(trackList);
     });
     resultsArea.appendChild(wrapper);
-    _renderLibraryPager(resultsArea, libraryOffset, LIBRARY_PAGE_SIZE, totalTracks, (page) => {
-      libraryOffset = (page - 1) * LIBRARY_PAGE_SIZE;
-      loadLibraryArtistGrouped(resultsArea, query, false);
+    _renderLibraryPager(resultsArea, offset, LIBRARY_PAGE_SIZE, totalTracks, (page) => {
+      loadLibraryArtistGrouped(resultsArea, query, (page - 1) * LIBRARY_PAGE_SIZE);
       resultsArea.scrollTop = 0;
     });
   } catch (err) {

@@ -301,17 +301,21 @@ def _rows_to_tracks(rows: list[dict]) -> list[dict]:
     flags: list[bool | None] = []
     check_indexes: list[int] = []
     check_paths: list[str] = []
+    needs_heal: list[bool] = []
     for index, row in enumerate(rows):
         path = row.get("path") or ""
+        layout_candidate = artist_album_layout_candidate(path) is not None
         trusted = (
             row.get("file_size") is not None
             and row.get("missing_since") is None
-            and artist_album_layout_candidate(path) is None
+            and not layout_candidate
         )
         if trusted:
             flags.append(True)
+            needs_heal.append(False)
         else:
             flags.append(None)
+            needs_heal.append(layout_candidate)
             check_indexes.append(index)
             check_paths.append(path)
     if check_paths:
@@ -323,14 +327,17 @@ def _rows_to_tracks(rows: list[dict]) -> list[dict]:
         for index, result in zip(check_indexes, results):
             flags[index] = result
     return [
-        _db_row_to_track(row, prechecked_playable=bool(flag))
-        for row, flag in zip(rows, flags)
+        _db_row_to_track(
+            row,
+            prechecked_playable=(None if needs_heal[index] and not flag else bool(flag)),
+        )
+        for index, (row, flag) in enumerate(zip(rows, flags))
     ]
 
 
 def _db_row_to_track(row: dict, *, prechecked_playable: bool | None = None) -> dict:
-    if prechecked_playable is True:
-        presented, playable = row, True
+    if prechecked_playable is not None:
+        presented, playable = row, prechecked_playable
     else:
         presented, playable = _present_library_path(row)
     path = presented.get("path") or row.get("path") or ""
