@@ -409,7 +409,11 @@ class ScannedMixin:
                 "COALESCE(disc_number, 0) ASC, COALESCE(track_number, 0) ASC, "
                 "title COLLATE NOCASE ASC, path ASC"
             ),
-            "title": "title COLLATE NOCASE ASC",
+            "title": (
+                f"{TITLE_ORDER_CASE_SQL} ASC, title COLLATE NOCASE ASC, "
+                f"{unknown_artist_last}, artist COLLATE NOCASE ASC, "
+                f"{unknown_album_last}, album COLLATE NOCASE ASC, path ASC"
+            ),
             "recent": "scanned_at DESC",
             "plays": "play_count DESC, last_played DESC",
             "random": "RANDOM()",
@@ -439,8 +443,13 @@ class ScannedMixin:
             params,
         ).fetchone()[0]
 
+        index_name = (
+            "idx_scanned_visible_title_order"
+            if sort == "title"
+            else "idx_scanned_visible_artist_order"
+        )
         rows = self._conn.execute(
-            "SELECT * FROM scanned INDEXED BY idx_scanned_visible_artist_order "
+            f"SELECT * FROM scanned INDEXED BY {index_name} "
             f"WHERE {where} "
             f"ORDER BY {order} LIMIT ? OFFSET ?",
             params + [limit, offset],
@@ -553,8 +562,22 @@ class ScannedMixin:
                    quality = COALESCE(excluded.quality, scanned.quality),
                    format = COALESCE(excluded.format, scanned.format),
                    genre = COALESCE(excluded.genre, scanned.genre),
-                   waveform = COALESCE(excluded.waveform, scanned.waveform),
-                   waveform_hires = COALESCE(excluded.waveform_hires, scanned.waveform_hires),
+                   waveform = CASE
+                       WHEN excluded.status = 'unreadable' THEN NULL
+                       WHEN excluded.waveform IS NOT NULL THEN excluded.waveform
+                       WHEN (excluded.file_size IS NOT NULL AND (scanned.file_size IS NULL OR excluded.file_size != scanned.file_size))
+                         OR (excluded.file_mtime IS NOT NULL AND (scanned.file_mtime IS NULL OR excluded.file_mtime != scanned.file_mtime))
+                       THEN NULL
+                       ELSE scanned.waveform
+                   END,
+                   waveform_hires = CASE
+                       WHEN excluded.status = 'unreadable' THEN NULL
+                       WHEN excluded.waveform_hires IS NOT NULL THEN excluded.waveform_hires
+                       WHEN (excluded.file_size IS NOT NULL AND (scanned.file_size IS NULL OR excluded.file_size != scanned.file_size))
+                         OR (excluded.file_mtime IS NOT NULL AND (scanned.file_mtime IS NULL OR excluded.file_mtime != scanned.file_mtime))
+                       THEN NULL
+                       ELSE scanned.waveform_hires
+                   END,
                    art_available = COALESCE(excluded.art_available, scanned.art_available),
                    codec = COALESCE(excluded.codec, scanned.codec),
                    metadata_complete = CASE
@@ -565,23 +588,23 @@ class ScannedMixin:
                    audio_digest = CASE
                        WHEN excluded.status = 'unreadable' THEN NULL
                        WHEN excluded.audio_digest IS NOT NULL THEN excluded.audio_digest
-                       WHEN (excluded.file_size IS NOT NULL AND scanned.file_size IS NOT NULL AND excluded.file_size != scanned.file_size)
-                         OR (excluded.file_mtime IS NOT NULL AND scanned.file_mtime IS NOT NULL AND excluded.file_mtime != scanned.file_mtime)
+                       WHEN (excluded.file_size IS NOT NULL AND (scanned.file_size IS NULL OR excluded.file_size != scanned.file_size))
+                         OR (excluded.file_mtime IS NOT NULL AND (scanned.file_mtime IS NULL OR excluded.file_mtime != scanned.file_mtime))
                        THEN NULL
                        ELSE scanned.audio_digest
                    END,
                    audio_digest_kind = CASE
                        WHEN excluded.status = 'unreadable' THEN NULL
                        WHEN excluded.audio_digest IS NOT NULL THEN excluded.audio_digest_kind
-                       WHEN (excluded.file_size IS NOT NULL AND scanned.file_size IS NOT NULL AND excluded.file_size != scanned.file_size)
-                         OR (excluded.file_mtime IS NOT NULL AND scanned.file_mtime IS NOT NULL AND excluded.file_mtime != scanned.file_mtime)
+                       WHEN (excluded.file_size IS NOT NULL AND (scanned.file_size IS NULL OR excluded.file_size != scanned.file_size))
+                         OR (excluded.file_mtime IS NOT NULL AND (scanned.file_mtime IS NULL OR excluded.file_mtime != scanned.file_mtime))
                        THEN NULL
                        ELSE scanned.audio_digest_kind
                    END,
                    stream_audio_digest = CASE
                        WHEN excluded.status = 'unreadable' THEN NULL
-                       WHEN (excluded.file_size IS NOT NULL AND scanned.file_size IS NOT NULL AND excluded.file_size != scanned.file_size)
-                         OR (excluded.file_mtime IS NOT NULL AND scanned.file_mtime IS NOT NULL AND excluded.file_mtime != scanned.file_mtime)
+                       WHEN (excluded.file_size IS NOT NULL AND (scanned.file_size IS NULL OR excluded.file_size != scanned.file_size))
+                         OR (excluded.file_mtime IS NOT NULL AND (scanned.file_mtime IS NULL OR excluded.file_mtime != scanned.file_mtime))
                        THEN NULL
                        ELSE scanned.stream_audio_digest
                    END,"""
@@ -607,8 +630,22 @@ class ScannedMixin:
                    quality = excluded.quality,
                    format = excluded.format,
                    genre = excluded.genre,
-                   waveform = COALESCE(excluded.waveform, scanned.waveform),
-                   waveform_hires = COALESCE(excluded.waveform_hires, scanned.waveform_hires),
+                   waveform = CASE
+                       WHEN excluded.status = 'unreadable' THEN NULL
+                       WHEN excluded.waveform IS NOT NULL THEN excluded.waveform
+                       WHEN (excluded.file_size IS NOT NULL AND (scanned.file_size IS NULL OR excluded.file_size != scanned.file_size))
+                         OR (excluded.file_mtime IS NOT NULL AND (scanned.file_mtime IS NULL OR excluded.file_mtime != scanned.file_mtime))
+                       THEN NULL
+                       ELSE scanned.waveform
+                   END,
+                   waveform_hires = CASE
+                       WHEN excluded.status = 'unreadable' THEN NULL
+                       WHEN excluded.waveform_hires IS NOT NULL THEN excluded.waveform_hires
+                       WHEN (excluded.file_size IS NOT NULL AND (scanned.file_size IS NULL OR excluded.file_size != scanned.file_size))
+                         OR (excluded.file_mtime IS NOT NULL AND (scanned.file_mtime IS NULL OR excluded.file_mtime != scanned.file_mtime))
+                       THEN NULL
+                       ELSE scanned.waveform_hires
+                   END,
                    art_available = COALESCE(excluded.art_available, scanned.art_available),
                    codec = COALESCE(excluded.codec, scanned.codec),
                    metadata_complete = COALESCE(
@@ -618,23 +655,23 @@ class ScannedMixin:
                    audio_digest = CASE
                        WHEN excluded.status = 'unreadable' THEN NULL
                        WHEN excluded.audio_digest IS NOT NULL THEN excluded.audio_digest
-                       WHEN (excluded.file_size IS NOT NULL AND scanned.file_size IS NOT NULL AND excluded.file_size != scanned.file_size)
-                         OR (excluded.file_mtime IS NOT NULL AND scanned.file_mtime IS NOT NULL AND excluded.file_mtime != scanned.file_mtime)
+                       WHEN (excluded.file_size IS NOT NULL AND (scanned.file_size IS NULL OR excluded.file_size != scanned.file_size))
+                         OR (excluded.file_mtime IS NOT NULL AND (scanned.file_mtime IS NULL OR excluded.file_mtime != scanned.file_mtime))
                        THEN NULL
                        ELSE scanned.audio_digest
                    END,
                    audio_digest_kind = CASE
                        WHEN excluded.status = 'unreadable' THEN NULL
                        WHEN excluded.audio_digest IS NOT NULL THEN excluded.audio_digest_kind
-                       WHEN (excluded.file_size IS NOT NULL AND scanned.file_size IS NOT NULL AND excluded.file_size != scanned.file_size)
-                         OR (excluded.file_mtime IS NOT NULL AND scanned.file_mtime IS NOT NULL AND excluded.file_mtime != scanned.file_mtime)
+                       WHEN (excluded.file_size IS NOT NULL AND (scanned.file_size IS NULL OR excluded.file_size != scanned.file_size))
+                         OR (excluded.file_mtime IS NOT NULL AND (scanned.file_mtime IS NULL OR excluded.file_mtime != scanned.file_mtime))
                        THEN NULL
                        ELSE scanned.audio_digest_kind
                    END,
                    stream_audio_digest = CASE
                        WHEN excluded.status = 'unreadable' THEN NULL
-                       WHEN (excluded.file_size IS NOT NULL AND scanned.file_size IS NOT NULL AND excluded.file_size != scanned.file_size)
-                         OR (excluded.file_mtime IS NOT NULL AND scanned.file_mtime IS NOT NULL AND excluded.file_mtime != scanned.file_mtime)
+                       WHEN (excluded.file_size IS NOT NULL AND (scanned.file_size IS NULL OR excluded.file_size != scanned.file_size))
+                         OR (excluded.file_mtime IS NOT NULL AND (scanned.file_mtime IS NULL OR excluded.file_mtime != scanned.file_mtime))
                        THEN NULL
                        ELSE scanned.stream_audio_digest
                    END,"""
@@ -884,6 +921,18 @@ class ScannedMixin:
                        THEN NULL
                        ELSE stream_audio_digest
                    END,
+                   waveform = CASE
+                       WHEN (:file_size IS NOT NULL AND (file_size IS NULL OR :file_size != file_size))
+                         OR (:file_mtime IS NOT NULL AND (file_mtime IS NULL OR :file_mtime != file_mtime))
+                       THEN NULL
+                       ELSE waveform
+                   END,
+                   waveform_hires = CASE
+                       WHEN (:file_size IS NOT NULL AND (file_size IS NULL OR :file_size != file_size))
+                         OR (:file_mtime IS NOT NULL AND (file_mtime IS NULL OR :file_mtime != file_mtime))
+                       THEN NULL
+                       ELSE waveform_hires
+                   END,
                    file_size = COALESCE(:file_size, file_size),
                    file_mtime = COALESCE(:file_mtime, file_mtime),
                    file_inode = COALESCE(:file_inode, file_inode),
@@ -1037,6 +1086,18 @@ class ScannedMixin:
                        THEN NULL
                        ELSE stream_audio_digest
                    END,
+                   waveform = CASE
+                       WHEN (:file_size IS NOT NULL AND (file_size IS NULL OR :file_size != file_size))
+                         OR (:file_mtime IS NOT NULL AND (file_mtime IS NULL OR :file_mtime != file_mtime))
+                       THEN NULL
+                       ELSE waveform
+                   END,
+                   waveform_hires = CASE
+                       WHEN (:file_size IS NOT NULL AND (file_size IS NULL OR :file_size != file_size))
+                         OR (:file_mtime IS NOT NULL AND (file_mtime IS NULL OR :file_mtime != file_mtime))
+                       THEN NULL
+                       ELSE waveform_hires
+                   END,
                    file_size = COALESCE(:file_size, file_size),
                    file_mtime = COALESCE(:file_mtime, file_mtime),
                    file_inode = COALESCE(:file_inode, file_inode),
@@ -1093,7 +1154,8 @@ class ScannedMixin:
             with self.write_transaction():
                 self._conn.executemany(
                     """UPDATE scanned SET file_size = ?, file_mtime = ?,
-                           file_inode = ?, file_device = ?
+                           file_inode = ?, file_device = ?,
+                           waveform = NULL, waveform_hires = NULL
                        WHERE path = ? AND file_size IS NULL""",
                     converted[offset:offset + 200],
                 )
@@ -1322,6 +1384,18 @@ class ScannedMixin:
                             AND file_mtime = :file_mtime
                        THEN audio_digest_kind
                        ELSE 'stream_blake2b'
+                   END,
+                   waveform = CASE
+                       WHEN (:file_size IS NOT NULL AND (file_size IS NULL OR :file_size != file_size))
+                         OR (:file_mtime IS NOT NULL AND (file_mtime IS NULL OR :file_mtime != file_mtime))
+                       THEN NULL
+                       ELSE waveform
+                   END,
+                   waveform_hires = CASE
+                       WHEN (:file_size IS NOT NULL AND (file_size IS NULL OR :file_size != file_size))
+                         OR (:file_mtime IS NOT NULL AND (file_mtime IS NULL OR :file_mtime != file_mtime))
+                       THEN NULL
+                       ELSE waveform_hires
                    END,
                    file_size = COALESCE(:file_size, file_size),
                    file_mtime = COALESCE(:file_mtime, file_mtime)

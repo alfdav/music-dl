@@ -61,6 +61,7 @@ def get_settings() -> dict:
         "upgrade_target_quality": d.upgrade_target_quality,
         "extract_flac": d.extract_flac,
         "download_delay": d.download_delay,
+        "nas_heartbeat_enabled": bool(getattr(d, "nas_heartbeat_enabled", True)),
         "edition_advice_enabled": bool(getattr(d, "edition_advice_enabled", False)),
         "edition_scorer_status": _edition_scorer_status(),
         "insights_since": _insights_since(),
@@ -787,6 +788,7 @@ class SettingsUpdate(BaseModel):
     format_playlist: str | None = None
     extract_flac: bool | None = None
     download_delay: bool | None = None
+    nas_heartbeat_enabled: bool | None = None
     upgrade_target_quality: str | None = None
     edition_advice_enabled: bool | None = None
     insights_since: str | None = None
