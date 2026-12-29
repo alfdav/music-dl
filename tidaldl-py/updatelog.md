@@ -20,9 +20,12 @@ uv tool install --from git+https://github.com/alfdav/music-dl.git#subdirectory=t
 
 ---
 
-## Unreleased
+## v1.9.0 (2026-12-29)
 - The desktop app shows one update card instead of a short popup. It lists what changed in the new version, shows download progress with size and time left, explains what to check when an update fails, and offers a Report a problem button that opens GitHub with the check results filled in.
 - An album whose songs are spread over several folders, such as an artist folder and a playlist folder, shows as one card again. Copies with different edition names, release years, bit depth, or identifiers stay apart, and so do albums whose own folder names differ. A year on only one folder name no longer splits an album, and a missing "En Vivo" or "Live" no longer does when at least three songs match and none differ. The first launch after this update regroups albums once. Audio files and tags are not changed.
+- Hi-Res downloads and upgrades now use a Tidal login client that can stream Hi-Res audio. Existing Tidal Web logins stay on CD until you use **Reset Tidal connection** and sign in again. Upgrades that cannot deliver the requested quality now stop and remove the failed replacement instead of keeping a CD fallback ([#333](https://github.com/alfdav/music-dl/pull/333)).
+- The library repairs blank metadata during its normal reconcile pass, reads tags in parallel, and extracts waveforms on first play instead of during scans. Large library lists use **Previous** / **Next** page controls instead of loading every row, and blank titles sort last ([#334](https://github.com/alfdav/music-dl/pull/334)).
+- A new **Keep NAS Awake** setting touches configured music folders every 60 seconds so SMB shares stay connected, and refreshes the library when a folder returns ([#334](https://github.com/alfdav/music-dl/pull/334)).
 
 ## v1.8.2 (2026-12-24)
 - Clean Up can check whether two copies hold the same audio. **Verify audio** compares the audio itself, ignoring tags and cover art, and marks each extra as bit-identical, different, or unverified. An extra whose audio is known to differ from the copy being kept is never removed automatically ([#253](https://github.com/alfdav/music-dl/pull/253)), ([#254](https://github.com/alfdav/music-dl/pull/254)), ([#258](https://github.com/alfdav/music-dl/pull/258)).
