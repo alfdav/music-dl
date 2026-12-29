@@ -1624,8 +1624,6 @@ class DownloadJobService:
         lyrics_existed_before: bool,
         cover_existed_before: bool,
     ) -> None:
-        from tidal_dl.helper.library_scanner import LIBRARY_AUDIO_EXTENSIONS
-
         old = Path(old_path)
         try:
             same_path = replacement.resolve() == old.resolve()
@@ -1637,9 +1635,15 @@ class DownloadJobService:
             replacement.unlink(missing_ok=True)
         except OSError:
             pass
-        if not same_path or not lyrics_existed_before:
+        replacement_lyrics = replacement.with_suffix(EXTENSION_LYRICS)
+        old_lyrics = old.with_suffix(EXTENSION_LYRICS)
+        try:
+            same_lyrics = replacement_lyrics.resolve() == old_lyrics.resolve()
+        except OSError:
+            same_lyrics = replacement_lyrics == old_lyrics
+        if not same_lyrics or not lyrics_existed_before:
             try:
-                replacement.with_suffix(EXTENSION_LYRICS).unlink(missing_ok=True)
+                replacement_lyrics.unlink(missing_ok=True)
             except OSError:
                 pass
         if not same_path:
@@ -1655,13 +1659,8 @@ class DownloadJobService:
                 )
         try:
             cover = replacement.parent / COVER_NAME
-            has_other_audio = any(
-                entry.is_file() and entry.suffix.lower() in LIBRARY_AUDIO_EXTENSIONS
-                for entry in replacement.parent.iterdir()
-            )
             same_parent = replacement.parent == old.parent
-            keep_cover = cover_existed_before if same_parent else has_other_audio
-            if cover.is_file() and not keep_cover:
+            if cover.is_file() and same_parent and not cover_existed_before:
                 cover.unlink(missing_ok=True)
         except OSError:
             pass

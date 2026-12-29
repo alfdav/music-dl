@@ -1696,6 +1696,43 @@ def test_upgrade_failed_replacement_at_missing_old_path_is_removed(tmp_path):
     assert stored is not None and stored.status.value == "error"
 
 
+def test_failed_upgrade_cleanup_keeps_original_lyrics_and_other_dir_cover(tmp_path):
+    from tidal_dl.gui.services.download_job_service import DownloadJobService
+    from tidal_dl.helper.library_db import LibraryDB
+
+    old = tmp_path / "old" / "Song.m4a"
+    old.parent.mkdir()
+    old.write_bytes(b"original")
+    old_lyrics = old.with_suffix(".lrc")
+    old_lyrics.write_text("original lyrics")
+
+    replacement = tmp_path / "new" / "Song.flac"
+    replacement.parent.mkdir()
+    replacement.write_bytes(b"bad")
+    cover = replacement.parent / "cover.jpg"
+    cover.write_bytes(b"existing cover")
+
+    db_path = tmp_path / "library.db"
+    db = LibraryDB(db_path)
+    db.open()
+    db.record(str(replacement), status="tagged", title="Song", fmt="FLAC")
+    db.commit()
+    svc = DownloadJobService(db_path=db_path, autostart=False)
+    svc._cleanup_failed_upgrade_replacement(
+        db,
+        replacement,
+        str(old),
+        old_existed=True,
+        lyrics_existed_before=True,
+        cover_existed_before=False,
+    )
+    assert not replacement.exists()
+    assert old_lyrics.is_file()
+    assert cover.is_file()
+    assert db.get(str(replacement)) is None
+    db.close()
+
+
 def test_upgrade_cancelled_before_cleanup_preserves_original(tmp_path):
     from tidal_dl.gui.services.download_job_service import DownloadJobService
     from tidal_dl.gui.services.job_models import UpgradeJobInput
