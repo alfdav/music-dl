@@ -2225,6 +2225,9 @@ function _focusSearchShortcut() {
 // Keyboard shortcuts (YouTube-style)
 document.addEventListener('keydown', (e) => {
   if (_isTypingTarget(e.target)) return;
+  // A control's own keydown handler already claimed this key (e.g. an
+  // a11yClick element's Enter/Space activation preventDefaults first).
+  if (e.defaultPrevented) return;
   if (_homeInsightFanOpen()) return;
   if (_isPlaylistListTarget(e.target) && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) return;
   if (e.code === 'Escape' && typeof document !== 'undefined') {
@@ -2291,9 +2294,10 @@ document.addEventListener('keydown', (e) => {
 
   switch (e.code) {
     case 'Space':                                       // Space — play/pause
-      // A focused button/link receives Space natively (activation); the
-      // focused control wins. All other shortcuts still work (HIG-A11Y-10).
-      if (e.target && (e.target.tagName === 'BUTTON' || e.target.tagName === 'A')) break;
+      // A focused button/link/role=button control receives Space natively
+      // (activation); the focused control wins. All other shortcuts still
+      // work (HIG-A11Y-10).
+      if (e.target && e.target.closest && e.target.closest('button, a, [role="button"]')) break;
       e.preventDefault();
       btnPlay.click();
       break;
@@ -4288,12 +4292,38 @@ function _updateUpdaterCardProgress(state) {
   );
 }
 
+function _updaterCheckIcon(ok) {
+  // SVG icon, not an emoji pictograph (design-system.md:369).
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('fill', 'none');
+  svg.setAttribute('stroke', 'currentColor');
+  svg.setAttribute('stroke-width', '2.4');
+  svg.setAttribute('stroke-linecap', 'round');
+  svg.setAttribute('stroke-linejoin', 'round');
+  svg.setAttribute('aria-hidden', 'true');
+  if (ok) {
+    const path = document.createElementNS('http://www.w3.org/2000/svg', 'polyline');
+    path.setAttribute('points', '20 6 9 17 4 12');
+    svg.appendChild(path);
+  } else {
+    const a = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+    a.setAttribute('x1', '6'); a.setAttribute('y1', '6'); a.setAttribute('x2', '18'); a.setAttribute('y2', '18');
+    const b = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+    b.setAttribute('x1', '18'); b.setAttribute('y1', '6'); b.setAttribute('x2', '6'); b.setAttribute('y2', '18');
+    svg.appendChild(a); svg.appendChild(b);
+  }
+  return svg;
+}
+
 function _updaterChecksList(checks) {
   const ul = h('ul', { className: 'updater-card-checks' });
   for (const check of checks) {
     const ok = !!check.ok;
     const li = h('li', { className: 'updater-check ' + (ok ? 'updater-check--ok' : 'updater-check--bad') });
-    li.appendChild(textEl('span', ok ? '✓' : '✕', 'updater-check-icon'));
+    const icon = h('span', { className: 'updater-check-icon' });
+    icon.appendChild(_updaterCheckIcon(ok));
+    li.appendChild(icon);
     li.appendChild(textEl('span', check.message || check.id || '', 'updater-check-text'));
     if (check.hint) li.appendChild(textEl('span', check.hint, 'updater-check-hint'));
     ul.appendChild(li);
@@ -4359,7 +4389,7 @@ function _renderUpdaterCard(us) {
     }
     const releaseUrl = 'https://github.com/alfdav/music-dl/releases/tag/v' + version;
     const more = h('a', { className: 'updater-card-more', href: releaseUrl });
-    more.textContent = 'See all changes';
+    more.textContent = 'View all changes';
     more.addEventListener('click', e => {
       e.preventDefault();
       _openExternal(releaseUrl);

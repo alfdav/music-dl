@@ -35,6 +35,7 @@
   --blue: #6b98e6;
   --on-accent: #0f0e0d;
   --wash: #fff5eb;
+  --tint: #fff5eb;
   --scrim: #0a0908;
   --ambient-1: #5a3278;
   --ambient-2: #50a050;
@@ -80,6 +81,7 @@
     --blue: #24529c;
     --on-accent: #fff5eb;
     --scrim: #3a3026;
+    --tint: #1a1510;
   }
 }
 
@@ -591,7 +593,7 @@ body {
   padding: 4px 8px;
   border-radius: 6px;
   border: 1px solid var(--glass-border);
-  background: color-mix(in srgb, var(--wash) 5%, transparent);
+  background: color-mix(in srgb, var(--tint) 5%, transparent);
   color: var(--text-muted);
   font-family: var(--mono);
   font-size: 12px;
@@ -677,7 +679,7 @@ body {
   gap: 4px;
   padding: 4px;
   border-radius: 24px;
-  background: color-mix(in srgb, var(--wash) 3%, transparent);
+  background: color-mix(in srgb, var(--tint) 3%, transparent);
   border: 1px solid var(--glass-border);
   flex-wrap: wrap;
 }
@@ -956,7 +958,7 @@ body {
   transition: background 0.25s ease, box-shadow 0.25s ease;
   position: relative;
   min-height: 44px;
-  border-bottom: 1px solid color-mix(in srgb, var(--wash) 2.5%, transparent);
+  border-bottom: 1px solid color-mix(in srgb, var(--tint) 2.5%, transparent);
 }
 
 .track:last-child { border-bottom: none; }
@@ -1440,7 +1442,7 @@ body {
 }
 
 .confirm-cancel:hover {
-  background: color-mix(in srgb, var(--wash) 5%, transparent);
+  background: color-mix(in srgb, var(--tint) 5%, transparent);
 }
 
 .confirm-ok {
@@ -1819,7 +1821,7 @@ body {
 .wf-bar {
   flex: 1;
   min-width: 1.5px;
-  background: color-mix(in srgb, var(--wash) 6%, transparent);
+  background: color-mix(in srgb, var(--tint) 6%, transparent);
   border-radius: 1px 1px 0 0;
   height: 100%;
   transform-origin: bottom;
@@ -2056,7 +2058,7 @@ body {
 .djai-module-card {
   border: 1px solid var(--glass-border);
   border-radius: var(--radius);
-  background: color-mix(in srgb, var(--wash) 3.5%, transparent);
+  background: color-mix(in srgb, var(--tint) 3.5%, transparent);
   padding: 24px;
   display: flex;
   flex-direction: column;
@@ -2150,7 +2152,7 @@ body {
 
 .djai-ghost-input {
   color: var(--text-secondary);
-  background: color-mix(in srgb, var(--wash) 3.5%, transparent);
+  background: color-mix(in srgb, var(--tint) 3.5%, transparent);
   border-color: var(--glass-border);
   -webkit-text-fill-color: var(--text-secondary);
   opacity: 1;
@@ -2698,7 +2700,7 @@ body {
   gap: 8px;
   border-radius: var(--radius);
   background: var(--bg-elevated);
-  border: 1px solid color-mix(in srgb, var(--wash) 8%, transparent);
+  border: 1px solid color-mix(in srgb, var(--tint) 8%, transparent);
   box-shadow: 0 16px 40px color-mix(in srgb, var(--scrim) 45%, transparent);
   color: var(--text);
   font: inherit;
@@ -2769,7 +2771,7 @@ body {
   width: 100%;
   min-height: 2px;
   border-radius: 2px 2px 0 0;
-  background: var(--accent);
+  background: var(--text-muted);
 }
 .home-fan-bar.is-peak {
   background: var(--accent);
@@ -2820,7 +2822,7 @@ body {
   background: var(--accent-dim);
 }
 .home-fan-count {
-  color: var(--wash);
+  color: var(--text-muted);
   font-size: 0.85rem;
 }
 
@@ -2978,7 +2980,7 @@ body {
 .bar-bg {
   flex: 1;
   height: 6px;
-  background: color-mix(in srgb, var(--wash) 4%, transparent);
+  background: color-mix(in srgb, var(--tint) 4%, transparent);
   border-radius: 3px;
   overflow: hidden;
 }
@@ -3732,7 +3734,7 @@ body {
   gap: 8px;
   padding: 8px 16px 8px 20px;
   border-bottom: 1px solid var(--glass-border);
-  background: color-mix(in srgb, var(--wash) 1.5%, transparent);
+  background: color-mix(in srgb, var(--tint) 1.5%, transparent);
 }
 
 .queue-toolbar[hidden] {
@@ -3788,8 +3790,8 @@ body {
 .queue-played-toggle {
   width: 100%;
   border: none;
-  border-bottom: 1px solid color-mix(in srgb, var(--wash) 5%, transparent);
-  background: color-mix(in srgb, var(--wash) 2.5%, transparent);
+  border-bottom: 1px solid color-mix(in srgb, var(--tint) 5%, transparent);
+  background: color-mix(in srgb, var(--tint) 2.5%, transparent);
   color: var(--text-secondary);
   font-family: var(--mono);
   font-size: 12px;
@@ -3804,7 +3806,7 @@ body {
 }
 
 .queue-played-toggle:hover {
-  background: color-mix(in srgb, var(--wash) 5%, transparent);
+  background: color-mix(in srgb, var(--tint) 5%, transparent);
   color: var(--text);
 }
 
@@ -3879,7 +3881,7 @@ body {
   padding: 8px 12px;
   border-radius: 10px;
   border: 1px solid color-mix(in srgb, var(--accent) 32%, transparent);
-  background: linear-gradient(135deg, color-mix(in srgb, var(--accent) 13%, transparent), color-mix(in srgb, var(--wash) 3%, transparent));
+  background: linear-gradient(135deg, color-mix(in srgb, var(--accent) 13%, transparent), color-mix(in srgb, var(--tint) 3%, transparent));
 }
 .queue-item.qi-played { opacity: 0.54; }
 .queue-item.qi-dragging { opacity: 0.4; }
@@ -3962,7 +3964,7 @@ body {
   padding: 0;
   border-radius: 6px;
   border: 1px solid var(--glass-border);
-  background: color-mix(in srgb, var(--wash) 5%, transparent);
+  background: color-mix(in srgb, var(--tint) 5%, transparent);
   color: var(--text-secondary);
   display: inline-flex;
   align-items: center;
@@ -4240,7 +4242,7 @@ body {
   flex-direction: column;
   gap: 8px;
   padding: 12px 16px;
-  background: color-mix(in srgb, var(--wash) 3%, transparent);
+  background: color-mix(in srgb, var(--tint) 3%, transparent);
   border: 1px solid var(--glass-border);
   border-radius: 12px;
 }
@@ -4315,7 +4317,7 @@ body {
   letter-spacing: 0.3px;
   padding: 1px 4px;
   border-radius: 4px;
-  background: color-mix(in srgb, var(--wash) 6%, transparent);
+  background: color-mix(in srgb, var(--tint) 6%, transparent);
   flex-shrink: 0;
 }
 .recent-chip-x {
@@ -4400,7 +4402,7 @@ body {
   cursor: pointer;
   transition: background 0.2s, color 0.2s, border-color 0.2s;
 }
-.dl-ctrl-btn:hover { background: color-mix(in srgb, var(--wash) 6%, transparent); color: var(--text); }
+.dl-ctrl-btn:hover { background: color-mix(in srgb, var(--tint) 6%, transparent); color: var(--text); }
 .dl-ctrl-btn:disabled { opacity: 0.4; cursor: default; }
 .dl-ctrl-cancel { border-color: color-mix(in srgb, var(--red) 30%, transparent); color: var(--red); }
 .dl-ctrl-cancel:hover { background: color-mix(in srgb, var(--red) 8%, transparent); }
@@ -4437,7 +4439,7 @@ body {
   cursor: pointer;
   transition: background 0.2s, color 0.2s;
 }
-.dl-clear-btn:hover:not(:disabled) { background: color-mix(in srgb, var(--wash) 6%, transparent); color: var(--text); }
+.dl-clear-btn:hover:not(:disabled) { background: color-mix(in srgb, var(--tint) 6%, transparent); color: var(--text); }
 .dl-clear-btn:disabled { opacity: 0.35; cursor: default; }
 
 .dl-item-cancel {
@@ -4556,7 +4558,7 @@ body {
   font-size: 12px;
   letter-spacing: 0.3px;
   color: var(--text-muted);
-  background: color-mix(in srgb, var(--wash) 6%, transparent);
+  background: color-mix(in srgb, var(--tint) 6%, transparent);
   border: 1px solid var(--glass-border);
   border-radius: 999px;
   padding: 4px 12px;
@@ -4581,7 +4583,7 @@ body {
   height: 28px;
   border-radius: 50%;
   border: 1px solid var(--glass-border);
-  background: color-mix(in srgb, var(--wash) 4%, transparent);
+  background: color-mix(in srgb, var(--tint) 4%, transparent);
   color: var(--text-muted);
   display: inline-flex;
   align-items: center;
@@ -4618,7 +4620,7 @@ body {
 .dl-progress-wrap {
   width: 100%;
   height: 3px;
-  background: color-mix(in srgb, var(--wash) 6%, transparent);
+  background: color-mix(in srgb, var(--tint) 6%, transparent);
   border-radius: 2px;
   overflow: hidden;
   margin-top: 4px;
@@ -4713,8 +4715,8 @@ body {
   text-align: left;
   padding: 16px 16px;
   border-radius: 12px;
-  border: 1px dashed color-mix(in srgb, var(--wash) 12%, transparent);
-  background: color-mix(in srgb, var(--wash) 2%, transparent);
+  border: 1px dashed color-mix(in srgb, var(--tint) 12%, transparent);
+  background: color-mix(in srgb, var(--tint) 2%, transparent);
 }
 
 .dl-empty-ico {
@@ -4967,7 +4969,7 @@ body {
   line-height: 1;
   color: var(--text);
   background: var(--bg-warm);
-  border: 1px solid color-mix(in srgb, var(--wash) 16%, transparent);
+  border: 1px solid color-mix(in srgb, var(--tint) 16%, transparent);
   border-radius: var(--radius-xs);
   box-shadow: 0 1px 0 color-mix(in srgb, var(--scrim) 35%, transparent);
 }
@@ -5026,7 +5028,7 @@ body {
   font-family: var(--mono);
   font-size: 12px;
   line-height: 1;
-  background: color-mix(in srgb, var(--wash) 6%, transparent);
+  background: color-mix(in srgb, var(--tint) 6%, transparent);
   color: var(--text-muted);
 }
 
@@ -5200,7 +5202,7 @@ body {
 
 .recent-page-browse-btn:hover {
   color: var(--text);
-  background: color-mix(in srgb, var(--wash) 12%, transparent);
+  background: color-mix(in srgb, var(--tint) 12%, transparent);
 }
 
 .ctx-menu {
@@ -5383,7 +5385,7 @@ body {
   font-size: 12px;
   font-weight: 600;
   color: var(--text-secondary);
-  background: color-mix(in srgb, var(--wash) 6%, transparent);
+  background: color-mix(in srgb, var(--tint) 6%, transparent);
   border-radius: 999px;
   padding: 4px 8px;
 }
@@ -5426,7 +5428,7 @@ body {
 }
 .dup-audio-unknown {
   color: var(--text-secondary);
-  background: color-mix(in srgb, var(--wash) 6%, transparent);
+  background: color-mix(in srgb, var(--tint) 6%, transparent);
 }
 
 .setup-wizard {
@@ -5790,18 +5792,18 @@ body {
   z-index: 90;
   width: min(440px, calc(100vw - 48px));
   max-width: 440px;
-  padding: 20px 20px 18px 22px;
+  padding: 20px 20px 20px 20px;
   background: var(--glass);
   border: 1px solid var(--glass-border);
   border-left: 3px solid var(--accent);
   border-radius: var(--radius);
-  box-shadow: 0 16px 48px rgba(0, 0, 0, 0.5);
+  box-shadow: 0 16px 48px color-mix(in srgb, var(--scrim) 50%, transparent);
   backdrop-filter: blur(16px);
   -webkit-backdrop-filter: blur(16px);
   color: var(--text);
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 12px;
 }
 .updater-card--error { border-left-color: var(--red); }
 .updater-card-kicker {
@@ -5825,7 +5827,7 @@ body {
 }
 .updater-card-version {
   align-self: flex-start;
-  padding: 3px 10px;
+  padding: 4px 12px;
   border-radius: 999px;
   background: var(--surface-hover);
   border: 1px solid var(--glass-border);
@@ -5846,12 +5848,12 @@ body {
   overflow: auto;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
   font-size: 0.88rem;
   color: var(--text-secondary);
 }
 .updater-card-notes li {
-  padding-left: 14px;
+  padding-left: 16px;
   position: relative;
   line-height: 1.4;
 }
@@ -5871,7 +5873,7 @@ body {
 .updater-card-foot {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 12px;
   margin-top: 4px;
 }
 .updater-card-size {
@@ -5909,6 +5911,7 @@ body {
 }
 .updater-card .updater-progress-bar--indeterminate {
   width: 40%;
+  /* hig-allow: motion-loop — continuous indeterminate download progress indicator */
   animation: updaterIndeterminate 1.4s ease-in-out infinite;
 }
 @keyframes updaterIndeterminate {
@@ -6188,6 +6191,21 @@ body {
    topbar and the mobile sidebar kept dark scrim fills under light-mode text).
    COLOR-02, COLOR-03, WEB-COL-04. */
 @media (prefers-color-scheme: light) {
+  /* Modal chrome surfaces that kept scrim-based fills under light text. */
+  .home-fan-overlay {
+    background: color-mix(in srgb, var(--bg-elevated) 88%, transparent);
+  }
+  .lyrics-panel-inner {
+    background: linear-gradient(180deg, color-mix(in srgb, var(--bg-elevated) 92%, transparent), color-mix(in srgb, var(--bg-elevated) 97%, transparent));
+  }
+  .lyrics-artwork-bg {
+    opacity: 0.3;
+  }
+  .lyrics-save,
+  .lyrics-sync,
+  .lyrics-close {
+    background: color-mix(in srgb, var(--bg-elevated) 85%, transparent);
+  }
   /* Artwork tiles need a stronger scrim than the global light value
      (scoped on the overlay element; the global --scrim stays lighter for
      glass-over-scrim chrome text). COLOR-02, WEB-COL-01. */
