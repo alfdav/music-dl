@@ -61,6 +61,8 @@ def get_settings() -> dict:
         "upgrade_target_quality": d.upgrade_target_quality,
         "extract_flac": d.extract_flac,
         "download_delay": d.download_delay,
+        "nas_heartbeat_enabled": bool(getattr(d, "nas_heartbeat_enabled", True)),
+        "nas_heartbeat_interval_sec": int(getattr(d, "nas_heartbeat_interval_sec", 60) or 60),
         "edition_advice_enabled": bool(getattr(d, "edition_advice_enabled", False)),
         "edition_scorer_status": _edition_scorer_status(),
         "insights_since": _insights_since(),
@@ -787,6 +789,8 @@ class SettingsUpdate(BaseModel):
     format_playlist: str | None = None
     extract_flac: bool | None = None
     download_delay: bool | None = None
+    nas_heartbeat_enabled: bool | None = None
+    nas_heartbeat_interval_sec: int | None = None
     upgrade_target_quality: str | None = None
     edition_advice_enabled: bool | None = None
     insights_since: str | None = None
@@ -838,6 +842,10 @@ def update_settings(update: SettingsUpdate) -> dict:
     _VALID_QUALITIES = {"NORMAL", "HIGH", "LOSSLESS", "HI_RES", "HI_RES_LOSSLESS"}
     if "quality_audio" in updates and updates["quality_audio"] not in _VALID_QUALITIES:
         raise HTTPException(status_code=400, detail="Invalid quality_audio value")
+    if "nas_heartbeat_interval_sec" in updates:
+        updates["nas_heartbeat_interval_sec"] = max(
+            15, min(600, int(updates["nas_heartbeat_interval_sec"]))
+        )
 
     if "download_base_path" in updates:
         path = updates["download_base_path"]

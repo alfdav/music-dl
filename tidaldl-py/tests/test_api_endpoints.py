@@ -966,9 +966,32 @@ class TestSettings:
             "lyrics_embed", "lyrics_file", "skip_existing", "skip_duplicate_isrc",
             "edition_advice_enabled", "edition_scorer_status",
             "downloads_concurrent_max", "scan_paths",
+            "nas_heartbeat_enabled", "nas_heartbeat_interval_sec",
         }
         for key in expected_keys:
             assert key in data, f"Missing settings key: {key}"
+
+    def test_nas_heartbeat_round_trips_and_clamps(self, client, monkeypatch):
+        from tidal_dl.gui.api import settings as settings_api
+
+        monkeypatch.setattr(settings_api, "settings_status", lambda: {"read_only": False})
+        resp = client.patch(
+            "/api/settings",
+            headers=client._headers,
+            json={"nas_heartbeat_enabled": False, "nas_heartbeat_interval_sec": 1},
+        )
+        assert resp.status_code == 200
+        assert resp.json()["nas_heartbeat_enabled"] is False
+        assert resp.json()["nas_heartbeat_interval_sec"] == 15
+
+        resp = client.patch(
+            "/api/settings",
+            headers=client._headers,
+            json={"nas_heartbeat_enabled": True, "nas_heartbeat_interval_sec": 9999},
+        )
+        assert resp.status_code == 200
+        assert resp.json()["nas_heartbeat_enabled"] is True
+        assert resp.json()["nas_heartbeat_interval_sec"] == 600
 
     def test_insights_since_round_trips_through_library_meta(self, client, monkeypatch):
         from tidal_dl.gui.api import settings as settings_api
