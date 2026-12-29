@@ -759,6 +759,7 @@ function makeFakeDocument() {
     activeElement: null,
     settingsNav: null,
     createTextNode(text) { return { textContent: text }; },
+    createElementNS(ns, tag) { return makeFakeEl(tag); },
     getElementById(id) { return elements.get(id) || null; },
     querySelector(sel) {
       return sel === '[data-view="settings"]' ? doc.settingsNav : null;
@@ -963,7 +964,7 @@ describe('desktop update message', () => {
     expect(card.className).toContain('updater-card--error');
     expect(fakeText(card)).toContain('The usual causes are ruled out. Reporting this helps us find the real one.');
     expect(fakeByClass(card, 'updater-check--ok')).toHaveLength(1);
-    expect(fakeByClass(card, 'updater-check-icon')[0].textContent).toBe('✓');
+    expect(fakeByClass(card, 'updater-check-icon')[0].children[0].tag).toBe('svg');
 
     helpers._renderUpdaterCard({
       ...errorBase,
@@ -976,7 +977,7 @@ describe('desktop update message', () => {
     });
     card = doc.getElementById('updater-card');
     expect(fakeByClass(card, 'updater-check--bad')).toHaveLength(1);
-    expect(fakeByClass(card, 'updater-check-icon')[0].textContent).toBe('✕');
+    expect(fakeByClass(card, 'updater-check-icon')[0].children[0].tag).toBe('svg');
     expect(fakeText(card)).toContain('Not enough free space');
     expect(fakeByClass(card, 'updater-check-hint')[0].textContent).toBe('Free up space, then try again.');
     expect(fakeText(card)).not.toContain('The usual causes are ruled out');
@@ -1068,7 +1069,7 @@ describe('desktop update message', () => {
     expect(fakeByClass(card, 'updater-card-title')[0].textContent).toBe('Move the app to your Applications folder');
     expect(fakeByClass(card, 'updater-card-meta')[0].textContent).toBe('Updates can only be installed from Applications.');
     expect(fakeByClass(card, 'updater-check--bad')).toHaveLength(1);
-    expect(fakeByClass(card, 'updater-check-icon')[0].textContent).toBe('✕');
+    expect(fakeByClass(card, 'updater-check-icon')[0].children[0].tag).toBe('svg');
     expect(fakeByClass(card, 'updater-check-hint')[0].textContent).toBe('Move music-dl.app to Applications, then check again.');
     const buttons = walkFake(card).filter(e => e.tag === 'button');
     expect(buttons.map(b => b.textContent)).toEqual(['Not now']);

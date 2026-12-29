@@ -247,7 +247,7 @@ class TestAppJsFeatureMarkers:
         assert ".album-search-badges" in css
         assert ".album-search-badge" in css
         badge_rule = css.split(".album-search-badge {")[1].split("}")[0]
-        assert "background: var(--glass)" in badge_rule
+        assert "background: var(--bg-elevated)" in badge_rule
         assert ".album-search-filters .pill:focus-visible" in css
         assert "outline:" in css.split(
             ".album-search-filters .pill:focus-visible"
@@ -265,7 +265,7 @@ class TestAppJsFeatureMarkers:
         row = _css_rule_bodies(css, ".filter-pills")
         assert row, ".filter-pills rule is missing"
         assert any(
-            "padding: 8px 2px 0" in body and "align-items: center" in body
+            "padding: 8px 4px 0" in body and "align-items: center" in body
             for body in row
         ), "top padding must keep 36px chips off the focused search rail"
 
@@ -682,7 +682,7 @@ def check_track_actions_spacing(css: str) -> list[str]:
 
 
 def check_pill_centering(css: str) -> list[str]:
-    """MISTAKES L957: flex-centered .pill; filter-pills top padding 8px 2px 0."""
+    """MISTAKES L957: flex-centered .pill; filter-pills top padding 8px 4px 0 (4px grid)."""
     violations: list[str] = []
     pills = _css_rule_bodies(css, ".pill")
     if not pills:
@@ -702,12 +702,12 @@ def check_pill_centering(css: str) -> list[str]:
     if not rows:
         violations.append(".filter-pills rule missing")
     elif not any(
-        _declarations(body).get("padding") == "8px 2px 0"
+        _declarations(body).get("padding") == "8px 4px 0"
         and _declarations(body).get("align-items") == "center"
         for body in rows
     ):
         violations.append(
-            ".filter-pills must keep padding: 8px 2px 0 and align-items: center"
+            ".filter-pills must keep padding: 8px 4px 0 and align-items: center"
         )
 
     for body in _css_rule_bodies(css, ".pill.active"):
@@ -862,7 +862,7 @@ class TestCssContractCheckers:
             ".pill { display: flex; align-items: center; justify-content: center; "
             "padding: 6px 18px; min-height: 36px; }\n"
             ".pill.active { color: var(--accent); background: var(--accent-dim); }\n"
-            ".filter-pills { padding: 8px 2px 0; align-items: center; }\n"
+            ".filter-pills { padding: 8px 4px 0; align-items: center; }\n"
             ".album-search-filters .pill { min-height: 28px; }\n"
         )
         assert check_pill_centering(good) == []
@@ -873,7 +873,7 @@ class TestCssContractCheckers:
             )
         ), "checker must reject an uncentered .pill"
         assert check_pill_centering(
-            good.replace("padding: 8px 2px 0", "padding: 0 2px")
+            good.replace("padding: 8px 4px 0", "padding: 0 2px")
         ), "checker must reject missing filter-pills top padding"
         assert check_pill_centering(
             good.replace(
