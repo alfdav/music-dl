@@ -318,12 +318,9 @@ def _rows_to_tracks(rows: list[dict]) -> list[dict]:
             check_indexes.append(index)
             check_paths.append(path)
     if check_paths:
-        if len(check_paths) > 1:
-            from tidal_dl.helper.library_scanner import parallel_storage_probe
+        from tidal_dl.helper.library_scanner import parallel_storage_probe
 
-            results = parallel_storage_probe(readable_audio_file, check_paths)
-        else:
-            results = [readable_audio_file(check_paths[0])]
+        results = parallel_storage_probe(readable_audio_file, check_paths)
         for index, result in zip(check_indexes, results):
             flags[index] = result
     return [
