@@ -14,6 +14,12 @@ from pathlib import Path
 from mutagen import File as MutagenFile
 
 from tidal_dl.config import Settings
+from tidal_dl.constants import (
+    NAS_HEARTBEAT_DEFAULT_SEC,
+    NAS_HEARTBEAT_MAX_SEC,
+    NAS_HEARTBEAT_MIN_SEC,
+    clamp_nas_heartbeat_interval,
+)
 from tidal_dl.helper import release_enrichment
 from tidal_dl.helper.library_db import LibraryDB
 from tidal_dl.helper.library_db.utils import (
@@ -160,9 +166,11 @@ _METADATA_READ_WORKERS = 8
 
 def _read_file_metadata(
     file_path: Path, scan_dirs: list[Path], allowed_dirs: list[str]
-) -> tuple[dict | None, bool, dict, str | None]:
+) -> tuple[dict | None, bool, dict, tuple[str, str] | None]:
     """Read tags, art presence, and file identity for one path (thread-safe)."""
     try:
+        if not file_path.is_file():
+            return None, False, {}, ("skip", "NotFound")
         meta = _read_metadata(file_path, scan_dirs)
         art_available = _meta_art(meta, file_path)
         identity_fields = _file_identity_fields(file_path, allowed_dirs=allowed_dirs)
@@ -602,17 +610,13 @@ def _migrate_volume_prefixes(db: LibraryDB, scan_dirs: list[Path]) -> None:
         logger.info("Volume prefix migration complete — %d paths updated", count)
 
 
-from tidal_dl.constants import (
-    NAS_HEARTBEAT_DEFAULT_SEC as _NAS_HEARTBEAT_DEFAULT_SEC,
-    NAS_HEARTBEAT_MAX_SEC as _NAS_HEARTBEAT_MAX_SEC,
-    NAS_HEARTBEAT_MIN_SEC as _NAS_HEARTBEAT_MIN_SEC,
-)
 _nas_heartbeat_last: dict[str, bool] = {}
 
 
 def nas_heartbeat_once() -> dict[str, bool]:
     """Touch each music root so SMB sessions stay active; heal when one returns."""
     statuses: dict[str, bool] = {}
+    reconnected = False
     for root in _configured_music_paths():
         key = str(root)
         try:
@@ -621,12 +625,14 @@ def nas_heartbeat_once() -> dict[str, bool]:
             online = False
         previous = _nas_heartbeat_last.get(key)
         if previous is False and online:
-            try:
-                default_index.request_heal(force=True)
-            except Exception:  # noqa: BLE001, S110
-                pass
+            reconnected = True
         _nas_heartbeat_last[key] = online
         statuses[key] = online
+    if reconnected:
+        try:
+            default_index.request_heal(force=True)
+        except Exception:  # noqa: BLE001, S110
+            pass
     return statuses
 
 
@@ -634,10 +640,12 @@ def _nas_heartbeat_config() -> tuple[bool, int]:
     try:
         data = Settings().data
         enabled = bool(getattr(data, "nas_heartbeat_enabled", True))
-        interval = int(getattr(data, "nas_heartbeat_interval_sec", _NAS_HEARTBEAT_DEFAULT_SEC) or _NAS_HEARTBEAT_DEFAULT_SEC)
+        interval = clamp_nas_heartbeat_interval(
+            getattr(data, "nas_heartbeat_interval_sec", NAS_HEARTBEAT_DEFAULT_SEC)
+        )
     except Exception:  # noqa: BLE001
-        enabled, interval = True, _NAS_HEARTBEAT_DEFAULT_SEC
-    return enabled, max(_NAS_HEARTBEAT_MIN_SEC, min(_NAS_HEARTBEAT_MAX_SEC, interval))
+        enabled, interval = True, NAS_HEARTBEAT_DEFAULT_SEC
+    return enabled, interval
 
 
 def run_nas_heartbeat(stop_event: threading.Event) -> None:
@@ -654,7 +662,7 @@ def run_nas_heartbeat(stop_event: threading.Event) -> None:
         if not enabled:
             delay = 30.0
         elif failed or (statuses and not all(statuses.values())):
-            delay = float(min(interval, _NAS_HEARTBEAT_MIN_SEC))
+            delay = float(min(interval, NAS_HEARTBEAT_MIN_SEC))
         else:
             delay = float(interval)
         if stop_event.wait(delay):
@@ -784,7 +792,7 @@ class LibraryIndex:
                     lambda row: _read_file_metadata(Path(row["path"]), scan_dirs, allowed_dirs),
                     chunk,
                 ))
-                for row, (meta, _art, identity_fields, err) in zip(chunk, results):
+                for row, (meta, art_available, identity_fields, err) in zip(chunk, results):
                     if err or (meta is None and not identity_fields):
                         continue
                     if meta:
@@ -815,6 +823,7 @@ class LibraryIndex:
                             "metadata_source": meta.get("metadata_source"),
                             "audio_digest": meta.get("audio_digest"),
                             "audio_digest_kind": meta.get("audio_digest_kind"),
+                            "art_available": art_available,
                             **identity_fields,
                         })
                     else:

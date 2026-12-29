@@ -4455,6 +4455,7 @@ async function loadLibrary(resultsArea, offset = 0) {
 
     return tracks.length;
   } catch (err) {
+    if (reqId !== _libRequestId) return 0;
     while (resultsArea.firstChild) resultsArea.removeChild(resultsArea.firstChild);
     resultsArea.appendChild(h('div', { className: 'empty-state' },
       textEl('div', 'Can\'t reach your library', 'empty-state-title'),
@@ -4598,6 +4599,7 @@ async function loadLibraryArtistGrouped(resultsArea, query, offset = 0) {
       resultsArea.scrollTop = 0;
     });
   } catch (err) {
+    if (reqId !== _libRequestId) return;
     while (resultsArea.firstChild) resultsArea.removeChild(resultsArea.firstChild);
     resultsArea.appendChild(h('div', { className: 'empty-state' },
       textEl('div', 'Could not load library', 'empty-state-title'),

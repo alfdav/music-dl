@@ -306,7 +306,7 @@ def _rows_to_tracks(rows: list[dict]) -> list[dict]:
         path = row.get("path") or ""
         layout_candidate = artist_album_layout_candidate(path) is not None
         trusted = (
-            row.get("file_size") is not None
+            (row.get("file_size") or 0) > 0
             and row.get("missing_since") is None
             and not layout_candidate
         )
