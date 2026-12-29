@@ -118,6 +118,10 @@ ALBUM_ORDER_CASE_SQL = (
     "CASE WHEN album IS NULL OR trim(album) = '' "
     "OR lower(trim(album)) = 'unknown album' THEN 1 ELSE 0 END"
 )
+TITLE_ORDER_CASE_SQL = (
+    "CASE WHEN title IS NULL OR trim(title) = '' "
+    "OR lower(trim(title)) = 'unknown title' THEN 1 ELSE 0 END"
+)
 
 
 _LOSSY_CODECS = frozenset({"aac", "mp3", "ogg", "opus", "vorbis"})

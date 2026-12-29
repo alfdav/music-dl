@@ -4389,6 +4389,28 @@ async function triggerScan(btn, resultsArea, rescan) {
   }, 2000);
 }
 
+function _renderLibraryPager(resultsArea, offset, limit, total, onPage) {
+  const old = resultsArea.querySelector('.library-pager');
+  if (old) old.remove();
+  if (total <= limit) return;
+  const page = Math.floor(offset / limit) + 1;
+  const pages = Math.max(1, Math.ceil(total / limit));
+  const pager = h('div', { className: 'library-pager' });
+  const prev = textEl('button', 'Previous', 'pill');
+  prev.type = 'button';
+  prev.disabled = page <= 1;
+  prev.addEventListener('click', () => onPage(page - 1));
+  const label = textEl('span', 'Page ' + page + ' of ' + pages, 'library-pager-label');
+  const next = textEl('button', 'Next', 'pill');
+  next.type = 'button';
+  next.disabled = page >= pages;
+  next.addEventListener('click', () => onPage(page + 1));
+  pager.appendChild(prev);
+  pager.appendChild(label);
+  pager.appendChild(next);
+  resultsArea.appendChild(pager);
+}
+
 async function loadLibrary(resultsArea, append) {
   const reqId = ++_libRequestId;
   try {
@@ -4399,55 +4421,34 @@ async function loadLibrary(resultsArea, append) {
     const tracks = data.tracks || [];
     libraryTotal = data.total || 0;
 
-    if (!append) {
-      while (resultsArea.firstChild) resultsArea.removeChild(resultsArea.firstChild);
-
-      resultsArea.appendChild(h('div', { className: 'results-header' },
-        textEl('div', 'Library', 'results-title'),
-        textEl('div', libraryTotal + ' tracks', 'results-count')
+    while (resultsArea.firstChild) resultsArea.removeChild(resultsArea.firstChild);
+    resultsArea.appendChild(h('div', { className: 'results-header' },
+      textEl('div', 'Library', 'results-title'),
+      textEl('div', libraryTotal + ' tracks', 'results-count')
+    ));
+    if (tracks.length === 0) {
+      const emptyTitle = libraryQuery ? 'Nothing for "' + libraryQuery + '"' : 'No music here yet';
+      const emptySub = libraryQuery ? 'Try different words or check the spelling.' : 'Hit Sync Library in the sidebar to bring in your collection.';
+      resultsArea.appendChild(h('div', { className: 'empty-state' },
+        svgIcon(ICONS.music),
+        textEl('div', emptyTitle, 'empty-state-title'),
+        textEl('div', emptySub, 'empty-state-sub')
       ));
-      if (tracks.length === 0) {
-        const emptyTitle = libraryQuery ? 'Nothing for "' + libraryQuery + '"' : 'No music here yet';
-        const emptySub = libraryQuery ? 'Try different words or check the spelling.' : 'Hit Sync Library in the sidebar to bring in your collection.';
-        resultsArea.appendChild(h('div', { className: 'empty-state' },
-          svgIcon(ICONS.music),
-          textEl('div', emptyTitle, 'empty-state-title'),
-          textEl('div', emptySub, 'empty-state-sub')
-        ));
-        return 0;
-      }
-
-      resultsArea.appendChild(renderTrackHeader());
-
-      const trackList = h('div', { className: 'tracks', id: 'library-tracks' });
-      resultsArea.appendChild(trackList);
+      return 0;
     }
 
-    const trackList = document.getElementById('library-tracks') ||
-      resultsArea.querySelector('.tracks');
-
+    resultsArea.appendChild(renderTrackHeader());
+    const trackList = h('div', { className: 'tracks', id: 'library-tracks' });
+    resultsArea.appendChild(trackList);
     tracks.forEach((track, i) => {
       track.local_path = track.path;
       trackList.appendChild(renderTrackRow(track, libraryOffset + i + 1, tracks));
     });
-
-    // Remove old load-more button
-    const oldBtn = resultsArea.querySelector('.load-more');
-    if (oldBtn) oldBtn.remove();
-
-    // Show load-more if there are more tracks
-    if (libraryOffset + tracks.length < libraryTotal) {
-      const loadMore = h('button', {
-        className: 'load-more pill active',
-        onClick: () => {
-          libraryOffset += LIBRARY_PAGE_SIZE;
-          loadLibrary(resultsArea, true);
-        },
-      });
-      loadMore.textContent = 'Load more (' +
-        (libraryTotal - libraryOffset - tracks.length) + ' remaining)';
-      resultsArea.appendChild(loadMore);
-    }
+    _renderLibraryPager(resultsArea, libraryOffset, LIBRARY_PAGE_SIZE, libraryTotal, (page) => {
+      libraryOffset = (page - 1) * LIBRARY_PAGE_SIZE;
+      loadLibrary(resultsArea, false);
+      resultsArea.scrollIntoView({ block: 'start' });
+    });
 
     return tracks.length;
   } catch (err) {
@@ -4604,26 +4605,22 @@ function _groupArtistTracks(tracks) {
 async function loadLibraryArtistGrouped(resultsArea, query, append) {
   const reqId = ++_libRequestId;
   if (!append) {
-    libraryOffset = 0;
-    libraryArtistTracks = [];
     while (resultsArea.firstChild) resultsArea.removeChild(resultsArea.firstChild);
     resultsArea.appendChild(h('div', { className: 'skeleton-row' }));
   }
 
   try {
-    // Keep first paint page-sized; rendering many track rows synchronously makes navigation feel stuck.
     const data = await api('/library?sort=artist&limit=' + LIBRARY_PAGE_SIZE + '&offset=' + libraryOffset +
       (query ? '&q=' + encodeURIComponent(query) : ''));
     if (reqId !== _libRequestId) return;
-    const pageTracks = data.tracks || [];
-    libraryArtistTracks = append ? libraryArtistTracks.concat(pageTracks) : pageTracks;
-    const tracks = libraryArtistTracks;
+    const tracks = data.tracks || [];
+    const totalTracks = data.total || 0;
 
     while (resultsArea.firstChild) resultsArea.removeChild(resultsArea.firstChild);
-
+    const countText = totalTracks.toLocaleString() + ' tracks';
     resultsArea.appendChild(h('div', { className: 'results-header' },
       textEl('div', 'Artists', 'results-title'),
-      textEl('div', (data.total || 0) + ' tracks', 'results-count')
+      textEl('div', countText, 'results-count')
     ));
 
     if (tracks.length === 0) {
@@ -4638,31 +4635,14 @@ async function loadLibraryArtistGrouped(resultsArea, query, append) {
     }
 
     const groups = _groupArtistTracks(tracks);
-
-    // Update header with artist count
-    const totalTracks = data.total || 0;
-    const countEl = resultsArea.querySelector('.results-count');
-    if (countEl) {
-      if (tracks.length < totalTracks) {
-        countEl.textContent = tracks.length.toLocaleString() + ' of ' + totalTracks.toLocaleString() + ' tracks';
-      } else {
-        countEl.textContent = groups.length + (groups.length === 1 ? ' artist' : ' artists') + ' \u00b7 ' + totalTracks.toLocaleString() + ' tracks';
-      }
-    }
-
     const wrapper = h('div', { className: 'library-artist-groups' });
     wrapper.appendChild(renderTrackHeader());
-
-    let globalNum = 0;
+    let globalNum = libraryOffset;
     groups.forEach(g => {
-      // Artist header
-      const header = h('div', { className: 'artist-group-header' },
+      wrapper.appendChild(h('div', { className: 'artist-group-header' },
         textEl('div', g.artist, 'artist-group-name'),
         textEl('div', g.tracks.length + ' track' + (g.tracks.length !== 1 ? 's' : ''), 'artist-group-count')
-      );
-      wrapper.appendChild(header);
-
-      // Track list for this group
+      ));
       const trackList = h('div', { className: 'tracks' });
       g.tracks.forEach(t => {
         globalNum++;
@@ -4670,22 +4650,12 @@ async function loadLibraryArtistGrouped(resultsArea, query, append) {
       });
       wrapper.appendChild(trackList);
     });
-
     resultsArea.appendChild(wrapper);
-
-    // If there are more tracks beyond what we fetched, show load-more
-    if (tracks.length < (data.total || 0)) {
-      const loadMore = h('button', {
-        className: 'load-more pill active',
-      });
-      loadMore.textContent = 'Load more (' + ((data.total || 0) - tracks.length) + ' remaining)';
-      loadMore.addEventListener('click', () => {
-        loadMore.disabled = true;
-        libraryOffset = tracks.length;
-        loadLibraryArtistGrouped(resultsArea, query, true);
-      });
-      resultsArea.appendChild(loadMore);
-    }
+    _renderLibraryPager(resultsArea, libraryOffset, LIBRARY_PAGE_SIZE, totalTracks, (page) => {
+      libraryOffset = (page - 1) * LIBRARY_PAGE_SIZE;
+      loadLibraryArtistGrouped(resultsArea, query, false);
+      resultsArea.scrollIntoView({ block: 'start' });
+    });
   } catch (err) {
     while (resultsArea.firstChild) resultsArea.removeChild(resultsArea.firstChild);
     resultsArea.appendChild(h('div', { className: 'empty-state' },

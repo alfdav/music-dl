@@ -950,10 +950,37 @@ def extract_release_metadata(easy_tags: object, raw_tags: object) -> dict:
     }
 
 
-def art_available_from_audio(file_path: pathlib.Path, audio: Any) -> bool:
-    """Return whether *audio* (a Mutagen parse of *file_path*) or a sibling file has cover art."""
+_COVER_DIR_CACHE: dict[str, tuple[float, bool]] = {}
+_COVER_DIR_CACHE_LOCK = threading.Lock()
+_COVER_DIR_CACHE_TTL_SEC = 30.0
+_COVER_DIR_CACHE_MAX = 4096
+
+
+def _sibling_cover_available(parent: pathlib.Path) -> bool:
+    """One directory listing per album instead of eight cover-name stats per track."""
     from tidal_dl.helper.release_gallery import COVER_NAMES
 
+    key = str(parent)
+    now = time.monotonic()
+    with _COVER_DIR_CACHE_LOCK:
+        hit = _COVER_DIR_CACHE.get(key)
+        if hit is not None and now - hit[0] < _COVER_DIR_CACHE_TTL_SEC:
+            return hit[1]
+    found = False
+    try:
+        names = {entry.name for entry in os.scandir(parent) if entry.is_file()}
+        found = any(name in names for name in COVER_NAMES)
+    except OSError:
+        found = False
+    with _COVER_DIR_CACHE_LOCK:
+        if len(_COVER_DIR_CACHE) >= _COVER_DIR_CACHE_MAX:
+            _COVER_DIR_CACHE.clear()
+        _COVER_DIR_CACHE[key] = (now, found)
+    return found
+
+
+def art_available_from_audio(file_path: pathlib.Path, audio: Any) -> bool:
+    """Return whether *audio* (a Mutagen parse of *file_path*) or a sibling file has cover art."""
     try:
         if audio is not None:
             if hasattr(audio, "pictures") and audio.pictures:
@@ -965,7 +992,7 @@ def art_available_from_audio(file_path: pathlib.Path, audio: Any) -> bool:
                 return True
     except Exception:  # noqa: BLE001, S110
         pass
-    return any((file_path.parent / name).is_file() for name in COVER_NAMES)
+    return _sibling_cover_available(file_path.parent)
 
 
 def read_metadata(file_path: pathlib.Path, scan_dirs: list[pathlib.Path] | None = None) -> dict | None:

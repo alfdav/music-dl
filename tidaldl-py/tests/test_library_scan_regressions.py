@@ -631,3 +631,29 @@ def test_rescan_re_reads_rows_that_had_no_stored_identity(library_scan_env, monk
 
     assert lib._scan_progress["phase"] == "done", lib._scan_progress
     assert [Path(path).name for path in reads] == ["01 Song.wav"]
+
+
+def test_reconcile_repairs_placeholder_rows_without_full_scan(library_scan_env, monkeypatch):
+    """Opening Library heals blank metadata rows through reconcile, not a full scan."""
+    import sqlite3
+
+    lib, root, tmp_path = library_scan_env
+    track = root / "Artist" / "Album" / "01 Song.wav"
+    write_wav(track, 200)
+    lib._scan_running = True
+    lib._background_scan(False)
+
+    conn = sqlite3.connect(tmp_path / "library.db")
+    with conn:
+        conn.execute(
+            "UPDATE scanned"
+            " SET metadata_complete = 0, artist = '', title = '', album = '', status = 'needs_isrc'"
+        )
+    conn.close()
+
+    lib.run_heal_blocking(force=True)
+
+    conn = sqlite3.connect(tmp_path / "library.db")
+    row = conn.execute("SELECT artist, title, album, metadata_complete FROM scanned").fetchone()
+    conn.close()
+    assert row == ("Artist", "01 Song", "Album", 1)

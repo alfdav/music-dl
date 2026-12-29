@@ -409,7 +409,11 @@ class ScannedMixin:
                 "COALESCE(disc_number, 0) ASC, COALESCE(track_number, 0) ASC, "
                 "title COLLATE NOCASE ASC, path ASC"
             ),
-            "title": "title COLLATE NOCASE ASC",
+            "title": (
+                f"{TITLE_ORDER_CASE_SQL} ASC, title COLLATE NOCASE ASC, "
+                f"{unknown_artist_last}, artist COLLATE NOCASE ASC, "
+                f"{unknown_album_last}, album COLLATE NOCASE ASC, path ASC"
+            ),
             "recent": "scanned_at DESC",
             "plays": "play_count DESC, last_played DESC",
             "random": "RANDOM()",
@@ -439,8 +443,13 @@ class ScannedMixin:
             params,
         ).fetchone()[0]
 
+        index_name = (
+            "idx_scanned_visible_title_order"
+            if sort == "title"
+            else "idx_scanned_visible_artist_order"
+        )
         rows = self._conn.execute(
-            "SELECT * FROM scanned INDEXED BY idx_scanned_visible_artist_order "
+            f"SELECT * FROM scanned INDEXED BY {index_name} "
             f"WHERE {where} "
             f"ORDER BY {order} LIMIT ? OFFSET ?",
             params + [limit, offset],

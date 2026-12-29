@@ -867,6 +867,19 @@ body {
   margin: 20px auto;
 }
 
+.library-pager {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  margin: 20px auto;
+}
+
+.library-pager-label {
+  font-size: 13px;
+  color: var(--text-muted);
+}
+
 /* ---- RESULTS ---- */
 .results {
   flex: 1;

@@ -154,26 +154,22 @@ def _flush_scan_records(db: LibraryDB, records: list[dict]) -> None:
     records.clear()
 
 
-_WAVEFORM_WORKERS = 4
-_WAVEFORM_BATCH = 50
-_UNSET = object()
+_METADATA_READ_WORKERS = 8
 
 
-def _extract_waveform_json(paths: list[Path]) -> dict[Path, tuple[str, str] | None]:
-    """Extract (display, hires) waveform JSON for *paths* with bounded parallel ffmpeg."""
-    from tidal_dl.helper.waveform import extract_both, peaks_to_json
-
-    def extract(path: Path) -> tuple[str, str] | None:
-        both = extract_both(path)
-        if not both:
-            return None
-        return peaks_to_json(both[0]), peaks_to_json(both[1])
-
-    if len(paths) <= 1:
-        return {path: extract(path) for path in paths}
-    workers = min(_WAVEFORM_WORKERS, len(paths))
-    with ThreadPoolExecutor(max_workers=workers) as pool:
-        return dict(zip(paths, pool.map(extract, paths)))
+def _read_file_metadata(
+    file_path: Path, scan_dirs: list[Path], allowed_dirs: list[str]
+) -> tuple[dict | None, bool, dict, str | None]:
+    """Read tags, art presence, and file identity for one path (thread-safe)."""
+    try:
+        meta = _read_metadata(file_path, scan_dirs)
+        art_available = _meta_art(meta, file_path)
+        identity_fields = _file_identity_fields(file_path, allowed_dirs=allowed_dirs)
+        return meta, art_available, identity_fields, None
+    except OSError:
+        return None, False, {}, "io"
+    except (OverflowError, ValueError):
+        return None, False, {}, "skip"
 
 
 def _scan_directories() -> list[Path]:
@@ -261,7 +257,6 @@ def _index_reconciled_file(
     file_path: Path,
     identity,
     meta: dict | None,
-    waveform=_UNSET,
 ) -> None:
     if meta is None:
         db.record(
@@ -276,12 +271,6 @@ def _index_reconciled_file(
             file_device=sqlite_int64(identity.device),
         )
         return
-    waveform_json = None
-    hires_json = None
-    if waveform is _UNSET:
-        waveform = _extract_waveform_json([file_path])[file_path]
-    if waveform:
-        waveform_json, hires_json = waveform
     db.record(
         str(file_path),
         status="tagged" if meta.get("isrc") else "needs_isrc",
@@ -309,8 +298,6 @@ def _index_reconciled_file(
         metadata_source=meta.get("metadata_source"),
         audio_digest=meta.get("audio_digest"),
         audio_digest_kind=meta.get("audio_digest_kind"),
-        waveform=waveform_json,
-        waveform_hires=hires_json,
         art_available=_meta_art(meta, file_path),
         file_size=identity.size,
         file_mtime=identity.mtime,
@@ -322,24 +309,17 @@ def _index_reconciled_file(
 def _path_reconciler(db: LibraryDB, scan_dirs: list[Path]):
     from tidal_dl.helper.library_reconcile import PathReconciler
 
-    waveforms: dict[Path, tuple[str, str] | None] = {}
-
     def read_metadata_for(file_path: Path) -> dict | None:
         return _read_metadata(file_path, scan_dirs)
 
-    def prefetch_index(paths: list[Path]) -> None:
-        waveforms.clear()
-        waveforms.update(_extract_waveform_json(paths))
-
     def index_file(file_path: Path, identity, meta: dict | None) -> None:
-        _index_reconciled_file(db, file_path, identity, meta, waveforms.pop(file_path, _UNSET))
+        _index_reconciled_file(db, file_path, identity, meta)
 
     return PathReconciler(
         db,
         scan_dirs,
         read_metadata=read_metadata_for,
         index_file=index_file,
-        prefetch_index=prefetch_index,
     )
 
 
@@ -700,7 +680,9 @@ class LibraryIndex:
         invalidate_library_db()
         release_enrichment.schedule_album_enrichment()
 
-    def _reconcile_library_rows(self, db: LibraryDB, *, scan_dirs: list[Path]) -> int:
+    def _reconcile_library_rows(
+        self, db: LibraryDB, *, scan_dirs: list[Path], on_progress=None
+    ) -> int:
         """Resolve leftover placeholder rows. Complete tagged rows stay untouched."""
         db.stamp_complete_identity_rows()
         worklist = db.metadata_repair_worklist()
@@ -712,18 +694,18 @@ class LibraryIndex:
             if not path_has_skipped_scan_dir(row["path"])
         ]
         total = len(eligible)
+        report = on_progress or self._update_scan_progress
         if total:
-            self._update_scan_progress(phase="repairing", scanned=0, total=total, done=False)
+            report(phase="repairing", scanned=0, total=total, done=False)
         allowed_dirs = [str(directory) for directory in scan_dirs]
-        for row in eligible:
-            try:
-                file_path = Path(row["path"])
-                if not file_path.is_file():
-                    continue
-                meta = _read_metadata(file_path, scan_dirs)
-                identity_fields = _file_identity_fields(file_path, allowed_dirs=allowed_dirs)
-            except (OSError, OverflowError, ValueError) as exc:
-                logger.warning("Skipping file: %s", type(exc).__name__)
+        workers = min(_METADATA_READ_WORKERS, max(1, total))
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            results = list(pool.map(
+                lambda row: _read_file_metadata(Path(row["path"]), scan_dirs, allowed_dirs),
+                eligible,
+            ))
+        for row, (meta, _art, identity_fields, err) in zip(eligible, results):
+            if err or (meta is None and not identity_fields):
                 continue
             if meta:
                 pending.append({
@@ -764,7 +746,7 @@ class LibraryIndex:
                     **identity_fields,
                 })
             repaired += 1
-            self._update_scan_progress(phase="repairing", scanned=repaired, total=total, done=False)
+            report(phase="repairing", scanned=repaired, total=total, done=False)
             if len(pending) >= 50:
                 _flush_scan_records(db, pending)
         _flush_scan_records(db, pending)
@@ -791,6 +773,17 @@ class LibraryIndex:
                 db, scan_dirs, on_progress=self._update_reconcile_progress
             )
             unreadable_roots = _unreadable_roots(scan_dirs, result.skipped_dirs)
+            repaired = 0
+            if not unreadable_roots:
+                repaired = self._reconcile_library_rows(
+                    db,
+                    scan_dirs=scan_dirs,
+                    on_progress=lambda **kw: self._update_reconcile_progress(
+                        phase=kw.get("phase", "repairing"),
+                        scanned=kw.get("scanned", 0),
+                        total=kw.get("total", 0),
+                    ),
+                )
             if not result.unchanged:
                 dropped = drop_skipped_scan_paths(db)
                 if dropped:
@@ -800,7 +793,7 @@ class LibraryIndex:
             if not unreadable_roots:
                 _record_completion(db, "last_reconcile_at")
             remember_playback_migrations(result.migrations)
-            if not result.unchanged:
+            if not result.unchanged or repaired:
                 self._finish_album_scan(db)
                 db = None
             else:
@@ -968,84 +961,75 @@ class LibraryIndex:
             )
             allowed = [str(directory) for directory in scan_dirs]
             path_list = list(new_paths)
-            for offset in range(0, len(path_list), _WAVEFORM_BATCH):
-                batch = path_list[offset:offset + _WAVEFORM_BATCH]
-                prepared: list[tuple] = []
-                for path_str in batch:
-                    listed = on_disk_by_key.get(path_str, path_str)
-                    try:
-                        file_path = Path(listed)
-                        meta = _read_metadata(file_path, scan_dirs)
-                        art_available = _meta_art(meta, file_path)
-                        identity_fields = _file_identity_fields(file_path, allowed_dirs=allowed)
-                    except OSError as exc:
-                        logger.warning("Skipping file: %s", type(exc).__name__)
-                        io_error_dirs.add(canon_path(str(Path(listed).parent)))
-                        continue
-                    except (OverflowError, ValueError) as exc:
-                        logger.warning("Skipping file: %s", type(exc).__name__)
-                        continue
-                    prepared.append((listed, file_path, art_available, meta, identity_fields))
-                waveforms = _extract_waveform_json([
-                    file_path for _listed, file_path, _art, meta, _fields in prepared if meta
-                ])
-                for listed, file_path, art_available, meta, identity_fields in prepared:
-                    if meta:
-                        waveform_json = None
-                        hires_json = None
-                        both = waveforms.get(file_path)
-                        if both:
-                            waveform_json, hires_json = both
-                        pending.append({
-                            "path": listed,
-                            "status": "tagged" if meta["isrc"] else "needs_isrc",
-                            "isrc": meta["isrc"] or None,
-                            "artist": meta["artist"],
-                            "title": meta["name"],
-                            "album": meta["album"],
-                            "album_artist": meta.get("album_artist"),
-                            "release_date": meta.get("release_date"),
-                            "track_number": meta.get("track_number"),
-                            "track_total": meta.get("track_total"),
-                            "disc_number": meta.get("disc_number"),
-                            "disc_total": meta.get("disc_total"),
-                            "musicbrainz_release_id": meta.get("musicbrainz_release_id"),
-                            "musicbrainz_release_group_id": meta.get("musicbrainz_release_group_id"),
-                            "provider_namespace": meta.get("provider_namespace"),
-                            "provider_album_id": meta.get("provider_album_id"),
-                            "barcode": meta.get("barcode"),
-                            "duration": meta["duration"],
-                            "genre": meta.get("genre"),
-                            "quality": meta["quality"],
-                            "fmt": meta["format"],
-                            "codec": meta["codec"],
-                            "metadata_complete": True,
-                            "metadata_source": meta.get("metadata_source"),
-                            "audio_digest": meta.get("audio_digest"),
-                            "audio_digest_kind": meta.get("audio_digest_kind"),
-                            "waveform": waveform_json,
-                            "waveform_hires": hires_json,
-                            "art_available": art_available,
-                            **identity_fields,
-                        })
-                    else:
-                        pending.append({
-                            "path": listed,
-                            "status": "unreadable",
-                            "art_available": art_available,
-                            "codec": "unknown",
-                            "metadata_complete": True,
-                            **identity_fields,
-                        })
-                    indexed += 1
-                    if len(pending) >= 50:
-                        _flush_scan_records(db, pending)
-                    self._update_scan_progress(
-                        phase="indexing",
-                        scanned=indexed,
-                        total=len(new_paths),
-                        done=False,
-                    )
+            workers = min(_METADATA_READ_WORKERS, max(1, len(path_list)))
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                for offset in range(0, len(path_list), 100):
+                    batch = path_list[offset:offset + 100]
+                    listed_batch = [on_disk_by_key.get(path_str, path_str) for path_str in batch]
+                    results = list(pool.map(
+                        lambda listed: _read_file_metadata(Path(listed), scan_dirs, allowed),
+                        listed_batch,
+                    ))
+                    prepared: list[tuple] = []
+                    for listed, (meta, art_available, identity_fields, err) in zip(listed_batch, results):
+                        if err == "io":
+                            logger.warning("Skipping file: %s", "OSError")
+                            io_error_dirs.add(canon_path(str(Path(listed).parent)))
+                            continue
+                        if err:
+                            logger.warning("Skipping file: %s", "ValueError")
+                            continue
+                        prepared.append((listed, Path(listed), art_available, meta, identity_fields))
+                    for listed, file_path, art_available, meta, identity_fields in prepared:
+                        if meta:
+                            pending.append({
+                                "path": listed,
+                                "status": "tagged" if meta["isrc"] else "needs_isrc",
+                                "isrc": meta["isrc"] or None,
+                                "artist": meta["artist"],
+                                "title": meta["name"],
+                                "album": meta["album"],
+                                "album_artist": meta.get("album_artist"),
+                                "release_date": meta.get("release_date"),
+                                "track_number": meta.get("track_number"),
+                                "track_total": meta.get("track_total"),
+                                "disc_number": meta.get("disc_number"),
+                                "disc_total": meta.get("disc_total"),
+                                "musicbrainz_release_id": meta.get("musicbrainz_release_id"),
+                                "musicbrainz_release_group_id": meta.get("musicbrainz_release_group_id"),
+                                "provider_namespace": meta.get("provider_namespace"),
+                                "provider_album_id": meta.get("provider_album_id"),
+                                "barcode": meta.get("barcode"),
+                                "duration": meta["duration"],
+                                "genre": meta.get("genre"),
+                                "quality": meta["quality"],
+                                "fmt": meta["format"],
+                                "codec": meta["codec"],
+                                "metadata_complete": True,
+                                "metadata_source": meta.get("metadata_source"),
+                                "audio_digest": meta.get("audio_digest"),
+                                "audio_digest_kind": meta.get("audio_digest_kind"),
+                                "art_available": art_available,
+                                **identity_fields,
+                            })
+                        else:
+                            pending.append({
+                                "path": listed,
+                                "status": "unreadable",
+                                "art_available": art_available,
+                                "codec": "unknown",
+                                "metadata_complete": True,
+                                **identity_fields,
+                            })
+                        indexed += 1
+                        if len(pending) >= 50:
+                            _flush_scan_records(db, pending)
+                        self._update_scan_progress(
+                            phase="indexing",
+                            scanned=indexed,
+                            total=len(new_paths),
+                            done=False,
+                        )
             _flush_scan_records(db, pending)
             if not full_walk:
                 backfilled = _backfill_file_identity(
