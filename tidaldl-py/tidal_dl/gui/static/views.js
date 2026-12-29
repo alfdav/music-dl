@@ -6785,7 +6785,7 @@ async function loadSettingsForm(container, accessContainer) {
         { key: 'download_base_path', label: 'Download Path', type: 'path', helper: 'Where your music is saved' },
         { key: 'skip_existing', label: 'Skip Existing', type: 'toggle', helper: 'Skip tracks already downloaded to this path' },
         { key: 'nas_heartbeat_enabled', label: 'Keep NAS Awake', type: 'toggle', helper: 'Touches the music folder periodically so SMB shares do not idle-disconnect. Refreshes the library when it returns.' },
-        { key: 'nas_heartbeat_interval_sec', label: 'NAS Heartbeat Interval (sec)', type: 'number', helper: '15\u2013600 seconds; default 60' },
+        { key: 'nas_heartbeat_interval_sec', label: 'NAS Heartbeat Interval (sec)', type: 'number', min: 15, max: 600, default: 60, helper: '15\u2013600 seconds; default 60' },
       ]},
       { title: 'Quality', fields: [
         { key: 'quality_audio', label: 'Audio Quality', type: 'select', options: ['HI_RES_LOSSLESS', 'HI_RES', 'LOSSLESS', 'HIGH', 'LOW'], helper: 'Higher quality = larger files' },
@@ -6863,16 +6863,18 @@ async function loadSettingsForm(container, accessContainer) {
           input.addEventListener('change', () => { if (!state.settingsReadOnly) saveSetting(field.key, input.value); });
           row.appendChild(input);
         } else if (field.type === 'number') {
+          const minValue = field.min ?? 1;
+          const maxValue = field.max ?? 10;
           const input = h('input', { className: 'settings-input', type: 'number' });
           input.style.width = '80px';
-          input.min = '1';
-          input.max = '10';
-          input.value = data[field.key] || 3;
+          input.min = String(minValue);
+          input.max = String(maxValue);
+          input.value = data[field.key] || field.default || 3;
           input.addEventListener('blur', () => {
             if (state.settingsReadOnly) return;
             let v = parseInt(input.value, 10);
-            if (isNaN(v) || v < 1) v = 1;
-            if (v > 10) v = 10;
+            if (isNaN(v) || v < minValue) v = minValue;
+            if (v > maxValue) v = maxValue;
             input.value = v;
             saveSetting(field.key, v);
           });
