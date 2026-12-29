@@ -3392,7 +3392,6 @@ let librarySort = 'artist';
 let libraryQuery = '';
 let libraryScanPoll = null;
 const LIBRARY_PAGE_SIZE = 50;
-let libraryOffset = 0;
 let libraryTotal = 0;
 let _libSearchTimer = null;
 let _libRequestId = 0;
@@ -3603,7 +3602,7 @@ function renderRecentAlbumRow(album) {
   return row;
 }
 
-async function loadLibraryRecentAlbumsExpanded(resultsArea, append) {
+async function loadLibraryRecentAlbumsExpanded(resultsArea, append, offset = 0) {
   if (!append) {
     while (resultsArea.firstChild) resultsArea.removeChild(resultsArea.firstChild);
     resultsArea.appendChild(h('div', { className: 'results-header' },
@@ -3612,7 +3611,7 @@ async function loadLibraryRecentAlbumsExpanded(resultsArea, append) {
     resultsArea.appendChild(textEl('p', 'Loading albums…', 'home-loading-hint'));
   }
   try {
-    const data = await loadLibraryRecentAlbumsPage(LIBRARY_PAGE_SIZE, libraryOffset);
+    const data = await loadLibraryRecentAlbumsPage(LIBRARY_PAGE_SIZE, offset);
     const albums = data.albums || [];
     libraryTotal = data.total || 0;
 
@@ -3667,16 +3666,15 @@ async function loadLibraryRecentAlbumsExpanded(resultsArea, append) {
     const oldBtn = resultsArea.querySelector('.load-more');
     if (oldBtn) oldBtn.remove();
 
-    if (libraryOffset + albums.length < libraryTotal) {
+    if (offset + albums.length < libraryTotal) {
       const loadMore = h('button', {
         className: 'load-more pill active',
         onClick: () => {
-          libraryOffset += LIBRARY_PAGE_SIZE;
-          loadLibraryRecentAlbumsExpanded(resultsArea, true);
+          loadLibraryRecentAlbumsExpanded(resultsArea, true, offset + LIBRARY_PAGE_SIZE);
         },
       });
       loadMore.textContent = 'Load more (' +
-        (libraryTotal - libraryOffset - albums.length) + ' remaining)';
+        (libraryTotal - offset - albums.length) + ' remaining)';
       resultsArea.appendChild(loadMore);
     }
 
@@ -3697,7 +3695,6 @@ async function loadLibraryRecentAlbumsExpanded(resultsArea, append) {
 
 function renderLibrary(container) {
   const recentAddedExpanded = state.view === 'recent-added';
-  libraryOffset = 0;
   const searchArea = h('div', { className: 'search-area' });
 
   const searchRow = h('div', { className: 'search-row' });
@@ -6701,8 +6698,7 @@ async function loadSettingsForm(container, accessContainer) {
       { title: 'Storage', fields: [
         { key: 'download_base_path', label: 'Download Path', type: 'path', helper: 'Where your music is saved' },
         { key: 'skip_existing', label: 'Skip Existing', type: 'toggle', helper: 'Skip tracks already downloaded to this path' },
-        { key: 'nas_heartbeat_enabled', label: 'Keep NAS Awake', type: 'toggle', helper: 'Touches the music folder periodically so SMB shares do not idle-disconnect. Refreshes the library when it returns.' },
-        { key: 'nas_heartbeat_interval_sec', label: 'NAS Heartbeat Interval (sec)', type: 'number', min: 15, max: 600, default: 60, helper: '15\u2013600 seconds; default 60' },
+        { key: 'nas_heartbeat_enabled', label: 'Keep NAS Awake', type: 'toggle', helper: 'Touches the music folder every 60 seconds so SMB shares do not idle-disconnect. Refreshes the library when it returns.' },
       ]},
       { title: 'Quality', fields: [
         { key: 'quality_audio', label: 'Audio Quality', type: 'select', options: ['HI_RES_LOSSLESS', 'HI_RES', 'LOSSLESS', 'HIGH', 'LOW'], helper: 'Higher quality = larger files' },
@@ -6780,18 +6776,16 @@ async function loadSettingsForm(container, accessContainer) {
           input.addEventListener('change', () => { if (!state.settingsReadOnly) saveSetting(field.key, input.value); });
           row.appendChild(input);
         } else if (field.type === 'number') {
-          const minValue = field.min ?? 1;
-          const maxValue = field.max ?? 10;
           const input = h('input', { className: 'settings-input', type: 'number' });
           input.style.width = '80px';
-          input.min = String(minValue);
-          input.max = String(maxValue);
-          input.value = data[field.key] || field.default || 3;
+          input.min = '1';
+          input.max = '10';
+          input.value = data[field.key] || 3;
           input.addEventListener('blur', () => {
             if (state.settingsReadOnly) return;
             let v = parseInt(input.value, 10);
-            if (isNaN(v) || v < minValue) v = minValue;
-            if (v > maxValue) v = maxValue;
+            if (isNaN(v) || v < 1) v = 1;
+            if (v > 10) v = 10;
             input.value = v;
             saveSetting(field.key, v);
           });

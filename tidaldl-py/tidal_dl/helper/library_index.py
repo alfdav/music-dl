@@ -15,11 +15,6 @@ from pathlib import Path
 from mutagen import File as MutagenFile
 
 from tidal_dl.config import Settings
-from tidal_dl.constants import (
-    NAS_HEARTBEAT_DEFAULT_SEC,
-    NAS_HEARTBEAT_MIN_SEC,
-    clamp_nas_heartbeat_interval,
-)
 from tidal_dl.helper import release_enrichment
 from tidal_dl.helper.library_db import LibraryDB
 from tidal_dl.helper.library_db.utils import (
@@ -646,6 +641,8 @@ def _migrate_volume_prefixes(db: LibraryDB, scan_dirs: list[Path]) -> None:
         logger.info("Volume prefix migration complete — %d paths updated", count)
 
 
+_NAS_HEARTBEAT_INTERVAL_SEC = 60.0
+_NAS_HEARTBEAT_RETRY_SEC = 15.0
 _nas_heartbeat_last: dict[str, bool] = {}
 
 
@@ -679,22 +676,17 @@ def nas_heartbeat_once() -> dict[str, bool]:
     return statuses
 
 
-def _nas_heartbeat_config() -> tuple[bool, int]:
+def _nas_heartbeat_enabled() -> bool:
     try:
-        data = Settings().data
-        enabled = bool(getattr(data, "nas_heartbeat_enabled", True))
-        interval = clamp_nas_heartbeat_interval(
-            getattr(data, "nas_heartbeat_interval_sec", NAS_HEARTBEAT_DEFAULT_SEC)
-        )
+        return bool(getattr(Settings().data, "nas_heartbeat_enabled", True))
     except Exception:  # noqa: BLE001
-        enabled, interval = True, NAS_HEARTBEAT_DEFAULT_SEC
-    return enabled, interval
+        return True
 
 
 def run_nas_heartbeat(stop_event: threading.Event) -> None:
     """Background thread: keep NAS mounts warm and heal after reconnect."""
     while not stop_event.is_set():
-        enabled, interval = _nas_heartbeat_config()
+        enabled = _nas_heartbeat_enabled()
         statuses: dict[str, bool] = {}
         failed = False
         if enabled:
@@ -706,9 +698,9 @@ def run_nas_heartbeat(stop_event: threading.Event) -> None:
         if not enabled:
             delay = 30.0
         elif failed or (statuses and not all(statuses.values())):
-            delay = float(min(interval, NAS_HEARTBEAT_MIN_SEC))
+            delay = _NAS_HEARTBEAT_RETRY_SEC
         else:
-            delay = float(interval)
+            delay = _NAS_HEARTBEAT_INTERVAL_SEC
         if stop_event.wait(delay):
             return
 

@@ -1887,7 +1887,7 @@ describe('artist and album loading state', () => {
 
 function loadRecentAlbumsExpanded(fetchPage) {
   const functionBody = viewsSource
-    .split('async function loadLibraryRecentAlbumsExpanded(resultsArea, append) {')[1]
+    .split('async function loadLibraryRecentAlbumsExpanded(resultsArea, append, offset = 0) {')[1]
     ?.split('\nfunction renderLibrary(container) {')[0];
   if (!functionBody) throw new Error('recent albums loader not found');
 
@@ -1934,7 +1934,7 @@ function loadRecentAlbumsExpanded(fetchPage) {
     'document',
     `let libraryOffset = 0;
      let libraryTotal = 0;
-     async function loadLibraryRecentAlbumsExpanded(resultsArea, append) {${functionBody}
+     async function loadLibraryRecentAlbumsExpanded(resultsArea, append, offset = 0) {${functionBody}
      return loadLibraryRecentAlbumsExpanded;`,
   )(
     fetchPage,
@@ -1951,7 +1951,7 @@ function loadRecentAlbumsExpanded(fetchPage) {
 describe('recently added loading state', () => {
   test('paints a home-loading-hint before the recent-albums request resolves', async () => {
     const source = viewsSource
-      .split('async function loadLibraryRecentAlbumsExpanded(resultsArea, append) {')[1]
+      .split('async function loadLibraryRecentAlbumsExpanded(resultsArea, append, offset = 0) {')[1]
       ?.split('\nfunction renderLibrary(container) {')[0];
     if (!source) throw new Error('recent albums loader not found');
     const beforeAwait = source.split('await loadLibraryRecentAlbumsPage')[0];

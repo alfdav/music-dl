@@ -33,23 +33,6 @@ def test_nas_heartbeat_heals_once_when_root_returns(monkeypatch, tmp_path):
     assert calls == [True]
 
 
-def test_nas_heartbeat_interval_is_clamped(monkeypatch):
-    settings = SimpleNamespace(
-        data=SimpleNamespace(
-            nas_heartbeat_enabled=True,
-            nas_heartbeat_interval_sec=1,
-        )
-    )
-    monkeypatch.setattr(library_index, "Settings", lambda: settings)
-    assert library_index._nas_heartbeat_config() == (True, 15)
-
-    settings.data.nas_heartbeat_interval_sec = 9999
-    assert library_index._nas_heartbeat_config() == (True, 600)
-
-    settings.data.nas_heartbeat_enabled = False
-    assert library_index._nas_heartbeat_config() == (False, 600)
-
-
 def test_run_nas_heartbeat_stops_cleanly(monkeypatch):
     import threading
 
@@ -62,6 +45,6 @@ def test_run_nas_heartbeat_stops_cleanly(monkeypatch):
         return {"/music": True}
 
     monkeypatch.setattr(library_index, "nas_heartbeat_once", fake_once)
-    monkeypatch.setattr(library_index, "_nas_heartbeat_config", lambda: (True, 60))
+    monkeypatch.setattr(library_index, "_nas_heartbeat_enabled", lambda: True)
     library_index.run_nas_heartbeat(stop)
     assert calls == [1]

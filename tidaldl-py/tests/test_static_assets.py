@@ -513,7 +513,7 @@ class TestAppJsFeatureMarkers:
 
     def test_recently_added_paints_home_loading_hint_before_fetch(self):
         js = read_gui_js()
-        loader = js.split("async function loadLibraryRecentAlbumsExpanded(resultsArea, append) {")[1].split(
+        loader = js.split("async function loadLibraryRecentAlbumsExpanded(resultsArea, append, offset = 0) {")[1].split(
             "\nfunction renderLibrary(container) {"
         )[0]
         before_await = loader.split("await loadLibraryRecentAlbumsPage")[0]

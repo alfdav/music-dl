@@ -87,19 +87,6 @@ QUALITY_STRING_TO_ENUM: dict[str, Quality] = {
 # Fleetwood Mac – "Dreams" is widely available and tagged HI_RES_LOSSLESS.
 QUALITY_PROBE_TRACK_ID: str = "59727857"
 
-NAS_HEARTBEAT_MIN_SEC: int = 15
-NAS_HEARTBEAT_MAX_SEC: int = 600
-NAS_HEARTBEAT_DEFAULT_SEC: int = 60
-
-
-def clamp_nas_heartbeat_interval(value: object) -> int:
-    """Clamp a configured heartbeat interval, falling back to the default."""
-    try:
-        seconds = int(value)  # type: ignore[arg-type]
-    except (TypeError, ValueError):
-        seconds = NAS_HEARTBEAT_DEFAULT_SEC
-    return max(NAS_HEARTBEAT_MIN_SEC, min(NAS_HEARTBEAT_MAX_SEC, seconds))
-
 
 class QualityVideo(StrEnum):
     P360 = "360"

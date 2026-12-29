@@ -314,7 +314,6 @@ Settings are managed from the in-app **Settings** page. The config file lives at
 | `skip_existing` | `true` | Skip tracks you already have |
 | `skip_duplicate_isrc` | `true` | Skip tracks with matching ISRC codes |
 | `nas_heartbeat_enabled` | `true` | Touch music roots periodically so NAS SMB shares stay mounted |
-| `nas_heartbeat_interval_sec` | `60` | Heartbeat interval in seconds (15–600) |
 
 ## Architecture
 
