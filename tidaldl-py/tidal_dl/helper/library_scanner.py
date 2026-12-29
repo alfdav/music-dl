@@ -244,6 +244,15 @@ class StorageTimeoutError(Exception):
 
 
 def _probe_root_online(root: str, db_provider: Callable[[], Any] | None) -> bool:
+    path = pathlib.Path(root).expanduser()
+    try:
+        if not path.is_dir():
+            return False
+        with os.scandir(path) as entries:
+            if any(True for _ in entries):
+                return True
+    except OSError:
+        return False
     try:
         db = db_provider() if db_provider is not None else None
     except Exception:  # noqa: BLE001
