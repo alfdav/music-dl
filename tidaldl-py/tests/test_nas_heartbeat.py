@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-
 from tidal_dl.helper import library_index
 
 

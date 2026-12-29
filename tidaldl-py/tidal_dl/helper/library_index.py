@@ -282,8 +282,7 @@ def _iter_metadata_reads(
                 ),
                 chunk,
             )
-            for path, result in zip(chunk, results):
-                yield path, result
+            yield from zip(chunk, results)
 
 
 def _pending_record(

@@ -243,9 +243,11 @@ class TestSettings:
 
         s = Settings()
         names = {item.name for item in fields(s.data)}
-        # 58 previous fields plus the Plex writer settings, minus the two
-        # removed rate-limit fields that nothing read. The token is not one of them.
-        assert len(names) == 61
+        # 58 previous fields plus the Plex writer settings and the NAS heartbeat
+        # toggle, minus the two removed rate-limit fields that nothing read.
+        # The token is not one of them.
+        assert len(names) == 62
+        assert "nas_heartbeat_enabled" in names
         assert "scan_paths" in names
         assert "edition_advice_enabled" in names
         assert "edition_scorer_path" in names

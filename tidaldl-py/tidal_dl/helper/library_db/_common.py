@@ -10,8 +10,8 @@ import time
 from tidal_dl.helper.library_db.utils import (
     ALBUM_ORDER_CASE_SQL,
     ARTIST_ORDER_CASE_SQL,
-    TITLE_ORDER_CASE_SQL,
     DOWNLOAD_JOB_FIELDS,
+    TITLE_ORDER_CASE_SQL,
     _album_track_key,
     _album_track_preference,
     _is_sqlite_corruption,
@@ -26,8 +26,8 @@ from tidal_dl.helper.library_db.utils import (
 __all__ = [
     "ALBUM_ORDER_CASE_SQL",
     "ARTIST_ORDER_CASE_SQL",
-    "TITLE_ORDER_CASE_SQL",
     "DOWNLOAD_JOB_FIELDS",
+    "TITLE_ORDER_CASE_SQL",
     "_album_track_key",
     "_album_track_preference",
     "_is_sqlite_corruption",
