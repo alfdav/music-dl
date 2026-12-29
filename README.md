@@ -313,6 +313,7 @@ Settings are managed from the in-app **Settings** page. The config file lives at
 | `quality_audio` | `HI_RES_LOSSLESS` | Preferred audio quality |
 | `skip_existing` | `true` | Skip tracks you already have |
 | `skip_duplicate_isrc` | `true` | Skip tracks with matching ISRC codes |
+| `nas_heartbeat_enabled` | `true` | Touch music roots periodically so NAS SMB shares stay mounted |
 
 ## Architecture
 

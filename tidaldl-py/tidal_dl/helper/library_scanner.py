@@ -24,7 +24,9 @@ import time
 import unicodedata
 import weakref
 from collections.abc import Callable
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor, wait
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, cast
 
@@ -224,6 +226,14 @@ _storage_probe_pool = ThreadPoolExecutor(
 _storage_io_pool = ThreadPoolExecutor(
     max_workers=_STORAGE_IO_WORKERS, thread_name_prefix="music-io"
 )
+# Row checks have their own pool so a hung file stat cannot starve the root
+# heartbeat probes. Slots cap queued work: a timed-out call keeps its slot
+# until the worker actually returns.
+_STORAGE_ROW_PROBE_WORKERS = 8
+_storage_row_probe_pool = ThreadPoolExecutor(
+    max_workers=_STORAGE_ROW_PROBE_WORKERS, thread_name_prefix="music-row-probe"
+)
+_storage_row_probe_slots = threading.BoundedSemaphore(_STORAGE_ROW_PROBE_WORKERS)
 _storage_lock = threading.Lock()
 _storage_online: dict[str, tuple[float, bool]] = {}
 _storage_probes: dict[str, tuple[Future[bool], float]] = {}
@@ -317,6 +327,48 @@ def _run_holding_slot(loop, slots: asyncio.Semaphore, fn: Callable[..., Any], ar
             loop.call_soon_threadsafe(slots.release)
         except RuntimeError:
             pass
+
+
+def _release_row_probe_slot(_future: Future[bool]) -> None:
+    _storage_row_probe_slots.release()
+
+
+def parallel_storage_probe(
+    fn: Callable[[Any], bool], items: list[Any], timeout: float = 2.0
+) -> list[bool | None]:
+    """Run bounded filesystem checks within one overall deadline.
+
+    Busy slots are waited for, not treated as hung. Unfinished checks return
+    ``None`` (unknown) so callers do not hide existing files as missing. A hung
+    call keeps its slot until it finishes, and root probes use a separate pool.
+    """
+    results: list[bool | None] = []
+    index = 0
+    deadline = time.monotonic() + timeout
+    while index < len(items):
+        futures: list[Future[bool]] = []
+        while index < len(items) and len(futures) < _STORAGE_ROW_PROBE_WORKERS:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or not _storage_row_probe_slots.acquire(timeout=remaining):
+                break
+            future = _storage_row_probe_pool.submit(fn, items[index])
+            future.add_done_callback(_release_row_probe_slot)
+            futures.append(future)
+            index += 1
+        if not futures:
+            results.extend([None] * (len(items) - index))
+            break
+        remaining = max(0.0, deadline - time.monotonic())
+        done, _pending = wait(futures, timeout=remaining)
+        for future in futures:
+            if future in done:
+                try:
+                    results.append(bool(future.result()))
+                except Exception:  # noqa: BLE001
+                    results.append(False)
+            else:
+                results.append(None)
+    return results
 
 
 async def run_storage_io(fn: Callable[..., Any], *args: Any) -> Any:
@@ -950,10 +1002,46 @@ def extract_release_metadata(easy_tags: object, raw_tags: object) -> dict:
     }
 
 
-def art_available_from_audio(file_path: pathlib.Path, audio: Any) -> bool:
-    """Return whether *audio* (a Mutagen parse of *file_path*) or a sibling file has cover art."""
+_cover_cache_var: ContextVar[dict[str, bool] | None] = ContextVar(
+    "cover_dir_cache", default=None
+)
+
+
+@contextmanager
+def cover_cache_pass():
+    """Scope sibling-cover caching to one scan/reconcile pass and its workers."""
+    token = _cover_cache_var.set({})
+    try:
+        yield
+    finally:
+        _cover_cache_var.reset(token)
+
+
+def _sibling_cover_available(parent: pathlib.Path) -> bool:
+    """One directory listing per album instead of eight cover-name stats per track."""
     from tidal_dl.helper.release_gallery import COVER_NAMES
 
+    key = str(parent)
+    cache = _cover_cache_var.get()
+    if cache is not None and key in cache:
+        return cache[key]
+    wanted = {name.casefold() for name in COVER_NAMES}
+    found = False
+    try:
+        with os.scandir(parent) as entries:
+            for entry in entries:
+                if entry.name.casefold() in wanted and entry.is_file():
+                    found = True
+                    break
+    except OSError:
+        return False
+    if cache is not None:
+        cache[key] = found
+    return found
+
+
+def art_available_from_audio(file_path: pathlib.Path, audio: Any) -> bool:
+    """Return whether *audio* (a Mutagen parse of *file_path*) or a sibling file has cover art."""
     try:
         if audio is not None:
             if hasattr(audio, "pictures") and audio.pictures:
@@ -965,7 +1053,7 @@ def art_available_from_audio(file_path: pathlib.Path, audio: Any) -> bool:
                 return True
     except Exception:  # noqa: BLE001, S110
         pass
-    return any((file_path.parent / name).is_file() for name in COVER_NAMES)
+    return _sibling_cover_available(file_path.parent)
 
 
 def read_metadata(file_path: pathlib.Path, scan_dirs: list[pathlib.Path] | None = None) -> dict | None:

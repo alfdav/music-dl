@@ -1887,7 +1887,7 @@ describe('artist and album loading state', () => {
 
 function loadRecentAlbumsExpanded(fetchPage) {
   const functionBody = viewsSource
-    .split('async function loadLibraryRecentAlbumsExpanded(resultsArea, append) {')[1]
+    .split('async function loadLibraryRecentAlbumsExpanded(resultsArea, append, offset = 0) {')[1]
     ?.split('\nfunction renderLibrary(container) {')[0];
   if (!functionBody) throw new Error('recent albums loader not found');
 
@@ -1934,7 +1934,7 @@ function loadRecentAlbumsExpanded(fetchPage) {
     'document',
     `let libraryOffset = 0;
      let libraryTotal = 0;
-     async function loadLibraryRecentAlbumsExpanded(resultsArea, append) {${functionBody}
+     async function loadLibraryRecentAlbumsExpanded(resultsArea, append, offset = 0) {${functionBody}
      return loadLibraryRecentAlbumsExpanded;`,
   )(
     fetchPage,
@@ -1951,7 +1951,7 @@ function loadRecentAlbumsExpanded(fetchPage) {
 describe('recently added loading state', () => {
   test('paints a home-loading-hint before the recent-albums request resolves', async () => {
     const source = viewsSource
-      .split('async function loadLibraryRecentAlbumsExpanded(resultsArea, append) {')[1]
+      .split('async function loadLibraryRecentAlbumsExpanded(resultsArea, append, offset = 0) {')[1]
       ?.split('\nfunction renderLibrary(container) {')[0];
     if (!source) throw new Error('recent albums loader not found');
     const beforeAwait = source.split('await loadLibraryRecentAlbumsPage')[0];
@@ -2560,8 +2560,8 @@ describe('navigation stack', () => {
     const mount = libraryMountSource();
     expect(mount).toBeTruthy();
     expect(mount).not.toMatch(/^\s*libraryQuery = '';/m);
-    expect(mount).toContain('loadLibraryAlbums(resultsArea, libraryQuery)');
-    expect(mount).toContain('loadLibraryArtistGrouped(resultsArea, libraryQuery)');
+    expect(mount).toContain('loadLibraryAlbums(resultsArea, libraryQuery, 0)');
+    expect(mount).toContain('loadLibraryArtistGrouped(resultsArea, libraryQuery, 0)');
   });
 });
 
@@ -3584,139 +3584,6 @@ describe('playlist first-page load', () => {
 
     expect(viewsSource).toMatch(/navigate\(playlistViewKey\(/);
     expect(viewsSource).toContain("safeView.startsWith('playlist:')");
-  });
-});
-
-describe('library album paging reconciliation', () => {
-  function albumIds(from, to) {
-    const ids = [];
-    for (let i = from; i < to; i++) ids.push('release:' + i);
-    return ids;
-  }
-
-  function albumPage(from, to, total, hasMore) {
-    return {
-      albums: albumIds(from, to).map(id => ({ id })),
-      total,
-      has_more: hasMore,
-    };
-  }
-
-  function fragmentAware(node) {
-    const append = node.appendChild.bind(node);
-    node.appendChild = (child) => {
-      if (child.tag === 'fragment') {
-        child.children.forEach((entry) => append(entry));
-        return child;
-      }
-      return append(child);
-    };
-    return node;
-  }
-
-  function loadLibraryAlbumPaging(api) {
-    const start = viewsSource.indexOf('let librarySort = ');
-    const end = viewsSource.indexOf('function _groupingDecisionPayload');
-    const appendStart = viewsSource.indexOf('function _appendMissingAlbumCards');
-    const appendEnd = viewsSource.indexOf('function renderRecentAlbumRow');
-    if (start < 0 || end < start || appendStart < 0 || appendEnd < appendStart) {
-      throw new Error('album paging block not found');
-    }
-    const document = {
-      createDocumentFragment: () => createNode('fragment'),
-    };
-    const renderCard = (album) => {
-      const card = createNode('div');
-      card.dataset = { id: album.id };
-      return card;
-    };
-    const block = viewsSource.slice(start, end) + viewsSource.slice(appendStart, appendEnd);
-    return new Function(
-      'api', 'document', '_renderAlbumCard', 'requestAnimationFrame',
-      `${block}
-       return {
-         _getLibraryAlbumState,
-         _loadNextLibraryAlbumPage,
-         _appendMissingAlbumCards,
-         currentRequestId: () => _libRequestId,
-         nextRequestId: () => ++_libRequestId,
-       };`,
-    )(api, document, renderCard, (callback) => callback());
-  }
-
-  test('a page that lands while another view is showing leaves no gap behind', async () => {
-    const requests = [];
-    const api = (url) => new Promise((resolve) => requests.push({ url, resolve }));
-    const paging = loadLibraryAlbumPaging(api);
-    const query = 'aurora';
-    const state = paging._getLibraryAlbumState(query);
-
-    const viewA = paging.nextRequestId();
-    const firstPage = paging._loadNextLibraryAlbumPage(query);
-    expect(requests).toHaveLength(1);
-    expect(requests[0].url).toContain('offset=0');
-    requests.shift().resolve(albumPage(0, 80, 200, true));
-    await firstPage;
-
-    const grid = fragmentAware(createConnectedContainer());
-    let rendered = paging._appendMissingAlbumCards(grid, state, 0, viewA, 80);
-    expect(rendered).toBe(80);
-
-    // Page two is requested, then the user navigates to another query and back.
-    const secondPage = paging._loadNextLibraryAlbumPage(query);
-    expect(requests[0].url).toContain('offset=80');
-    paging.nextRequestId();
-    requests.shift().resolve(albumPage(80, 160, 200, true));
-    await secondPage;
-    expect(state.albums).toHaveLength(160);
-
-    const restored = paging.nextRequestId();
-    const restoredGrid = fragmentAware(createConnectedContainer());
-    rendered = paging._appendMissingAlbumCards(restoredGrid, state, 0, restored, 80);
-    rendered = paging._appendMissingAlbumCards(restoredGrid, state, rendered, restored, 80);
-    expect(rendered).toBe(160);
-    expect(restoredGrid.children.map((card) => card.dataset.id)).toEqual(albumIds(0, 160));
-
-    // The next request resumes after the cards on screen, not past them.
-    const thirdPage = paging._loadNextLibraryAlbumPage(query);
-    expect(requests).toHaveLength(1);
-    expect(requests[0].url).toContain('offset=160');
-    requests.shift().resolve(albumPage(160, 200, 200, false));
-    await thirdPage;
-
-    rendered = paging._appendMissingAlbumCards(restoredGrid, state, rendered, restored, 80);
-    expect(rendered).toBe(200);
-    expect(restoredGrid.children.map((card) => card.dataset.id)).toEqual(albumIds(0, 200));
-  });
-
-  test('concurrent load requests share one page instead of skipping an offset', async () => {
-    const requests = [];
-    const api = (url) => new Promise((resolve) => requests.push({ url, resolve }));
-    const paging = loadLibraryAlbumPaging(api);
-    const query = 'shared';
-
-    const first = paging._loadNextLibraryAlbumPage(query);
-    const joined = paging._loadNextLibraryAlbumPage(query);
-    expect(requests).toHaveLength(1);
-    requests[0].resolve(albumPage(0, 80, 200, true));
-    await Promise.all([first, joined]);
-
-    const state = paging._getLibraryAlbumState(query);
-    expect(state.albums).toHaveLength(80);
-    expect(state.nextOffset).toBe(80);
-  });
-
-  test('a page with no albums ends pagination instead of looping', async () => {
-    const requests = [];
-    const api = (url) => new Promise((resolve) => requests.push({ url, resolve }));
-    const paging = loadLibraryAlbumPaging(api);
-    const state = paging._getLibraryAlbumState('edge');
-
-    const page = paging._loadNextLibraryAlbumPage('edge');
-    requests[0].resolve({ albums: [], total: 40, has_more: true });
-    await page;
-
-    expect(state.hasMore).toBe(false);
   });
 });
 

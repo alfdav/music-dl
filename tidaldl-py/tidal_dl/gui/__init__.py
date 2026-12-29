@@ -194,10 +194,22 @@ def create_app(
                 daemon=True,
             )
         )
+        def _nas_heartbeat() -> None:
+            from tidal_dl.helper.library_index import run_nas_heartbeat
+
+            run_nas_heartbeat(shutting_down)
+
         after_ready.append(
             threading.Thread(
                 target=_startup_path_reconcile,
                 name="library-path-reconcile",
+                daemon=True,
+            )
+        )
+        after_ready.append(
+            threading.Thread(
+                target=_nas_heartbeat,
+                name="nas-heartbeat",
                 daemon=True,
             )
         )

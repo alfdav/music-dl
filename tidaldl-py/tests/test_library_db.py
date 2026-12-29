@@ -1639,3 +1639,15 @@ class TestAtomicDownloadCompletion:
         assert db.cancel_queued_download_jobs([904]) == 0
         assert db.cancel_all_queued_download_jobs() == 0
         assert db.get_download_job(job_id)["status"] == "done"
+
+
+def test_tracks_page_title_sort_puts_blank_titles_last(db):
+    db.record("/music/b.flac", status="tagged", artist="Artist B", title="Beta", album="Album")
+    db.record("/music/blank.flac", status="needs_isrc", artist="", title="", album="")
+    db.record("/music/a.flac", status="tagged", artist="Artist A", title="Alpha", album="Album")
+    db.commit()
+
+    rows, total = db.tracks_page(sort="title", limit=50, offset=0)
+
+    assert total == 3
+    assert [row["title"] for row in rows] == ["Alpha", "Beta", ""]

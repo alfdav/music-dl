@@ -287,8 +287,59 @@ def _surface_cover_url(path: str | None, art_available: bool | int | None) -> st
     return _local_cover_url(presented.get("path"), presented.get("art_available", art_available))
 
 
-def _db_row_to_track(row: dict) -> dict:
-    presented, playable = _present_library_path(row)
+def _rows_to_tracks(rows: list[dict]) -> list[dict]:
+    """Convert DB rows without per-row NAS stats when scan identity proves the file.
+
+    Rows with stored file identity and no pending layout heal are trusted from
+    the DB; legacy rows without identity still check the file in parallel.
+    """
+    from tidal_dl.helper.library_reconcile import artist_album_layout_candidate, readable_audio_file
+
+    if not rows:
+        return []
+    flags: list[bool | None] = []
+    check_indexes: list[int] = []
+    check_paths: list[str] = []
+    needs_heal: list[bool] = []
+    for index, row in enumerate(rows):
+        path = row.get("path") or ""
+        layout_candidate = artist_album_layout_candidate(path) is not None
+        trusted = (
+            (row.get("file_size") or 0) > 0
+            and row.get("missing_since") is None
+            and not layout_candidate
+        )
+        if trusted:
+            flags.append(True)
+            needs_heal.append(False)
+        else:
+            flags.append(None)
+            needs_heal.append(layout_candidate)
+            check_indexes.append(index)
+            check_paths.append(path)
+    if check_paths:
+        from tidal_dl.helper.library_scanner import parallel_storage_probe
+
+        results = parallel_storage_probe(readable_audio_file, check_paths)
+        for index, result in zip(check_indexes, results):
+            flags[index] = result
+
+    def _prechecked_playable(index: int, flag: bool | None) -> bool | None:
+        if flag is None:
+            return rows[index].get("missing_since") is None
+        return None if needs_heal[index] and not flag else bool(flag)
+
+    return [
+        _db_row_to_track(row, prechecked_playable=_prechecked_playable(index, flag))
+        for index, (row, flag) in enumerate(zip(rows, flags))
+    ]
+
+
+def _db_row_to_track(row: dict, *, prechecked_playable: bool | None = None) -> dict:
+    if prechecked_playable is not None:
+        presented, playable = row, prechecked_playable
+    else:
+        presented, playable = _present_library_path(row)
     path = presented.get("path") or row.get("path") or ""
     p = Path(path)
     payload = {
@@ -632,7 +683,7 @@ def library(
     """Return a page of cached library from DB. Instant, no disk I/O."""
     db = library_db()
     rows, total = db.tracks_page(sort=sort, limit=limit, offset=offset, query=q.strip())
-    tracks = [_db_row_to_track(row) for row in rows]
+    tracks = _rows_to_tracks(rows)
     return {
         "tracks": tracks,
         "total": total,
@@ -651,7 +702,7 @@ def library_search(
 
     if type == "tracks":
         rows, total = db.tracks_page(sort="artist", limit=limit, offset=0, query=q.strip())
-        return {"tracks": [_db_row_to_track(r) for r in rows], "total": total}
+        return {"tracks": _rows_to_tracks(rows), "total": total}
 
     if type == "albums":
         # SQL GROUP BY only — never _album_cards() on the whole library (26s).

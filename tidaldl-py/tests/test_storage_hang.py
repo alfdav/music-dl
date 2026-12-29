@@ -205,6 +205,29 @@ def test_storage_io_caps_hung_work_instead_of_queueing_it():
     assert len(calls) == scanner._STORAGE_IO_WORKERS
 
 
+def test_row_probe_fails_fast_when_workers_hang():
+    from tidal_dl.helper import library_scanner as scanner
+
+    release = threading.Event()
+    workers = scanner._STORAGE_ROW_PROBE_WORKERS
+
+    def hung(_item):
+        release.wait(5)
+        return True
+
+    try:
+        started = time.monotonic()
+        results = scanner.parallel_storage_probe(
+            hung, list(range(workers * 2)), timeout=0.2
+        )
+        elapsed = time.monotonic() - started
+    finally:
+        release.set()
+
+    assert results == [None] * (workers * 2)
+    assert elapsed < 2.0
+
+
 def test_hung_folder_probe_is_not_restarted_while_in_flight(monkeypatch):
     from tidal_dl.helper import library_scanner as scanner
 

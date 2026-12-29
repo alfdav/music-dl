@@ -733,6 +733,13 @@ class LibraryDBCore:
                 f"title COLLATE NOCASE ASC, path ASC) "
                 f"{visible_where}"
             ),
+            "idx_scanned_visible_title_order": (
+                f"CREATE INDEX idx_scanned_visible_title_order "
+                f"ON scanned({TITLE_ORDER_CASE_SQL} ASC, title COLLATE NOCASE ASC, "
+                f"{ARTIST_ORDER_CASE_SQL} ASC, artist COLLATE NOCASE ASC, "
+                f"{ALBUM_ORDER_CASE_SQL} ASC, album COLLATE NOCASE ASC, path ASC) "
+                f"{visible_where}"
+            ),
         }
 
         def stale() -> list[str]:
@@ -740,7 +747,7 @@ class LibraryDBCore:
                 row["name"]: " ".join((row["sql"] or "").split())
                 for row in self._conn.execute(
                     "SELECT name, sql FROM sqlite_master WHERE type = 'index' "
-                    "AND name IN (?, ?)",
+                    "AND name IN (?, ?, ?)",
                     tuple(desired),
                 )
             }

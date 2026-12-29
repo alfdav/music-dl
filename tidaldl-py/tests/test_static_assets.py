@@ -494,12 +494,12 @@ class TestAppJsFeatureMarkers:
         assert "sort=artist&limit=' + LIBRARY_PAGE_SIZE" in js
         assert "sort=artist&limit=200" not in js
 
-    def test_album_view_caches_and_batches_rendering(self):
+    def test_album_view_uses_page_controls(self):
         js = read_gui_js()
-        assert "_libraryAlbumCache" in js
-        assert "_getLibraryAlbums" in js
-        assert "_appendMissingAlbumCards" in js
-        assert "requestAnimationFrame" in js
+        assert "_renderLibraryPager" in js
+        assert "_renderAlbumCard" in js
+        assert "_getLibraryAlbums" not in js
+        assert "_appendMissingAlbumCards" not in js
         assert "_failedAlbumArtUrls" in js
 
     def test_library_no_longer_renders_recent_shelf(self):
@@ -513,7 +513,7 @@ class TestAppJsFeatureMarkers:
 
     def test_recently_added_paints_home_loading_hint_before_fetch(self):
         js = read_gui_js()
-        loader = js.split("async function loadLibraryRecentAlbumsExpanded(resultsArea, append) {")[1].split(
+        loader = js.split("async function loadLibraryRecentAlbumsExpanded(resultsArea, append, offset = 0) {")[1].split(
             "\nfunction renderLibrary(container) {"
         )[0]
         before_await = loader.split("await loadLibraryRecentAlbumsPage")[0]
