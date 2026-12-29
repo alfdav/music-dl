@@ -494,12 +494,12 @@ class TestAppJsFeatureMarkers:
         assert "sort=artist&limit=' + LIBRARY_PAGE_SIZE" in js
         assert "sort=artist&limit=200" not in js
 
-    def test_album_view_caches_and_batches_rendering(self):
+    def test_album_view_uses_page_controls(self):
         js = read_gui_js()
         assert "_renderLibraryPager" in js
-        assert "_getLibraryAlbums" in js
-        assert "_appendMissingAlbumCards" in js
-        assert "requestAnimationFrame" in js
+        assert "_renderAlbumCard" in js
+        assert "_getLibraryAlbums" not in js
+        assert "_appendMissingAlbumCards" not in js
         assert "_failedAlbumArtUrls" in js
 
     def test_library_no_longer_renders_recent_shelf(self):
