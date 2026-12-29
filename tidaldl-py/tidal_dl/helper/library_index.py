@@ -173,6 +173,23 @@ def _read_file_metadata(
         return None, False, {}, "skip"
 
 
+def _configured_music_paths() -> list[Path]:
+    """Configured music roots even when the share is currently offline."""
+    settings = Settings()
+    dirs: list[Path] = []
+    raw_paths = [settings.data.download_base_path]
+    if settings.data.scan_paths:
+        raw_paths.extend(settings.data.scan_paths.split(","))
+    for raw in raw_paths:
+        value = str(raw or "").strip()
+        if not value:
+            continue
+        expanded = Path(value).expanduser()
+        if expanded not in dirs:
+            dirs.append(expanded)
+    return dirs
+
+
 def _scan_directories() -> list[Path]:
     """Return all directories to scan: download_base_path + scan_paths."""
     settings = Settings()
@@ -594,7 +611,7 @@ _nas_heartbeat_last: dict[str, bool] = {}
 def nas_heartbeat_once() -> dict[str, bool]:
     """Touch each music root so SMB sessions stay active; heal when one returns."""
     statuses: dict[str, bool] = {}
-    for root in _scan_directories():
+    for root in _configured_music_paths():
         key = str(root)
         online = music_root_online(root, library_db)
         previous = _nas_heartbeat_last.get(key)
