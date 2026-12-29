@@ -14,7 +14,7 @@ from typing import Any
 
 import requests
 
-from tidal_dl.constants import QUALITY_STRING_TO_ENUM
+from tidal_dl.constants import COVER_NAME, EXTENSION_LYRICS, QUALITY_STRING_TO_ENUM
 from tidal_dl.download.api_pacing import retry_after_seconds, shared_pacer
 from tidal_dl.download.items import UNAVAILABLE_ON_TIDAL_REASON
 from tidal_dl.download.streams import (
@@ -1614,6 +1614,68 @@ class DownloadJobService:
             }
         )
 
+    def _cleanup_failed_upgrade_replacement(
+        self,
+        db: LibraryDB,
+        replacement: Path,
+        old_path: str,
+        *,
+        old_existed: bool,
+        lyrics_existed_before: bool,
+        cover_existed_before: bool,
+        destination_cover_existed: bool | None,
+    ) -> None:
+        old = Path(old_path)
+        try:
+            same_path = replacement.resolve() == old.resolve()
+        except OSError:
+            same_path = str(replacement) == old_path
+        if same_path and old_existed:
+            return
+        try:
+            replacement.unlink(missing_ok=True)
+        except OSError:
+            pass
+        replacement_lyrics = replacement.with_suffix(EXTENSION_LYRICS)
+        old_lyrics = old.with_suffix(EXTENSION_LYRICS)
+        try:
+            same_lyrics = replacement_lyrics.resolve() == old_lyrics.resolve()
+        except OSError:
+            same_lyrics = replacement_lyrics == old_lyrics
+        if not same_lyrics or not lyrics_existed_before:
+            try:
+                replacement_lyrics.unlink(missing_ok=True)
+            except OSError:
+                pass
+        if not same_path:
+            try:
+                db.release_transaction()
+                with db.write_transaction():
+                    db.remove(str(replacement))
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(
+                    "Could not remove failed replacement row for %s: %s",
+                    replacement,
+                    exc,
+                )
+        try:
+            cover = replacement.parent / COVER_NAME
+            same_parent = replacement.parent == old.parent
+            if cover.is_file():
+                if same_parent:
+                    if not cover_existed_before:
+                        cover.unlink(missing_ok=True)
+                else:
+                    other_entries = [
+                        entry
+                        for entry in replacement.parent.iterdir()
+                        if entry.name not in (COVER_NAME, replacement.name)
+                    ]
+                    if destination_cover_existed is False and not other_entries:
+                        cover.unlink(missing_ok=True)
+        except OSError:
+            pass
+
     def _execute_upgrade_job(self, job: DownloadJob) -> None:
         settings_cls, tidal_cls, download_cls, outcome_cls, register_func = (
             self._upgrade_dependency_provider()
@@ -1730,6 +1792,18 @@ class DownloadJobService:
                 fn_logger=logger,
                 skip_existing=False,
             )
+            # An upgrade must deliver the requested tier; never accept the
+            # session-capped CD fallback a normal download allows.
+            dl.allow_cd_fallback = False
+            try:
+                old_file = Path(old_path)
+                old_existed = old_file.is_file()
+                lyrics_existed_before = old_file.with_suffix(EXTENSION_LYRICS).is_file()
+                cover_existed_before = (old_file.parent / COVER_NAME).is_file()
+            except OSError:
+                old_existed = True
+                lyrics_existed_before = True
+                cover_existed_before = True
             result = dl.item(
                 file_template=file_template,
                 media=track,
@@ -1738,6 +1812,7 @@ class DownloadJobService:
                 download_delay=bool(getattr(settings.data, "download_delay", False)),
                 defer_identity_collapse=True,
             )
+            destination_cover_existed = getattr(dl, "_cover_existed_before_move", None)
             outcome, new_path = result if isinstance(result, tuple) else (None, result)
             successful = {outcome_cls.DOWNLOADED, outcome_cls.COPIED}
             if outcome not in successful or not new_path:
@@ -1751,12 +1826,27 @@ class DownloadJobService:
                 return
 
             verified_new = Path(str(new_path))
-            verified_quality = self._verify_audio_output(
-                verified_new,
-                requested_quality=quality,
-                delivered_quality=getattr(dl, "last_delivered_quality", None),
-                allow_cd_fallback=False,
-            )
+            try:
+                verified_quality = self._verify_audio_output(
+                    verified_new,
+                    requested_quality=quality,
+                    delivered_quality=getattr(dl, "last_delivered_quality", None),
+                    allow_cd_fallback=False,
+                )
+            except Exception:
+                # The replacement failed verification before any library file
+                # was touched; remove the freshly downloaded copy, its sidecars,
+                # and its replacement row.
+                self._cleanup_failed_upgrade_replacement(
+                    db,
+                    verified_new,
+                    old_path,
+                    old_existed=old_existed,
+                    lyrics_existed_before=lyrics_existed_before,
+                    cover_existed_before=cover_existed_before,
+                    destination_cover_existed=destination_cover_existed,
+                )
+                raise
 
             # Final cancellation check + atomic conditional transition immediately
             # before destructive filesystem cleanup; once cleanup_replaced_track_files

@@ -228,7 +228,7 @@ def test_row_probe_fails_fast_when_workers_hang():
     assert elapsed < 2.0
 
 
-def test_hung_folder_probe_is_not_restarted_while_in_flight(monkeypatch):
+def test_hung_folder_probe_is_not_restarted_while_in_flight(monkeypatch, tmp_path):
     from tidal_dl.helper import library_scanner as scanner
 
     release = threading.Event()
@@ -240,7 +240,9 @@ def test_hung_folder_probe_is_not_restarted_while_in_flight(monkeypatch):
         return True
 
     monkeypatch.setattr(scanner, "music_root_offline", hung_probe)
-    root = "/music/hung-share-probe-fixture"
+    root_path = tmp_path / "hung-share-probe-fixture"
+    root_path.mkdir()
+    root = str(root_path)
     key = scanner._music_root_key(root)
     try:
         assert scanner.music_root_online(root) is False

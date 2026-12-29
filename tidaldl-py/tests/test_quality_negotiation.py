@@ -555,6 +555,20 @@ def test_capped_session_accepts_cd_when_flac_hires_offered_and_hifi_down():
     assert warnings == [SESSION_HIRES_FALLBACK_NOTICE]
 
 
+def test_strict_upgrade_rejects_session_capped_cd_fallback():
+    from tests.test_hires_flac_quality import _listed_hires_track, _oauth_cd_stream
+    from tidal_dl.download.streams import QualityMismatchError
+
+    subject, warnings = _dead_hifi_subject()
+    subject.tidal.session_max_quality = "LOSSLESS"
+    subject.allow_cd_fallback = False
+
+    with pytest.raises(QualityMismatchError, match="FLAC_HIRES"):
+        subject._get_stream_info(_listed_hires_track(_oauth_cd_stream()))
+    assert warnings == []
+    assert getattr(subject, "last_delivered_quality", None) is None
+
+
 def test_capable_session_still_fail_closes_when_flac_hires_and_hifi_down():
     from tests.test_hires_flac_quality import _listed_hires_track, _oauth_cd_stream
     from tidal_dl.download.streams import QualityMismatchError

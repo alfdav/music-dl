@@ -14,8 +14,8 @@ def test_api_module_import_does_not_fetch_remote_keys(monkeypatch):
 
     api = import_api_fresh(monkeypatch, fake_get)
 
-    assert api.getNum() == 2
-    assert api.getItem(0)["clientId"] == "4N3n6Q1x95LL5K7p"
+    assert api.getNum() == 3
+    assert api.getItem(0)["clientId"] == "fX2JxdmntZWK0ixT"
     fake_get.assert_not_called()
 
 
@@ -30,7 +30,7 @@ def test_refresh_api_keys_keeps_bundled_keys_when_gist_content_is_bad(monkeypatc
     assert api.refresh_api_keys() is False
 
     assert api.getVersion() == "1.0.2"
-    assert api.getItem(0)["clientId"] == "4N3n6Q1x95LL5K7p"
+    assert api.getItem(0)["clientId"] == "fX2JxdmntZWK0ixT"
 
 
 def test_refresh_api_keys_updates_keys_when_gist_has_content(monkeypatch):
@@ -60,7 +60,7 @@ def test_refresh_api_keys_updates_keys_when_gist_has_content(monkeypatch):
     fake_get.assert_called_once()
 
 
-def test_first_valid_index_prefers_bundled_web_after_remote_refresh(monkeypatch):
+def test_first_valid_index_prefers_bundled_default_after_remote_refresh(monkeypatch):
     content = """{
       "version": "9.9.9",
       "keys": [
@@ -76,4 +76,4 @@ def test_first_valid_index_prefers_bundled_web_after_remote_refresh(monkeypatch)
 
     assert api.refresh_api_keys() is True
     assert api.first_valid_index() == 0
-    assert api.getItem(0)["clientId"] == "4N3n6Q1x95LL5K7p"
+    assert api.getItem(0)["clientId"] == "fX2JxdmntZWK0ixT"

@@ -157,6 +157,10 @@ class FileMixin:
         """Move a cover file to the destination."""
         # Build cover filename
         path_file_cover: pathlib.Path = file_media_dst.parent / COVER_NAME
+        try:
+            self._cover_existed_before_move = path_file_cover.is_file()
+        except OSError:
+            self._cover_existed_before_move = True
         result: bool = self._move_file(path_cover, path_file_cover)
 
         return result

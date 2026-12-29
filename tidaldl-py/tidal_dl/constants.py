@@ -84,8 +84,8 @@ QUALITY_STRING_TO_ENUM: dict[str, Quality] = {
 }
 
 # Well-known track ID used to probe the account's maximum quality.
-# Fleetwood Mac – "Dreams" is widely available and tagged HI_RES_LOSSLESS.
-QUALITY_PROBE_TRACK_ID: str = "59727857"
+# Michael Jackson – "The Girl Is Mine" is widely available and tagged HI_RES_LOSSLESS.
+QUALITY_PROBE_TRACK_ID: str = "1781878"
 
 
 class QualityVideo(StrEnum):

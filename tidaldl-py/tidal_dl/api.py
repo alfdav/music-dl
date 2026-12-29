@@ -17,6 +17,14 @@ __KEYS_JSON__: str = """
     "version": "1.0.2",
     "keys": [
         {
+            "platform": "Tidal",
+            "formats": "Normal/High/HiFi/Master",
+            "clientId": "fX2JxdmntZWK0ixT",
+            "clientSecret": "1Nn9AfDAjxrgJFJbKNWLeAyKGVGmINuXPPLHVXAvxAg=",
+            "valid": "True",
+            "from": "tidalapi default client (OAuth playback returns HI_RES_LOSSLESS)"
+        },
+        {
             "platform": "Tidal Web",
             "formats": "Normal/High/HiFi/Master",
             "clientId": "4N3n6Q1x95LL5K7p",
@@ -142,6 +150,6 @@ def refresh_api_keys(timeout: float | None = None) -> bool:
     remote_ids = {key.get("clientId") for key in remote["keys"]}
     extras = [key for key in bundled["keys"] if key.get("clientId") and key["clientId"] not in remote_ids]
     remote["keys"].extend(extras)
-    remote["keys"].sort(key=lambda key: key.get("clientId") != "4N3n6Q1x95LL5K7p")
+    remote["keys"].sort(key=lambda key: key.get("clientId") != "fX2JxdmntZWK0ixT")
     _API_KEYS = remote
     return True

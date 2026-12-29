@@ -298,6 +298,8 @@ class StreamMixin:
                 probe()
         if session_can_deliver_hires(self._session_max_quality()) is not False:
             return False
+        if getattr(self, "allow_cd_fallback", True) is False:
+            return False
         self._pending_session_capped_cd = True
         return True
 

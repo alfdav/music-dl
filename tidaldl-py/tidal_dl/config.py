@@ -360,15 +360,15 @@ class Tidal(BaseConfig[ModelToken]):
         self.active_source = DownloadSource.OAUTH
         self.hifi_client: HiFiApiClient | None = None
         # In-memory only. OAuth playback cap for this login client, not account tier.
-        # Proposed later: login-client picker overlapping Tidal auth v2.
         # Do not persist, wipe token.json, or start a new login from this field.
         self.session_max_quality: str | None = None
         self._hires_fallback_notice_emitted = False
         self._active_key_index = 0
         self.token_from_storage = self.read(self.file_path)
 
-        # Apply the first valid API key from the managed key list.
-        self._apply_api_key(0)
+        # Apply the client that owns this token, or the preferred client for a
+        # fresh login, from the managed key list.
+        self._apply_preferred_api_key()
 
         # Initialise the response cache (TTL applied after settings load).
         ttl = settings.data.api_cache_ttl_sec if settings else 300
@@ -590,6 +590,27 @@ class Tidal(BaseConfig[ModelToken]):
         applied = self._apply_api_key(index)
         return refreshed and applied
 
+    def _preferred_client_id(self) -> str:
+        """Client that should own this session: stored, legacy Web, or default."""
+        stored = getattr(self.data, "client_id", None)
+        if isinstance(stored, str) and stored:
+            return stored
+        if self.token_from_storage:
+            return "4N3n6Q1x95LL5K7p"
+        return "fX2JxdmntZWK0ixT"
+
+    def _apply_preferred_api_key(self) -> bool:
+        """Apply the preferred managed key, falling back to the first valid one."""
+        preferred = self._preferred_client_id()
+        keys = _api.getItems()
+        for index, key in enumerate(keys):
+            if key.get("clientId") == preferred and key.get("valid") == "True":
+                return self._apply_api_key(index)
+        for index, key in enumerate(keys):
+            if key.get("valid") == "True" and key.get("clientId"):
+                return self._apply_api_key(index)
+        return False
+
     def _apply_api_key(self, index: int) -> bool:
         """Apply the API key at *index* from the managed key list to the session config.
 
@@ -611,10 +632,11 @@ class Tidal(BaseConfig[ModelToken]):
     def _try_login_with_key_rotation(self, quiet: bool = False) -> bool:
         """Attempt token login, rotating through all available API keys on failure.
 
-        Iterates :func:`tidal_dl.api.getItems` in order.  The first key that
-        allows a successful ``login_token()`` call wins and is recorded as the
-        active key.  Falls back to the original ``tidalapi`` credentials if
-        the managed list is exhausted.
+        Tries the token's preferred client first, then the rest of
+        :func:`tidal_dl.api.getItems`.  The first key that allows a successful
+        ``login_token()`` call wins and is recorded as the active key.  Falls
+        back to the original ``tidalapi`` credentials if the managed list is
+        exhausted, then restores the preferred managed key on failure.
 
         Args:
             quiet (bool): Suppress per-key failure messages (used when Hi-Fi is
@@ -624,9 +646,12 @@ class Tidal(BaseConfig[ModelToken]):
             bool: True if login succeeded with any key.
         """
         self.refresh_api_keys()
-        keys = _api.getItems()
+        preferred = self._preferred_client_id()
+        indexed_keys = sorted(
+            enumerate(_api.getItems()), key=lambda item: item[1].get("clientId") != preferred
+        )
 
-        for index, key in enumerate(keys):
+        for index, key in indexed_keys:
             if key.get("valid") != "True" or not key.get("clientId"):
                 continue
 
@@ -647,7 +672,10 @@ class Tidal(BaseConfig[ModelToken]):
         # is allowed to delete the token file on failure.
         self.session.config.client_id = self.original_client_id
         self.session.config.client_secret = self.original_client_secret
-        return self.login_token(do_pkce=self.is_pkce, delete_on_failure=not quiet, quiet=quiet)
+        restored = self.login_token(do_pkce=self.is_pkce, delete_on_failure=not quiet, quiet=quiet)
+        if not restored:
+            self._apply_preferred_api_key()
+        return restored
 
     def login_token(self, do_pkce: bool = False, delete_on_failure: bool = False, quiet: bool = False) -> bool:
         """Attempt to restore a session from a stored token.
@@ -663,6 +691,18 @@ class Tidal(BaseConfig[ModelToken]):
         """
         self.is_pkce = do_pkce
         result = False
+
+        stored_client = getattr(self.data, "client_id", None)
+        active_client = getattr(getattr(self.session, "config", None), "client_id", None)
+        if (
+            isinstance(stored_client, str)
+            and isinstance(active_client, str)
+            and stored_client
+            and active_client
+            and stored_client != active_client
+            and self.session_mode is SessionMode.NORMAL
+        ):
+            return False
 
         if self.token_from_storage:
             try:
@@ -766,6 +806,9 @@ class Tidal(BaseConfig[ModelToken]):
         result = self.session.check_login()
 
         if result:
+            client_id = getattr(getattr(self.session, "config", None), "client_id", None)
+            if isinstance(client_id, str):
+                self.set_option("client_id", client_id)
             self.token_persist()
             self.refresh_account_quality()
 
@@ -1051,13 +1094,13 @@ class Tidal(BaseConfig[ModelToken]):
         """Report account vs this-login quality. Never change the setting.
 
         Account ``highestSoundQuality`` can be HI_RES while this OAuth client
-        (Tidal Web API key [0]) silently returns LOSSLESS 16/44.1. Measure the
+        (Tidal Web) silently returns LOSSLESS 16/44.1. Measure the
         login with OAuth ``get_stream`` and store ``session_max_quality``
         in-memory only.
 
-        Proposed later (do not implement here): a login-client picker overlapping
-        Tidal auth v2 so a Hi-Res-capable client can be chosen. Never wipe
-        token.json and never start a new login from this probe.
+        Fresh logins prefer the Hi-Res-capable default client; legacy Web tokens
+        keep Web until reset and re-login. Never wipe token.json and never start
+        a new login from this probe.
 
         Known limitation (issue #268 F13): the worker thread acquires
         ``stream_lock``. If the probe times out, the caller moves on while the
