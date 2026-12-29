@@ -15,7 +15,6 @@ Supported formats and tag locations (mirrors the write logic in metadata.py):
 from __future__ import annotations
 
 import asyncio
-import contextvars
 import functools
 import os
 import pathlib

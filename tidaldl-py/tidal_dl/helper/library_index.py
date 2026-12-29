@@ -870,362 +870,358 @@ class LibraryIndex:
 
     def _background_path_reconcile(self) -> None:
         db = None
-        cache_ctx = cover_cache_pass()
         self._update_reconcile_progress(phase="walking")
-        try:
-            cache_ctx.__enter__()
-            scan_dirs = _scan_directories()
-            if any(_scan_root_unlistable(root) for root in scan_dirs):
-                logger.warning("Library folder is not readable — skipping reconcile to preserve cache")
+        with cover_cache_pass():
+            try:
+                scan_dirs = _scan_directories()
+                if any(_scan_root_unlistable(root) for root in scan_dirs):
+                    logger.warning("Library folder is not readable — skipping reconcile to preserve cache")
+                    self._complete_reconcile_progress(
+                        phase="error",
+                        done=True,
+                        error=_UNREADABLE_ROOT_ERROR,
+                        last_at=True,
+                    )
+                    return
+                db = library_db()
+                if scan_dirs:
+                    _migrate_volume_prefixes(db, scan_dirs)
+                result = _run_path_reconcile(
+                    db, scan_dirs, on_progress=self._update_reconcile_progress
+                )
+                unreadable_roots = _unreadable_roots(scan_dirs, result.skipped_dirs)
+                repaired = 0
+                if not unreadable_roots:
+                    repaired = self._reconcile_library_rows(
+                        db,
+                        scan_dirs=scan_dirs,
+                        on_progress=lambda **kw: self._update_reconcile_progress(
+                            phase=kw.get("phase", "repairing"),
+                            scanned=kw.get("scanned", 0),
+                            total=kw.get("total", 0),
+                        ),
+                    )
+                if not result.unchanged:
+                    dropped = drop_skipped_scan_paths(db)
+                    if dropped:
+                        logger.info("Dropped %d rows under skipped directories", dropped)
+                if unreadable_roots:
+                    logger.warning("Library folder is not readable — skipping reconcile to preserve cache")
+                if not unreadable_roots:
+                    _record_completion(db, "last_reconcile_at")
+                remember_playback_migrations(result.migrations)
+                if not result.unchanged or repaired:
+                    self._finish_album_scan(db)
+                    db = None
+                else:
+                    invalidate_library_db()
+                    db = None
                 self._complete_reconcile_progress(
-                    phase="error",
+                    phase="error" if unreadable_roots else "done",
                     done=True,
-                    error=_UNREADABLE_ROOT_ERROR,
+                    migrated=len(result.migrations),
+                    indexed=len(result.indexed),
+                    missing=len(result.marked_missing),
+                    directory_moves=len(result.directory_moves),
+                    error=_UNREADABLE_ROOT_ERROR if unreadable_roots else None,
                     last_at=True,
                 )
-                return
-            db = library_db()
-            if scan_dirs:
-                _migrate_volume_prefixes(db, scan_dirs)
-            result = _run_path_reconcile(
-                db, scan_dirs, on_progress=self._update_reconcile_progress
-            )
-            unreadable_roots = _unreadable_roots(scan_dirs, result.skipped_dirs)
-            repaired = 0
-            if not unreadable_roots:
-                repaired = self._reconcile_library_rows(
-                    db,
-                    scan_dirs=scan_dirs,
-                    on_progress=lambda **kw: self._update_reconcile_progress(
-                        phase=kw.get("phase", "repairing"),
-                        scanned=kw.get("scanned", 0),
-                        total=kw.get("total", 0),
-                    ),
-                )
-            if not result.unchanged:
-                dropped = drop_skipped_scan_paths(db)
-                if dropped:
-                    logger.info("Dropped %d rows under skipped directories", dropped)
-            if unreadable_roots:
-                logger.warning("Library folder is not readable — skipping reconcile to preserve cache")
-            if not unreadable_roots:
-                _record_completion(db, "last_reconcile_at")
-            remember_playback_migrations(result.migrations)
-            if not result.unchanged or repaired:
-                self._finish_album_scan(db)
-                db = None
-            else:
-                invalidate_library_db()
-                db = None
-            self._complete_reconcile_progress(
-                phase="error" if unreadable_roots else "done",
-                done=True,
-                migrated=len(result.migrations),
-                indexed=len(result.indexed),
-                missing=len(result.marked_missing),
-                directory_moves=len(result.directory_moves),
-                error=_UNREADABLE_ROOT_ERROR if unreadable_roots else None,
-                last_at=True,
-            )
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("Path reconcile failed: %s", exc)
-            self._complete_reconcile_progress(phase="error", done=True, error=str(exc))
-        finally:
-            cache_ctx.__exit__(None, None, None)
-            if db is not None:
-                db.release_transaction()
-            with self._scan_lock:
-                self._reconcile_running = False
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Path reconcile failed: %s", exc)
+                self._complete_reconcile_progress(phase="error", done=True, error=str(exc))
+            finally:
+                if db is not None:
+                    db.release_transaction()
+                with self._scan_lock:
+                    self._reconcile_running = False
 
     def _background_scan(self, rescan: bool, force: bool = False) -> None:
         """Walk all configured dirs, read tags for unknown files, prune deleted ones."""
-        cache_ctx = cover_cache_pass()
         full_walk = rescan or force
         db = None
         self._update_scan_progress(**_new_scan_progress(phase="preparing"))
-        try:
-            cache_ctx.__enter__()
-            scan_dirs = _scan_directories()
-            _backup_library_db(Path(path_config_base()) / "library.db")
-            db = library_db()
+        with cover_cache_pass():
+            try:
+                scan_dirs = _scan_directories()
+                _backup_library_db(Path(path_config_base()) / "library.db")
+                db = library_db()
 
-            if scan_dirs:
-                _migrate_volume_prefixes(db, scan_dirs)
+                if scan_dirs:
+                    _migrate_volume_prefixes(db, scan_dirs)
 
-            db.collapse_unicode_path_twins()
-            db.commit()
+                db.collapse_unicode_path_twins()
+                db.commit()
 
-            dropped_unrooted = drop_stale_library_rows(db, configured_music_roots(Settings))
-            if dropped_unrooted:
-                logger.info("Dropped %d rows outside music roots", dropped_unrooted)
+                dropped_unrooted = drop_stale_library_rows(db, configured_music_roots(Settings))
+                if dropped_unrooted:
+                    logger.info("Dropped %d rows outside music roots", dropped_unrooted)
 
-            if not scan_dirs:
-                logger.warning("No scan directories reachable — skipping scan to preserve cache")
-                self._complete_scan_progress(phase="done", scanned=0, total=0, done=True, error=None)
-                return
+                if not scan_dirs:
+                    logger.warning("No scan directories reachable — skipping scan to preserve cache")
+                    self._complete_scan_progress(phase="done", scanned=0, total=0, done=True, error=None)
+                    return
 
-            if any(music_root_offline(root, db) for root in scan_dirs):
-                logger.warning("Library folder is offline — skipping scan to preserve cache")
-                # Must COMPLETE (not just update) progress: without resetting
-                # _scan_running, one offline scan blocks every future scan
-                # until process restart.
-                self._complete_scan_progress(
-                    phase="error", scanned=0, total=0, done=True, error=_UNREADABLE_ROOT_ERROR
+                if any(music_root_offline(root, db) for root in scan_dirs):
+                    logger.warning("Library folder is offline — skipping scan to preserve cache")
+                    # Must COMPLETE (not just update) progress: without resetting
+                    # _scan_running, one offline scan blocks every future scan
+                    # until process restart.
+                    self._complete_scan_progress(
+                        phase="error", scanned=0, total=0, done=True, error=_UNREADABLE_ROOT_ERROR
+                    )
+                    return
+
+                prior_known = {canonical_library_path(path) for path in db.known_paths()}
+                known = set() if force else set(prior_known)
+                legacy_keys = _identityless_keys(db) if rescan and not force else set()
+                db.commit()
+
+                if not full_walk and _dir_signatures_unchanged(db, scan_dirs):
+                    logger.info("Directory signatures unchanged — skipping walk")
+                    db.stamp_complete_identity_rows()
+                    backfilled = _backfill_file_identity(db, None, scan_dirs)
+                    if backfilled:
+                        logger.info("Backfilled file identity for %d rows", backfilled)
+                    repaired = self._reconcile_library_rows(db, scan_dirs=scan_dirs)
+                    if repaired:
+                        logger.info("Repaired metadata for %d cached rows", repaired)
+                    dropped = drop_skipped_scan_paths(db)
+                    if dropped:
+                        logger.info("Dropped %d rows under skipped directories", dropped)
+                    _record_completion(db, "last_scan_at")
+                    self._finish_album_scan(db)
+                    db = None
+                    self._complete_scan_progress(phase="done", scanned=0, total=0, done=True, error=None)
+                    return
+
+                self._update_scan_progress(phase="discovering", scanned=0, total=0, done=False, error=None)
+                on_disk_by_key: dict[str, str] = {}
+                walk_errors: set[str] = set()
+                discovery_failures: set[str] = set()
+
+                def _on_walk_error(exc: OSError) -> None:
+                    if exc.filename:
+                        walk_errors.add(canonical_library_path(os.path.normpath(str(exc.filename))))
+
+                for scan_dir in scan_dirs:
+                    for walk_root, dirs, files in os.walk(scan_dir, onerror=_on_walk_error):
+                        dirs[:] = [name for name in dirs if not is_skipped_scan_dir(name)]
+                        for fname in files:
+                            f = Path(walk_root) / fname
+                            try:
+                                if path_has_skipped_scan_dir(f):
+                                    continue
+                                if f.is_symlink():
+                                    continue
+                                if f.suffix.lower() not in _AUDIO_EXTENSIONS:
+                                    continue
+                                listed = str(f)
+                                key = canonical_library_path(listed)
+                                on_disk_by_key[key] = prefer_listed_spelling(on_disk_by_key.get(key), listed)
+                            except (OSError, OverflowError, ValueError) as exc:
+                                logger.warning("Skipping file: %s", type(exc).__name__)
+                                discovery_failures.add(
+                                    canonical_library_path(os.path.normpath(str(f)))
+                                )
+                                continue
+                            self._update_scan_progress(
+                                phase="discovering",
+                                scanned=len(on_disk_by_key),
+                                total=0,
+                                done=False,
+                            )
+
+                disk_paths = set(on_disk_by_key)
+                unreadable_roots = [
+                    root for root in scan_dirs
+                    if canonical_library_path(os.path.normpath(str(root))) in walk_errors
+                ]
+                if unreadable_roots:
+                    logger.warning(
+                        "%d library folder(s) not readable — skipping scan to preserve cache",
+                        len(unreadable_roots),
+                    )
+                    self._complete_scan_progress(phase="error", done=True, error=_UNREADABLE_ROOT_ERROR)
+                    return
+
+                _align_scan_spellings(db, on_disk_by_key, scan_dirs)
+
+                protected = walk_errors | discovery_failures
+                migrated_old = _migrate_moved_scan_paths(
+                    db,
+                    prior_known,
+                    disk_paths,
+                    scan_dirs,
+                    skip_paths=protected,
+                    on_disk_by_key=on_disk_by_key,
                 )
-                return
+                if not full_walk:
+                    known = {canonical_library_path(path) for path in db.known_paths()}
+                db.commit()
 
-            prior_known = {canonical_library_path(path) for path in db.known_paths()}
-            known = set() if force else set(prior_known)
-            legacy_keys = _identityless_keys(db) if rescan and not force else set()
-            db.commit()
+                new_paths = disk_paths - known
+                if rescan and not force:
+                    new_paths |= _paths_changed_since_scan(
+                        db,
+                        disk_paths & prior_known,
+                        on_disk_by_key,
+                        legacy_keys=legacy_keys,
+                    )
 
-            if not full_walk and _dir_signatures_unchanged(db, scan_dirs):
-                logger.info("Directory signatures unchanged — skipping walk")
-                db.stamp_complete_identity_rows()
-                backfilled = _backfill_file_identity(db, None, scan_dirs)
-                if backfilled:
-                    logger.info("Backfilled file identity for %d rows", backfilled)
-                repaired = self._reconcile_library_rows(db, scan_dirs=scan_dirs)
-                if repaired:
-                    logger.info("Repaired metadata for %d cached rows", repaired)
+                pending: list[dict] = []
+                indexed = 0
+                io_error_dirs: set[str] = set()
+                self._update_scan_progress(
+                    phase="indexing",
+                    scanned=0,
+                    total=len(new_paths),
+                    done=False,
+                )
+                allowed = [str(directory) for directory in scan_dirs]
+                path_list = list(new_paths)
+                if path_list:
+                    workers = min(_METADATA_READ_WORKERS, len(path_list))
+                    ctx = contextvars.copy_context()
+                    with ThreadPoolExecutor(max_workers=workers) as pool:
+                        for offset in range(0, len(path_list), 100):
+                            batch = path_list[offset:offset + 100]
+                            listed_batch = [on_disk_by_key.get(path_str, path_str) for path_str in batch]
+                            results = pool.map(
+                                lambda listed: ctx.copy().run(
+                                    _read_file_metadata, Path(listed), scan_dirs, allowed
+                                ),
+                                listed_batch,
+                            )
+                            for listed, (meta, art_available, identity_fields, err) in zip(listed_batch, results):
+                                if err:
+                                    kind, error_name = err
+                                    if kind == "io":
+                                        io_error_dirs.add(canon_path(str(Path(listed).parent)))
+                                    logger.warning("Skipping file: %s", error_name)
+                                    continue
+                                if meta is None and not identity_fields:
+                                    io_error_dirs.add(canon_path(str(Path(listed).parent)))
+                                    continue
+                                pending.append(_pending_record(listed, meta, art_available, identity_fields))
+                                indexed += 1
+                                if len(pending) >= 50:
+                                    _flush_scan_records(db, pending)
+                                self._update_scan_progress(
+                                    phase="indexing",
+                                    scanned=indexed,
+                                    total=len(new_paths),
+                                    done=False,
+                                )
+                _flush_scan_records(db, pending)
+                if not full_walk:
+                    backfilled = _backfill_file_identity(
+                        db, disk_paths, scan_dirs, on_disk_by_key,
+                    )
+                    if backfilled:
+                        logger.info("Backfilled file identity for %d rows", backfilled)
+
+                if not force:
+                    repaired = self._reconcile_library_rows(db, scan_dirs=scan_dirs)
+                    if repaired:
+                        logger.info("Repaired metadata for %d cached rows", repaired)
+
+                self._update_scan_progress(phase="sweeping", scanned=0, total=0, done=False)
                 dropped = drop_skipped_scan_paths(db)
                 if dropped:
                     logger.info("Dropped %d rows under skipped directories", dropped)
+                prune_base = prior_known if full_walk else known
+                stale = prune_base - disk_paths
+                skipped_stale = {path for path in stale if path_has_skipped_scan_dir(path)}
+                unreadable_stale = {path for path in stale if _under_any_dir(path, protected)}
+                prune = stale - skipped_stale - unreadable_stale - migrated_old
+                if should_skip_mass_missing(len(prune_base), len(prune)):
+                    logger.warning(
+                        "Skipping prune: %d/%d paths would be removed — possible volume remount",
+                        len(prune),
+                        len(prune_base),
+                    )
+                elif prune:
+                    now = int(time.time())
+                    with db.write_transaction():
+                        for path in prune:
+                            db.mark_missing(path, since=now)
+
+                restored = [
+                    row["path"] for row in db.missing_rows()
+                    if canonical_library_path(row["path"]) in disk_paths
+                ]
+                if restored:
+                    with db.write_transaction():
+                        for path in restored:
+                            db.clear_missing(path)
+
+                self._update_scan_progress(phase="finalizing", scanned=0, total=0, done=False)
+
+                try:
+                    rec = _path_reconciler(db, scan_dirs)
+                    current, unreadable = rec.walk_dirs()
+                    with db.write_transaction():
+                        db.replace_dir_signatures(
+                            {
+                                path: info.signature
+                                for path, info in current.items()
+                                if path not in io_error_dirs
+                            },
+                            checked_at=int(time.time()),
+                            keep_dirs=unreadable | io_error_dirs,
+                        )
+                except OSError:
+                    pass
+
+                missing = [
+                    row for row in db.metadata_repair_worklist()
+                    if not row.get("genre")
+                ][:200]
+                db.commit()
+                genre_updates: list[tuple[str, str]] = []
+                if missing:
+                    for row in missing:
+                        path_str = row["path"]
+                        p = Path(path_str)
+                        try:
+                            if not p.exists():
+                                continue
+                            audio = MutagenFile(str(p), easy=True)
+                            if audio and audio.tags:
+                                raw = audio.tags.get("genre")
+                                if raw and isinstance(raw, list):
+                                    genre = normalize_genre(str(raw[0]))
+                                elif raw:
+                                    genre = normalize_genre(str(raw))
+                                else:
+                                    genre = None
+                                if genre:
+                                    genre_updates.append((genre, path_str))
+                        except Exception:  # noqa: BLE001, S110
+                            pass
+                    if genre_updates:
+                        with db.write_transaction():
+                            db.set_genre_batch(genre_updates)
+
                 _record_completion(db, "last_scan_at")
+                run_library_maintenance(db, settings_cls=Settings)
                 self._finish_album_scan(db)
                 db = None
-                self._complete_scan_progress(phase="done", scanned=0, total=0, done=True, error=None)
-                return
-
-            self._update_scan_progress(phase="discovering", scanned=0, total=0, done=False, error=None)
-            on_disk_by_key: dict[str, str] = {}
-            walk_errors: set[str] = set()
-            discovery_failures: set[str] = set()
-
-            def _on_walk_error(exc: OSError) -> None:
-                if exc.filename:
-                    walk_errors.add(canonical_library_path(os.path.normpath(str(exc.filename))))
-
-            for scan_dir in scan_dirs:
-                for walk_root, dirs, files in os.walk(scan_dir, onerror=_on_walk_error):
-                    dirs[:] = [name for name in dirs if not is_skipped_scan_dir(name)]
-                    for fname in files:
-                        f = Path(walk_root) / fname
-                        try:
-                            if path_has_skipped_scan_dir(f):
-                                continue
-                            if f.is_symlink():
-                                continue
-                            if f.suffix.lower() not in _AUDIO_EXTENSIONS:
-                                continue
-                            listed = str(f)
-                            key = canonical_library_path(listed)
-                            on_disk_by_key[key] = prefer_listed_spelling(on_disk_by_key.get(key), listed)
-                        except (OSError, OverflowError, ValueError) as exc:
-                            logger.warning("Skipping file: %s", type(exc).__name__)
-                            discovery_failures.add(
-                                canonical_library_path(os.path.normpath(str(f)))
-                            )
-                            continue
-                        self._update_scan_progress(
-                            phase="discovering",
-                            scanned=len(on_disk_by_key),
-                            total=0,
-                            done=False,
-                        )
-
-            disk_paths = set(on_disk_by_key)
-            unreadable_roots = [
-                root for root in scan_dirs
-                if canonical_library_path(os.path.normpath(str(root))) in walk_errors
-            ]
-            if unreadable_roots:
-                logger.warning(
-                    "%d library folder(s) not readable — skipping scan to preserve cache",
-                    len(unreadable_roots),
+                self._complete_scan_progress(
+                    phase="done",
+                    done=True,
+                    scanned=indexed,
+                    total=len(new_paths),
+                    error=None,
                 )
-                self._complete_scan_progress(phase="error", done=True, error=_UNREADABLE_ROOT_ERROR)
-                return
-
-            _align_scan_spellings(db, on_disk_by_key, scan_dirs)
-
-            protected = walk_errors | discovery_failures
-            migrated_old = _migrate_moved_scan_paths(
-                db,
-                prior_known,
-                disk_paths,
-                scan_dirs,
-                skip_paths=protected,
-                on_disk_by_key=on_disk_by_key,
-            )
-            if not full_walk:
-                known = {canonical_library_path(path) for path in db.known_paths()}
-            db.commit()
-
-            new_paths = disk_paths - known
-            if rescan and not force:
-                new_paths |= _paths_changed_since_scan(
-                    db,
-                    disk_paths & prior_known,
-                    on_disk_by_key,
-                    legacy_keys=legacy_keys,
-                )
-
-            pending: list[dict] = []
-            indexed = 0
-            io_error_dirs: set[str] = set()
-            self._update_scan_progress(
-                phase="indexing",
-                scanned=0,
-                total=len(new_paths),
-                done=False,
-            )
-            allowed = [str(directory) for directory in scan_dirs]
-            path_list = list(new_paths)
-            if path_list:
-                workers = min(_METADATA_READ_WORKERS, len(path_list))
-                ctx = contextvars.copy_context()
-                with ThreadPoolExecutor(max_workers=workers) as pool:
-                    for offset in range(0, len(path_list), 100):
-                        batch = path_list[offset:offset + 100]
-                        listed_batch = [on_disk_by_key.get(path_str, path_str) for path_str in batch]
-                        results = pool.map(
-                            lambda listed: ctx.copy().run(
-                                _read_file_metadata, Path(listed), scan_dirs, allowed
-                            ),
-                            listed_batch,
-                        )
-                        for listed, (meta, art_available, identity_fields, err) in zip(listed_batch, results):
-                            if err:
-                                kind, error_name = err
-                                if kind == "io":
-                                    io_error_dirs.add(canon_path(str(Path(listed).parent)))
-                                logger.warning("Skipping file: %s", error_name)
-                                continue
-                            if meta is None and not identity_fields:
-                                io_error_dirs.add(canon_path(str(Path(listed).parent)))
-                                continue
-                            pending.append(_pending_record(listed, meta, art_available, identity_fields))
-                            indexed += 1
-                            if len(pending) >= 50:
-                                _flush_scan_records(db, pending)
-                            self._update_scan_progress(
-                                phase="indexing",
-                                scanned=indexed,
-                                total=len(new_paths),
-                                done=False,
-                            )
-            _flush_scan_records(db, pending)
-            if not full_walk:
-                backfilled = _backfill_file_identity(
-                    db, disk_paths, scan_dirs, on_disk_by_key,
-                )
-                if backfilled:
-                    logger.info("Backfilled file identity for %d rows", backfilled)
-
-            if not force:
-                repaired = self._reconcile_library_rows(db, scan_dirs=scan_dirs)
-                if repaired:
-                    logger.info("Repaired metadata for %d cached rows", repaired)
-
-            self._update_scan_progress(phase="sweeping", scanned=0, total=0, done=False)
-            dropped = drop_skipped_scan_paths(db)
-            if dropped:
-                logger.info("Dropped %d rows under skipped directories", dropped)
-            prune_base = prior_known if full_walk else known
-            stale = prune_base - disk_paths
-            skipped_stale = {path for path in stale if path_has_skipped_scan_dir(path)}
-            unreadable_stale = {path for path in stale if _under_any_dir(path, protected)}
-            prune = stale - skipped_stale - unreadable_stale - migrated_old
-            if should_skip_mass_missing(len(prune_base), len(prune)):
-                logger.warning(
-                    "Skipping prune: %d/%d paths would be removed — possible volume remount",
-                    len(prune),
-                    len(prune_base),
-                )
-            elif prune:
-                now = int(time.time())
-                with db.write_transaction():
-                    for path in prune:
-                        db.mark_missing(path, since=now)
-
-            restored = [
-                row["path"] for row in db.missing_rows()
-                if canonical_library_path(row["path"]) in disk_paths
-            ]
-            if restored:
-                with db.write_transaction():
-                    for path in restored:
-                        db.clear_missing(path)
-
-            self._update_scan_progress(phase="finalizing", scanned=0, total=0, done=False)
-
-            try:
-                rec = _path_reconciler(db, scan_dirs)
-                current, unreadable = rec.walk_dirs()
-                with db.write_transaction():
-                    db.replace_dir_signatures(
-                        {
-                            path: info.signature
-                            for path, info in current.items()
-                            if path not in io_error_dirs
-                        },
-                        checked_at=int(time.time()),
-                        keep_dirs=unreadable | io_error_dirs,
-                    )
-            except OSError:
-                pass
-
-            missing = [
-                row for row in db.metadata_repair_worklist()
-                if not row.get("genre")
-            ][:200]
-            db.commit()
-            genre_updates: list[tuple[str, str]] = []
-            if missing:
-                for row in missing:
-                    path_str = row["path"]
-                    p = Path(path_str)
-                    try:
-                        if not p.exists():
-                            continue
-                        audio = MutagenFile(str(p), easy=True)
-                        if audio and audio.tags:
-                            raw = audio.tags.get("genre")
-                            if raw and isinstance(raw, list):
-                                genre = normalize_genre(str(raw[0]))
-                            elif raw:
-                                genre = normalize_genre(str(raw))
-                            else:
-                                genre = None
-                            if genre:
-                                genre_updates.append((genre, path_str))
-                    except Exception:  # noqa: BLE001, S110
-                        pass
-                if genre_updates:
-                    with db.write_transaction():
-                        db.set_genre_batch(genre_updates)
-
-            _record_completion(db, "last_scan_at")
-            run_library_maintenance(db, settings_cls=Settings)
-            self._finish_album_scan(db)
-            db = None
-            self._complete_scan_progress(
-                phase="done",
-                done=True,
-                scanned=indexed,
-                total=len(new_paths),
-                error=None,
-            )
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("Scan failed: %s", exc)
-            self._complete_scan_progress(phase="error", done=True, error=str(exc))
-        finally:
-            cache_ctx.__exit__(None, None, None)
-            if db is not None:
-                db.release_transaction()
-            with self._scan_lock:
-                self._scan_running = False
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Scan failed: %s", exc)
+                self._complete_scan_progress(phase="error", done=True, error=str(exc))
+            finally:
+                if db is not None:
+                    db.release_transaction()
+                with self._scan_lock:
+                    self._scan_running = False
 
 
 default_index = LibraryIndex()
