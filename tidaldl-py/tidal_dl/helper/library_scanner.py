@@ -950,14 +950,29 @@ def extract_release_metadata(easy_tags: object, raw_tags: object) -> dict:
     }
 
 
-_COVER_DIR_CACHE: dict[str, tuple[float, bool]] = {}
+_COVER_DIR_CACHE: dict[str, bool] = {}
 _COVER_DIR_CACHE_LOCK = threading.Lock()
-_COVER_DIR_CACHE_TTL_SEC = 30.0
-_COVER_DIR_CACHE_MAX = 4096
+_COVER_DIR_CACHE_ACTIVE = False
+
+
+def begin_cover_cache_pass() -> None:
+    """Enable a per-scan/reconcile sibling-cover cache and clear stale entries."""
+    global _COVER_DIR_CACHE_ACTIVE
+    with _COVER_DIR_CACHE_LOCK:
+        _COVER_DIR_CACHE.clear()
+        _COVER_DIR_CACHE_ACTIVE = True
+
+
+def end_cover_cache_pass() -> None:
+    """Disable and clear the pass-scoped sibling-cover cache."""
+    global _COVER_DIR_CACHE_ACTIVE
+    with _COVER_DIR_CACHE_LOCK:
+        _COVER_DIR_CACHE.clear()
+        _COVER_DIR_CACHE_ACTIVE = False
 
 
 def clear_cover_cache() -> None:
-    """Drop cached sibling-cover lookups at the start of a scan/reconcile pass."""
+    """Drop cached sibling-cover lookups."""
     with _COVER_DIR_CACHE_LOCK:
         _COVER_DIR_CACHE.clear()
 
@@ -967,11 +982,9 @@ def _sibling_cover_available(parent: pathlib.Path) -> bool:
     from tidal_dl.helper.release_gallery import COVER_NAMES
 
     key = str(parent)
-    now = time.monotonic()
     with _COVER_DIR_CACHE_LOCK:
-        hit = _COVER_DIR_CACHE.get(key)
-        if hit is not None and now - hit[0] < _COVER_DIR_CACHE_TTL_SEC:
-            return hit[1]
+        if _COVER_DIR_CACHE_ACTIVE and key in _COVER_DIR_CACHE:
+            return _COVER_DIR_CACHE[key]
     wanted = {name.casefold() for name in COVER_NAMES}
     found = False
     try:
@@ -983,9 +996,8 @@ def _sibling_cover_available(parent: pathlib.Path) -> bool:
     except OSError:
         return False
     with _COVER_DIR_CACHE_LOCK:
-        if len(_COVER_DIR_CACHE) >= _COVER_DIR_CACHE_MAX:
-            _COVER_DIR_CACHE.clear()
-        _COVER_DIR_CACHE[key] = (now, found)
+        if _COVER_DIR_CACHE_ACTIVE:
+            _COVER_DIR_CACHE[key] = found
     return found
 
 

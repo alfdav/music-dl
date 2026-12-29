@@ -36,7 +36,9 @@ from tidal_dl.helper.library_reconcile import (
 from tidal_dl.helper.library_scanner import (
     LIBRARY_AUDIO_EXTENSIONS,
     art_available_from_audio,
+    begin_cover_cache_pass,
     clear_cover_cache,
+    end_cover_cache_pass,
     drop_skipped_scan_paths,
     drop_stale_library_rows,
     flush_record_batch,
@@ -280,6 +282,54 @@ def _backfill_file_identity(
     if not updates:
         return 0
     return db.backfill_file_identity(updates)
+
+
+def _pending_record(
+    path: str,
+    meta: dict | None,
+    art_available: bool,
+    identity_fields: dict,
+) -> dict:
+    """Build one scan/repair record shared by full scans and reconcile repair."""
+    if not meta:
+        return {
+            "path": path,
+            "status": "unreadable",
+            "art_available": art_available,
+            "codec": "unknown",
+            "metadata_complete": True,
+            **identity_fields,
+        }
+    return {
+        "path": path,
+        "status": "tagged" if meta["isrc"] else "needs_isrc",
+        "isrc": meta["isrc"] or None,
+        "artist": meta["artist"],
+        "title": meta["name"],
+        "album": meta["album"],
+        "album_artist": meta.get("album_artist"),
+        "release_date": meta.get("release_date"),
+        "track_number": meta.get("track_number"),
+        "track_total": meta.get("track_total"),
+        "disc_number": meta.get("disc_number"),
+        "disc_total": meta.get("disc_total"),
+        "musicbrainz_release_id": meta.get("musicbrainz_release_id"),
+        "musicbrainz_release_group_id": meta.get("musicbrainz_release_group_id"),
+        "provider_namespace": meta.get("provider_namespace"),
+        "provider_album_id": meta.get("provider_album_id"),
+        "barcode": meta.get("barcode"),
+        "duration": meta["duration"],
+        "genre": meta.get("genre"),
+        "quality": meta["quality"],
+        "fmt": meta["format"],
+        "codec": meta["codec"],
+        "metadata_complete": True,
+        "metadata_source": meta.get("metadata_source"),
+        "audio_digest": meta.get("audio_digest"),
+        "audio_digest_kind": meta.get("audio_digest_kind"),
+        "art_available": art_available,
+        **identity_fields,
+    }
 
 
 def _index_reconciled_file(
@@ -620,23 +670,30 @@ _nas_heartbeat_last: dict[str, bool] = {}
 def nas_heartbeat_once() -> dict[str, bool]:
     """Touch each music root so SMB sessions stay active; heal when one returns."""
     statuses: dict[str, bool] = {}
-    reconnected = False
+    reconnected: list[str] = []
     for root in _configured_music_paths():
         key = str(root)
         try:
             online = music_root_online(root, library_db)
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("NAS heartbeat probe failed for %s: %s", key, exc)
             online = False
         previous = _nas_heartbeat_last.get(key)
         if previous is False and online:
-            reconnected = True
-        _nas_heartbeat_last[key] = online
-        statuses[key] = online
+            reconnected.append(key)
+            statuses[key] = False
+        else:
+            _nas_heartbeat_last[key] = online
+            statuses[key] = online
     if reconnected:
         try:
             default_index.request_heal(force=True)
-        except Exception:  # noqa: BLE001, S110
-            pass
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("NAS heartbeat reconnect heal failed: %s", exc)
+        else:
+            for key in reconnected:
+                _nas_heartbeat_last[key] = True
+                statuses[key] = True
     return statuses
 
 
@@ -661,7 +718,8 @@ def run_nas_heartbeat(stop_event: threading.Event) -> None:
         if enabled:
             try:
                 statuses = nas_heartbeat_once()
-            except Exception:  # noqa: BLE001, S110
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("NAS heartbeat tick failed: %s", exc)
                 failed = True
         if not enabled:
             delay = 30.0
@@ -801,45 +859,7 @@ class LibraryIndex:
                 for row, (meta, art_available, identity_fields, err) in zip(chunk, results):
                     if err or (meta is None and not identity_fields):
                         continue
-                    if meta:
-                        pending.append({
-                            "path": row["path"],
-                            "status": "tagged" if meta["isrc"] else "needs_isrc",
-                            "isrc": meta["isrc"] or None,
-                            "artist": meta["artist"],
-                            "title": meta["name"],
-                            "album": meta["album"],
-                            "album_artist": meta.get("album_artist"),
-                            "release_date": meta.get("release_date"),
-                            "track_number": meta.get("track_number"),
-                            "track_total": meta.get("track_total"),
-                            "disc_number": meta.get("disc_number"),
-                            "disc_total": meta.get("disc_total"),
-                            "musicbrainz_release_id": meta.get("musicbrainz_release_id"),
-                            "musicbrainz_release_group_id": meta.get("musicbrainz_release_group_id"),
-                            "provider_namespace": meta.get("provider_namespace"),
-                            "provider_album_id": meta.get("provider_album_id"),
-                            "barcode": meta.get("barcode"),
-                            "duration": meta["duration"],
-                            "genre": meta.get("genre"),
-                            "quality": meta["quality"],
-                            "fmt": meta["format"],
-                            "codec": meta["codec"],
-                            "metadata_complete": True,
-                            "metadata_source": meta.get("metadata_source"),
-                            "audio_digest": meta.get("audio_digest"),
-                            "audio_digest_kind": meta.get("audio_digest_kind"),
-                            "art_available": art_available,
-                            **identity_fields,
-                        })
-                    else:
-                        pending.append({
-                            "path": row["path"],
-                            "status": "unreadable",
-                            "codec": "unknown",
-                            "metadata_complete": True,
-                            **identity_fields,
-                        })
+                    pending.append(_pending_record(row["path"], meta, art_available, identity_fields))
                     repaired += 1
                     report(phase="repairing", scanned=repaired, total=total, done=False)
                     if len(pending) >= 50:
@@ -849,7 +869,7 @@ class LibraryIndex:
 
     def _background_path_reconcile(self) -> None:
         db = None
-        clear_cover_cache()
+        begin_cover_cache_pass()
         self._update_reconcile_progress(phase="walking")
         try:
             scan_dirs = _scan_directories()
@@ -909,6 +929,7 @@ class LibraryIndex:
             logger.warning("Path reconcile failed: %s", exc)
             self._complete_reconcile_progress(phase="error", done=True, error=str(exc))
         finally:
+            end_cover_cache_pass()
             if db is not None:
                 db.release_transaction()
             with self._scan_lock:
@@ -916,7 +937,7 @@ class LibraryIndex:
 
     def _background_scan(self, rescan: bool, force: bool = False) -> None:
         """Walk all configured dirs, read tags for unknown files, prune deleted ones."""
-        clear_cover_cache()
+        begin_cover_cache_pass()
         full_walk = rescan or force
         db = None
         self._update_scan_progress(**_new_scan_progress(phase="preparing"))
@@ -1075,46 +1096,7 @@ class LibraryIndex:
                                     io_error_dirs.add(canon_path(str(Path(listed).parent)))
                                 logger.warning("Skipping file: %s", error_name)
                                 continue
-                            if meta:
-                                pending.append({
-                                    "path": listed,
-                                    "status": "tagged" if meta["isrc"] else "needs_isrc",
-                                    "isrc": meta["isrc"] or None,
-                                    "artist": meta["artist"],
-                                    "title": meta["name"],
-                                    "album": meta["album"],
-                                    "album_artist": meta.get("album_artist"),
-                                    "release_date": meta.get("release_date"),
-                                    "track_number": meta.get("track_number"),
-                                    "track_total": meta.get("track_total"),
-                                    "disc_number": meta.get("disc_number"),
-                                    "disc_total": meta.get("disc_total"),
-                                    "musicbrainz_release_id": meta.get("musicbrainz_release_id"),
-                                    "musicbrainz_release_group_id": meta.get("musicbrainz_release_group_id"),
-                                    "provider_namespace": meta.get("provider_namespace"),
-                                    "provider_album_id": meta.get("provider_album_id"),
-                                    "barcode": meta.get("barcode"),
-                                    "duration": meta["duration"],
-                                    "genre": meta.get("genre"),
-                                    "quality": meta["quality"],
-                                    "fmt": meta["format"],
-                                    "codec": meta["codec"],
-                                    "metadata_complete": True,
-                                    "metadata_source": meta.get("metadata_source"),
-                                    "audio_digest": meta.get("audio_digest"),
-                                    "audio_digest_kind": meta.get("audio_digest_kind"),
-                                    "art_available": art_available,
-                                    **identity_fields,
-                                })
-                            else:
-                                pending.append({
-                                    "path": listed,
-                                    "status": "unreadable",
-                                    "art_available": art_available,
-                                    "codec": "unknown",
-                                    "metadata_complete": True,
-                                    **identity_fields,
-                                })
+                            pending.append(_pending_record(listed, meta, art_available, identity_fields))
                             indexed += 1
                             if len(pending) >= 50:
                                 _flush_scan_records(db, pending)
@@ -1230,6 +1212,7 @@ class LibraryIndex:
             logger.warning("Scan failed: %s", exc)
             self._complete_scan_progress(phase="error", done=True, error=str(exc))
         finally:
+            end_cover_cache_pass()
             if db is not None:
                 db.release_transaction()
             with self._scan_lock:

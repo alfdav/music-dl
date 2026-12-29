@@ -4413,7 +4413,6 @@ function _renderLibraryPager(resultsArea, offset, limit, total, onPage) {
 
 async function loadLibrary(resultsArea, offset = 0) {
   const reqId = ++_libRequestId;
-  libraryOffset = offset;
   try {
     const data = await api('/library?sort=' + librarySort +
       '&limit=' + LIBRARY_PAGE_SIZE + '&offset=' + offset +
@@ -4467,7 +4466,6 @@ async function loadLibrary(resultsArea, offset = 0) {
 
 async function loadLibraryAlbums(resultsArea, query, offset = 0) {
   const reqId = ++_libRequestId;
-  libraryOffset = offset;
   while (resultsArea.firstChild) resultsArea.removeChild(resultsArea.firstChild);
   resultsArea.appendChild(h('div', { className: 'skeleton-row' }));
 
@@ -4545,7 +4543,6 @@ function _groupArtistTracks(tracks) {
 
 async function loadLibraryArtistGrouped(resultsArea, query, offset = 0) {
   const reqId = ++_libRequestId;
-  libraryOffset = offset;
   while (resultsArea.firstChild) resultsArea.removeChild(resultsArea.firstChild);
   resultsArea.appendChild(h('div', { className: 'skeleton-row' }));
 
