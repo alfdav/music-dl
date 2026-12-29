@@ -1725,6 +1725,7 @@ def test_failed_upgrade_cleanup_keeps_original_lyrics_and_other_dir_cover(tmp_pa
         old_existed=True,
         lyrics_existed_before=True,
         cover_existed_before=False,
+        download_started_at=cover.stat().st_mtime + 1,
     )
     assert not replacement.exists()
     assert old_lyrics.is_file()

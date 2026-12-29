@@ -1623,6 +1623,7 @@ class DownloadJobService:
         old_existed: bool,
         lyrics_existed_before: bool,
         cover_existed_before: bool,
+        download_started_at: float,
     ) -> None:
         old = Path(old_path)
         try:
@@ -1660,8 +1661,18 @@ class DownloadJobService:
         try:
             cover = replacement.parent / COVER_NAME
             same_parent = replacement.parent == old.parent
-            if cover.is_file() and same_parent and not cover_existed_before:
-                cover.unlink(missing_ok=True)
+            if cover.is_file():
+                if same_parent:
+                    if not cover_existed_before:
+                        cover.unlink(missing_ok=True)
+                else:
+                    other_entries = [
+                        entry
+                        for entry in replacement.parent.iterdir()
+                        if entry.name not in (COVER_NAME, replacement.name)
+                    ]
+                    if not other_entries and cover.stat().st_mtime >= download_started_at:
+                        cover.unlink(missing_ok=True)
         except OSError:
             pass
 
@@ -1793,6 +1804,7 @@ class DownloadJobService:
                 old_existed = True
                 lyrics_existed_before = True
                 cover_existed_before = True
+            download_started_at = time.time()
             result = dl.item(
                 file_template=file_template,
                 media=track,
@@ -1832,6 +1844,7 @@ class DownloadJobService:
                     old_existed=old_existed,
                     lyrics_existed_before=lyrics_existed_before,
                     cover_existed_before=cover_existed_before,
+                    download_started_at=download_started_at,
                 )
                 raise
 
