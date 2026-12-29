@@ -36,6 +36,7 @@ from tidal_dl.helper.library_scanner import (
     flush_record_batch,
     is_skipped_scan_dir,
     music_root_offline,
+    music_root_online,
     normalize_genre,
     path_has_skipped_scan_dir,
     read_metadata,
@@ -582,6 +583,59 @@ def _migrate_volume_prefixes(db: LibraryDB, scan_dirs: list[Path]) -> None:
         logger.info("Volume remount detected: rewriting %d paths", count)
         db.rewrite_volume_prefix(old_prefix, new_prefix)
         logger.info("Volume prefix migration complete — %d paths updated", count)
+
+
+_NAS_HEARTBEAT_MIN_SEC = 15
+_NAS_HEARTBEAT_MAX_SEC = 600
+_NAS_HEARTBEAT_DEFAULT_SEC = 60
+_nas_heartbeat_last: dict[str, bool] = {}
+
+
+def nas_heartbeat_once() -> dict[str, bool]:
+    """Touch each music root so SMB sessions stay active; heal when one returns."""
+    statuses: dict[str, bool] = {}
+    for root in _scan_directories():
+        key = str(root)
+        online = music_root_online(root, library_db)
+        previous = _nas_heartbeat_last.get(key)
+        if previous is False and online:
+            try:
+                default_index.request_heal(force=True)
+            except Exception:  # noqa: BLE001, S110
+                pass
+        _nas_heartbeat_last[key] = online
+        statuses[key] = online
+    return statuses
+
+
+def _nas_heartbeat_config() -> tuple[bool, int]:
+    try:
+        data = Settings().data
+        enabled = bool(getattr(data, "nas_heartbeat_enabled", True))
+        interval = int(getattr(data, "nas_heartbeat_interval_sec", _NAS_HEARTBEAT_DEFAULT_SEC) or _NAS_HEARTBEAT_DEFAULT_SEC)
+    except Exception:  # noqa: BLE001
+        enabled, interval = True, _NAS_HEARTBEAT_DEFAULT_SEC
+    return enabled, max(_NAS_HEARTBEAT_MIN_SEC, min(_NAS_HEARTBEAT_MAX_SEC, interval))
+
+
+def run_nas_heartbeat(stop_event: threading.Event) -> None:
+    """Background thread: keep NAS mounts warm and heal after reconnect."""
+    while not stop_event.is_set():
+        enabled, interval = _nas_heartbeat_config()
+        statuses: dict[str, bool] = {}
+        if enabled:
+            try:
+                statuses = nas_heartbeat_once()
+            except Exception:  # noqa: BLE001, S110
+                statuses = {}
+        if not enabled:
+            delay = 30.0
+        elif statuses and not all(statuses.values()):
+            delay = float(min(interval, _NAS_HEARTBEAT_MIN_SEC))
+        else:
+            delay = float(interval)
+        if stop_event.wait(delay):
+            return
 
 
 class LibraryIndex:

@@ -6784,6 +6784,8 @@ async function loadSettingsForm(container, accessContainer) {
       { title: 'Storage', fields: [
         { key: 'download_base_path', label: 'Download Path', type: 'path', helper: 'Where your music is saved' },
         { key: 'skip_existing', label: 'Skip Existing', type: 'toggle', helper: 'Skip tracks already downloaded to this path' },
+        { key: 'nas_heartbeat_enabled', label: 'Keep NAS Awake', type: 'toggle', helper: 'Touches the music folder periodically so SMB shares do not idle-disconnect. Refreshes the library when it returns.' },
+        { key: 'nas_heartbeat_interval_sec', label: 'NAS Heartbeat Interval (sec)', type: 'number', helper: '15\u2013600 seconds; default 60' },
       ]},
       { title: 'Quality', fields: [
         { key: 'quality_audio', label: 'Audio Quality', type: 'select', options: ['HI_RES_LOSSLESS', 'HI_RES', 'LOSSLESS', 'HIGH', 'LOW'], helper: 'Higher quality = larger files' },
