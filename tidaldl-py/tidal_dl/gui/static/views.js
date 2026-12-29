@@ -3803,7 +3803,6 @@ function renderLibrary(container) {
     pill.style.cursor = 'pointer';
     pill.addEventListener('click', () => {
       librarySort = sort;
-      libraryOffset = 0;
       if (recentAddedExpanded) {
         navigate('library');
         return;
@@ -3852,7 +3851,6 @@ function renderLibrary(container) {
   if (!recentAddedExpanded) {
     const _runLibSearch = () => {
       libraryQuery = libInput.value.trim();
-      libraryOffset = 0;
       if (librarySort === 'album') {
         loadLibraryAlbums(resultsArea, libraryQuery, 0);
       } else if (librarySort === 'artist') {
@@ -4327,7 +4325,6 @@ async function triggerReconcile(btn, resultsArea) {
         clearInterval(poll);
         labelEl.textContent = origLabel;
         btn.disabled = false;
-        libraryOffset = 0;
         _libraryAlbumCache.clear();
         await loadLibrary(resultsArea);
         const moved = (status.migrated || 0) + (status.indexed || 0);
@@ -4369,7 +4366,6 @@ async function triggerScan(btn, resultsArea, rescan) {
         textNode.textContent = origLabel;
         btn.classList.remove('scanning');
         btn.style.pointerEvents = '';
-        libraryOffset = 0;
         _libraryAlbumCache.clear();
         _failedAlbumArtUrls.clear();
         await loadLibrary(resultsArea);

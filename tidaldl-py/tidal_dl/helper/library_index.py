@@ -37,7 +37,6 @@ from tidal_dl.helper.library_scanner import (
     LIBRARY_AUDIO_EXTENSIONS,
     art_available_from_audio,
     begin_cover_cache_pass,
-    clear_cover_cache,
     end_cover_cache_pass,
     drop_skipped_scan_paths,
     drop_stale_library_rows,
@@ -1095,6 +1094,9 @@ class LibraryIndex:
                                 if kind == "io":
                                     io_error_dirs.add(canon_path(str(Path(listed).parent)))
                                 logger.warning("Skipping file: %s", error_name)
+                                continue
+                            if meta is None and not identity_fields:
+                                io_error_dirs.add(canon_path(str(Path(listed).parent)))
                                 continue
                             pending.append(_pending_record(listed, meta, art_available, identity_fields))
                             indexed += 1
