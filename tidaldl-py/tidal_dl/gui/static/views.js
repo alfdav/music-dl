@@ -4447,7 +4447,7 @@ async function loadLibrary(resultsArea, append) {
     _renderLibraryPager(resultsArea, libraryOffset, LIBRARY_PAGE_SIZE, libraryTotal, (page) => {
       libraryOffset = (page - 1) * LIBRARY_PAGE_SIZE;
       loadLibrary(resultsArea, false);
-      resultsArea.scrollIntoView({ block: 'start' });
+      resultsArea.scrollTop = 0;
     });
 
     return tracks.length;
@@ -4465,24 +4465,27 @@ async function loadLibrary(resultsArea, append) {
 
 async function loadLibraryAlbums(resultsArea, query) {
   const reqId = ++_libRequestId;
-  const state = _getLibraryAlbumState(query);
   while (resultsArea.firstChild) resultsArea.removeChild(resultsArea.firstChild);
-  if (state.albums.length === 0 && state.hasMore) {
-    resultsArea.appendChild(h('div', { className: 'skeleton-row' }));
-  }
+  resultsArea.appendChild(h('div', { className: 'skeleton-row' }));
 
   try {
-    const data = await _getLibraryAlbums(query);
+    const params = new URLSearchParams({
+      limit: String(LIBRARY_PAGE_SIZE),
+      offset: String(libraryOffset),
+    });
+    if (query) params.set('q', query);
+    const data = await api('/library/albums?' + params.toString());
     if (reqId !== _libRequestId) return;
     while (resultsArea.firstChild) resultsArea.removeChild(resultsArea.firstChild);
 
-    const countEl = textEl('div', data.total + ' albums', 'results-count');
+    const total = data.total || 0;
     resultsArea.appendChild(h('div', { className: 'results-header' },
       textEl('div', 'Albums', 'results-title'),
-      countEl
+      textEl('div', total + ' albums', 'results-count')
     ));
 
-    if (!data.albums || data.albums.length === 0) {
+    const albums = data.albums || [];
+    if (albums.length === 0) {
       resultsArea.appendChild(h('div', { className: 'empty-state' },
         textEl('div', query ? 'No albums match "' + query + '"' : 'No albums yet', 'empty-state-title'),
         textEl('div', 'Sync your library to populate albums.', 'empty-state-sub')
@@ -4491,80 +4494,13 @@ async function loadLibraryAlbums(resultsArea, query) {
     }
 
     const grid = h('div', { className: 'album-gallery' });
+    albums.forEach(album => grid.appendChild(_renderAlbumCard(album)));
     resultsArea.appendChild(grid);
-    let rendered = 0;
-    const paint = () => {
-      if (reqId !== _libRequestId || !grid.isConnected) return;
-      rendered = _appendMissingAlbumCards(
-        grid, state, rendered, reqId, LIBRARY_ALBUM_BATCH_SIZE,
-      );
-      countEl.textContent = state.total + ' albums';
-      if (rendered < state.albums.length) requestAnimationFrame(paint);
-    };
-    const attachLoadMore = () => {
-      if (!state.hasMore || reqId !== _libRequestId || !grid.isConnected) return;
-      let observer = null;
-      const updateLoadMoreLabel = (btn) => {
-        const remaining = Math.max(0, state.total - state.albums.length);
-        btn.textContent = 'Load more (' + remaining + ' remaining)';
-      };
-      const loadMoreBtn = h('button', {
-        className: 'load-more pill active',
-        type: 'button',
-      });
-      updateLoadMoreLabel(loadMoreBtn);
-
-      const loadMore = async () => {
-        if (reqId !== _libRequestId || !grid.isConnected || !state.hasMore) return;
-        loadMoreBtn.disabled = true;
-        loadMoreBtn.textContent = 'Loading...';
-        if (observer) observer.unobserve(loadMoreBtn);
-        try {
-          // Joins a page already in flight instead of starting at a stale offset.
-          await _loadNextLibraryAlbumPage(query);
-          if (reqId !== _libRequestId || !grid.isConnected) {
-            if (observer) observer.disconnect();
-            return;
-          }
-          paint();
-          if (state.hasMore) {
-            loadMoreBtn.disabled = false;
-            updateLoadMoreLabel(loadMoreBtn);
-            if (observer) observer.observe(loadMoreBtn);
-          } else {
-            if (observer) observer.disconnect();
-            loadMoreBtn.remove();
-          }
-        } catch (err) {
-          if (reqId !== _libRequestId || !grid.isConnected) {
-            if (observer) observer.disconnect();
-            return;
-          }
-          loadMoreBtn.disabled = false;
-          updateLoadMoreLabel(loadMoreBtn);
-          toast('Could not load more albums: ' + err.message, 'error');
-        }
-      };
-
-      loadMoreBtn.addEventListener('click', loadMore);
-      resultsArea.appendChild(loadMoreBtn);
-
-      if (typeof IntersectionObserver === 'function') {
-        observer = new IntersectionObserver((entries) => {
-          if (reqId !== _libRequestId || !grid.isConnected) {
-            observer.disconnect();
-            return;
-          }
-          if (entries.some((entry) => entry.isIntersecting)) {
-            loadMore();
-          }
-        }, { rootMargin: '250px' });
-        observer.observe(loadMoreBtn);
-      }
-    };
-
-    paint();
-    attachLoadMore();
+    _renderLibraryPager(resultsArea, libraryOffset, LIBRARY_PAGE_SIZE, total, (page) => {
+      libraryOffset = (page - 1) * LIBRARY_PAGE_SIZE;
+      loadLibraryAlbums(resultsArea, query);
+      resultsArea.scrollTop = 0;
+    });
   } catch (err) {
     if (reqId !== _libRequestId) return;
     while (resultsArea.firstChild) resultsArea.removeChild(resultsArea.firstChild);
@@ -4654,7 +4590,7 @@ async function loadLibraryArtistGrouped(resultsArea, query, append) {
     _renderLibraryPager(resultsArea, libraryOffset, LIBRARY_PAGE_SIZE, totalTracks, (page) => {
       libraryOffset = (page - 1) * LIBRARY_PAGE_SIZE;
       loadLibraryArtistGrouped(resultsArea, query, false);
-      resultsArea.scrollIntoView({ block: 'start' });
+      resultsArea.scrollTop = 0;
     });
   } catch (err) {
     while (resultsArea.firstChild) resultsArea.removeChild(resultsArea.firstChild);
