@@ -54,7 +54,7 @@ Source: `tidaldl-py/tidal_dl/helper/path.py:73-121`, locked by `tidaldl-py/tests
 
 If `~/.config/music-dl` does not exist and `~/.config/tidal-dl` does, the whole legacy folder is moved (`path.py:91-100`). That can move a token. If `music-dl` already exists, the legacy folder is left behind and its token is ignored.
 
-The file is a JSON object with `token_type`, `access_token`, `refresh_token`, `expiry_time`, and `account_quality` (`tidaldl-py/tidal_dl/model/cfg.py:237-242`). Those fields are **plaintext**. There is no keychain, no encryption, and no Windows Credential Manager.
+The file is a JSON object with `token_type`, `access_token`, `refresh_token`, `expiry_time`, `account_quality`, and optional `client_id` (`tidaldl-py/tidal_dl/model/cfg.py`). Those fields are **plaintext**. There is no keychain, no encryption, and no Windows Credential Manager.
 
 At audit time, only `token_persist()` tried `chmod 0o600` (`tidaldl-py/tidal_dl/config.py:545-546`); other writes went through `BaseConfig.save()` (`config.py:92-106`), which did **not** set permissions, so a new file followed the process umask. Since phase 1, every write goes through `atomic_write_text(..., mode=0o600)` (`tidaldl-py/tidal_dl/helper/atomic_io.py`, called from `BaseConfig.save()` at `config.py:123`), so the file is `0600` from creation and a crash cannot truncate it (C1).
 
@@ -496,7 +496,7 @@ Manual (desktop, once per OS) before calling phase 2 done:
 7. **How many seats has Tidal actually flagged as risky?** That number decides how loud the Sign out / Connect copy should be.
 8. **After a successful keychain migrate, how long do we keep `token.json.bak-migrate-*`?** Recommendation: delete after the next successful refresh, or after 7 days, whichever comes first.
 9. **Atmos / API-key rotation** (`config.py:381-420`, `601-622`) uses other client ids with the same refresh token. Has Tidal ever counted those as extra devices? If yes, v2 should freeze on the client id that first succeeded and never rotate while a refresh token lives.
-10. **Login-client picker for Hi-Res.** Tidal Web API key `[0]` accepts a Hi-Res request and silently delivers CD, so a Hi-Res-capable OAuth client may be needed. A future picker (overlap with this spec) could choose it; `config.py` `session_max_quality` and `_probe_subscription_quality` are in-memory probes only today, and no picker is implemented. Repro detail: `tidaldl-py/docs/archive/hires-quality-repro.md` (issue #188).
+10. **Login-client picker for Hi-Res.** Tidal Web accepts a Hi-Res request and silently delivers CD. The bundled tidalapi default client returns `HI_RES_LOSSLESS` from OAuth `playbackinfopostpaywall` and is preferred for new logins; tokens issued by Tidal Web keep that client until reconnect. `config.py` `session_max_quality` and `_probe_subscription_quality` remain in-memory probes, and no interactive picker is implemented. Repro detail: `tidaldl-py/docs/archive/hires-quality-repro.md` (issue #188).
 
 ---
 

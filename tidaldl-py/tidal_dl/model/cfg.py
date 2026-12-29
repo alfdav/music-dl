@@ -282,3 +282,10 @@ class Token(_JsonDataclassMixin):
     refresh_token: str | None = None
     expiry_time: float = 0.0
     account_quality: str | None = None
+    client_id: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        data = super().to_dict()
+        if data.get("client_id") is None:
+            data.pop("client_id", None)
+        return data

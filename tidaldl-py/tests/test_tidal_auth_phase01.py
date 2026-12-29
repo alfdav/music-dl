@@ -754,3 +754,189 @@ def test_docker_installer_persists_operator_held_ui_secret():
     assert "bind-all will not mint one" in script
     assert 'export MUSIC_DL_UI_SECRET' in script
     assert "openssl rand -hex 32" in script
+
+
+def test_legacy_token_keeps_web_first_and_never_gets_stamped(tmp_path, monkeypatch):
+    from tidal_dl.config import Tidal, reset_singletons
+
+    monkeypatch.setenv("MUSIC_DL_CONFIG_DIR", str(tmp_path))
+    reset_singletons()
+    token_path = tmp_path / "token.json"
+    token_path.write_text(_legacy_token(), encoding="utf-8")
+    tidal = Tidal()
+    try:
+        assert tidal.data.client_id is None
+        tidal.session.config.client_id = "fX2JxdmntZWK0ixT"
+        tidal.session.access_token = "rotated"
+        tidal.session.refresh_token = "live-refresh-1-7-11"
+        tidal.session.token_type = "Bearer"
+        tidal.session.expiry_time = time.time() + 3600
+        tidal.token_persist()
+        assert "client_id" not in json.loads(token_path.read_text(encoding="utf-8"))
+
+        items = [
+            {"platform": "Tidal", "clientId": "fX2JxdmntZWK0ixT", "clientSecret": "x", "valid": "True"},
+            {"platform": "Tidal Web", "clientId": "4N3n6Q1x95LL5K7p", "clientSecret": "x", "valid": "True"},
+        ]
+        monkeypatch.setattr("tidal_dl.config._api.refresh_api_keys", lambda timeout=None: True)
+        monkeypatch.setattr("tidal_dl.config._api.getItems", lambda: items)
+        monkeypatch.setattr("tidal_dl.config._api.getItem", lambda i: items[i])
+        seen = []
+        monkeypatch.setattr(
+            tidal,
+            "login_token",
+            lambda **_kw: (seen.append(tidal.session.config.client_id) or True),
+        )
+        assert tidal._try_login_with_key_rotation(quiet=True) is True
+        assert seen == ["4N3n6Q1x95LL5K7p"]
+    finally:
+        reset_singletons()
+
+
+def test_fresh_login_prefers_default_client_and_stamps_it(tmp_path, monkeypatch):
+    from tidal_dl.config import Tidal, reset_singletons
+
+    monkeypatch.setenv("MUSIC_DL_CONFIG_DIR", str(tmp_path))
+    reset_singletons()
+    tidal = Tidal()
+    try:
+        items = [
+            {"platform": "Tidal Web", "clientId": "4N3n6Q1x95LL5K7p", "clientSecret": "x", "valid": "True"},
+            {"platform": "Tidal", "clientId": "fX2JxdmntZWK0ixT", "clientSecret": "x", "valid": "True"},
+        ]
+        monkeypatch.setattr("tidal_dl.config._api.refresh_api_keys", lambda timeout=None: True)
+        monkeypatch.setattr("tidal_dl.config._api.getItems", lambda: items)
+        monkeypatch.setattr("tidal_dl.config._api.getItem", lambda i: items[i])
+        seen = []
+        monkeypatch.setattr(
+            tidal,
+            "login_token",
+            lambda **_kw: (seen.append(tidal.session.config.client_id) or True),
+        )
+        assert tidal._try_login_with_key_rotation(quiet=True) is True
+        assert seen == ["fX2JxdmntZWK0ixT"]
+
+        tidal.session.config.client_id = "fX2JxdmntZWK0ixT"
+        tidal.session.access_token = "new-access"
+        tidal.session.refresh_token = "new-refresh"
+        tidal.session.token_type = "Bearer"
+        tidal.session.expiry_time = time.time() + 3600
+        monkeypatch.setattr(tidal, "refresh_account_quality", lambda: "HI_RES")
+        monkeypatch.setattr(tidal.session, "check_login", lambda: True)
+        assert tidal.login_finalize() is True
+        saved = json.loads((tmp_path / "token.json").read_text(encoding="utf-8"))
+        assert saved["client_id"] == "fX2JxdmntZWK0ixT"
+    finally:
+        reset_singletons()
+
+
+def test_atmos_refresh_cannot_overwrite_saved_client_id(tmp_path, monkeypatch):
+    from tidal_dl.config import Tidal, reset_singletons
+
+    monkeypatch.setenv("MUSIC_DL_CONFIG_DIR", str(tmp_path))
+    reset_singletons()
+    token_path = tmp_path / "token.json"
+    token_path.write_text(_legacy_token(), encoding="utf-8")
+    tidal = Tidal()
+    try:
+        tidal.data.client_id = "fX2JxdmntZWK0ixT"
+        tidal.session.config.client_id = "atmos-client"
+        tidal.session.access_token = "rotated"
+        tidal.session.refresh_token = "live-refresh-1-7-11"
+        tidal.session.token_type = "Bearer"
+        tidal.session.expiry_time = time.time() + 3600
+        tidal.token_persist()
+        saved = json.loads(token_path.read_text(encoding="utf-8"))
+        assert saved["client_id"] == "fX2JxdmntZWK0ixT"
+    finally:
+        reset_singletons()
+
+
+def test_client_mismatch_guard_blocks_only_normal_mode(tmp_path, monkeypatch):
+    from tidal_dl.config import SessionMode, Tidal, reset_singletons
+
+    monkeypatch.setenv("MUSIC_DL_CONFIG_DIR", str(tmp_path))
+    reset_singletons()
+    token_path = tmp_path / "token.json"
+    token_path.write_text(_legacy_token(), encoding="utf-8")
+    tidal = Tidal()
+    try:
+        tidal.data.client_id = "fX2JxdmntZWK0ixT"
+        tidal.session.config.client_id = "4N3n6Q1x95LL5K7p"
+        tidal._session_mode = SessionMode.NORMAL
+        assert tidal.login_token(quiet=True) is False
+
+        tidal._session_mode = SessionMode.ATMOS
+        called = []
+        monkeypatch.setattr(
+            tidal.session,
+            "load_oauth_session",
+            lambda *a, **kw: (called.append(True) or True),
+        )
+        assert tidal.login_token(quiet=True) is True
+        assert called
+    finally:
+        reset_singletons()
+
+
+def test_legacy_expired_token_refreshes_with_web_client(tmp_path, monkeypatch):
+    from tidal_dl.config import Tidal, reset_singletons
+
+    monkeypatch.setenv("MUSIC_DL_CONFIG_DIR", str(tmp_path))
+    reset_singletons()
+    (tmp_path / "token.json").write_text(
+        _legacy_token(expiry=time.time() - 60), encoding="utf-8"
+    )
+    tidal = Tidal()
+    try:
+        assert tidal.session.config.client_id == "4N3n6Q1x95LL5K7p"
+        seen = []
+
+        def fake_refresh(refresh_token):
+            seen.append(tidal.session.config.client_id)
+            tidal.session.access_token = "fresh-access"
+            tidal.session.refresh_token = refresh_token
+            tidal.session.token_type = "Bearer"
+            tidal.session.expiry_time = time.time() + 3600
+            return True
+
+        monkeypatch.setattr(tidal.session, "token_refresh", fake_refresh)
+        assert tidal._ensure_token_fresh() is True
+        assert seen == ["4N3n6Q1x95LL5K7p"]
+    finally:
+        reset_singletons()
+
+
+def test_failed_rotation_restores_preferred_client_for_stored_and_legacy(tmp_path, monkeypatch):
+    from tidal_dl.config import Tidal, reset_singletons
+
+    items = [
+        {"platform": "Tidal Web", "clientId": "4N3n6Q1x95LL5K7p", "clientSecret": "x", "valid": "True"},
+        {"platform": "Tidal", "clientId": "fX2JxdmntZWK0ixT", "clientSecret": "x", "valid": "True"},
+        {"platform": "Android Auto", "clientId": "zU4XHVVkc2tDPo4t", "clientSecret": "x", "valid": "True"},
+    ]
+
+    for label, stored_client, expected in (
+        ("stored", "fX2JxdmntZWK0ixT", "fX2JxdmntZWK0ixT"),
+        ("legacy", None, "4N3n6Q1x95LL5K7p"),
+    ):
+        case_dir = tmp_path / label
+        case_dir.mkdir()
+        monkeypatch.setenv("MUSIC_DL_CONFIG_DIR", str(case_dir))
+        reset_singletons()
+        token_path = case_dir / "token.json"
+        token_path.write_text(_legacy_token(), encoding="utf-8")
+        tidal = Tidal()
+        try:
+            if stored_client:
+                tidal.data.client_id = stored_client
+            monkeypatch.setattr("tidal_dl.config._api.refresh_api_keys", lambda timeout=None: True)
+            monkeypatch.setattr("tidal_dl.config._api.getItems", lambda: items)
+            monkeypatch.setattr("tidal_dl.config._api.getItem", lambda i: items[i])
+            monkeypatch.setattr(tidal, "login_token", lambda **_kw: False)
+
+            assert tidal._try_login_with_key_rotation(quiet=True) is False
+            assert tidal.session.config.client_id == expected
+            assert items[tidal._active_key_index]["clientId"] == expected
+        finally:
+            reset_singletons()

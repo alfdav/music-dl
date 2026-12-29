@@ -13,7 +13,7 @@ Desktop and CLI both call `_get_stream_info`. No version bump, no tags, no binar
 4. Same user token, OpenAPI `trackManifests` may still list `FLAC_HIRES`. Those DASH bytes are Widevine; this app does not decrypt them.
 5. Unencrypted Hi-Res still comes from a live Hi-Fi `/track/?quality=HI_RES_LOSSLESS` host, or from an OAuth client that actually returns `HI_RES_LOSSLESS`.
 
-Login-client root cause (documented, not implemented): Tidal Web API key `[0]` accepts a Hi-Res request and silently delivers CD. A future login-client picker (overlap with Tidal auth v2) could choose a Hi-Res-capable client. This app will not start a new login or wipe `token.json`.
+Login-client root cause: Tidal Web accepts a Hi-Res request and silently delivers CD. Fresh logins now prefer the Hi-Res-capable tidalapi default client; legacy Web tokens keep Web until reset and re-login. This app will not start a new login or wipe `token.json`.
 
 ## Install the #189 branch on a Mac without touching the app
 
@@ -75,7 +75,7 @@ A 24-bit / 44.1 kHz FLAC (DASH id `FLAC_HIRES,44100,24`) is Hi-Res. 16/44.1 is C
 
 ## Proof A — Hi-Fi-capped host (reporter first-install / Tidal Web)
 
-Use the Mac whose login probe says this login only delivers LOSSLESS (Tidal Web key `[0]`), even if the account is Max.
+Use the Mac whose login probe says this login only delivers LOSSLESS (a Tidal Web token), even if the account is Max.
 
 ```bash
 music-dl dl --output "$OUT" "$TRACK_URL"

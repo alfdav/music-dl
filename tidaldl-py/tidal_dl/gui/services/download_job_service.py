@@ -1730,6 +1730,9 @@ class DownloadJobService:
                 fn_logger=logger,
                 skip_existing=False,
             )
+            # An upgrade must deliver the requested tier; never accept the
+            # session-capped CD fallback a normal download allows.
+            dl.allow_cd_fallback = False
             result = dl.item(
                 file_template=file_template,
                 media=track,
@@ -1751,12 +1754,22 @@ class DownloadJobService:
                 return
 
             verified_new = Path(str(new_path))
-            verified_quality = self._verify_audio_output(
-                verified_new,
-                requested_quality=quality,
-                delivered_quality=getattr(dl, "last_delivered_quality", None),
-                allow_cd_fallback=False,
-            )
+            try:
+                verified_quality = self._verify_audio_output(
+                    verified_new,
+                    requested_quality=quality,
+                    delivered_quality=getattr(dl, "last_delivered_quality", None),
+                    allow_cd_fallback=False,
+                )
+            except Exception:
+                # The replacement failed verification before any library file
+                # was touched; remove the freshly downloaded copy.
+                if verified_new.resolve() != Path(old_path).resolve():
+                    try:
+                        verified_new.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+                raise
 
             # Final cancellation check + atomic conditional transition immediately
             # before destructive filesystem cleanup; once cleanup_replaced_track_files

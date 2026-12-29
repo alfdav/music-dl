@@ -106,10 +106,10 @@ t.stream_lock          # Lock — serializes stream ops during Atmos switching
 - `login_token()` — restore from stored token
 - `login_finalize()` — persist after new login
 - `_ensure_token_fresh(refresh_window_sec=300)` — auto-refresh if expiring within 5 min
-- `_try_login_with_key_rotation()` — keeps authenticated tidalapi login resilient across bundled client credentials
+- `_try_login_with_key_rotation()` — keeps authenticated tidalapi login resilient across bundled client credentials. Key order follows the token's saved `client_id`, legacy Web tokens without one keep Tidal Web first, and fresh logins prefer the Hi-Res default client. A stored token bound to a different normal-mode client is not restored; Atmos mode bypasses that guard.
 - Token expiry handles both `float` (timestamp) and `datetime` from tidalapi
 - GUI startup marks the sidecar ready after `LibraryDB.open` + migrate and `recover_download_jobs`. It then restores Tidal in the background with `resolve_source(..., allow_interactive_login=False)` and starts a configured Discord bot after ready. First-run GUI still becomes ready for the user-initiated Connect Tidal flow instead of opening OAuth during lifespan startup. Hi-Fi, gist, and quality-probe calls used by restore are capped at `SOURCE_RESOLVE_TIMEOUT_SEC` (2s) so a dead network cannot eat the 30s Tauri spinner.
-- `_probe_subscription_quality()` reports account `highestSoundQuality` **and** this login's OAuth `get_stream` delivery. Account HI_RES does not skip the OAuth probe: Tidal Web can report Max while this client only delivers LOSSLESS. The login cap is stored in-memory as `session_max_quality` and never persisted. The probe never mutates configured quality, never wipes `token.json`, and never starts a new login. Proposed later: a login-client picker overlapping Tidal auth v2.
+- `_probe_subscription_quality()` reports account `highestSoundQuality` **and** this login's OAuth `get_stream` delivery. Account HI_RES does not skip the OAuth probe: Tidal Web can report Max while this client only delivers LOSSLESS. The login cap is stored in-memory as `session_max_quality` and never persisted. The probe never mutates configured quality, never wipes `token.json`, and never starts a new login. New logins use the Hi-Res default OAuth client; legacy Web tokens keep Web until reset and re-login.
 - Session mode is an explicit state machine (`SessionMode`: `NORMAL` → `ATMOS` ↔ `NORMAL`, either → `POISONED`). A failed Atmos restore marks the session `POISONED`: it is not logged in. The next track retries the restore, so a network blip does not need a restart.
 
 ### HandlingApp()
@@ -487,7 +487,7 @@ POST /api/download {track_ids: [123, 456]}
   │    └─ Broadcast SSE: {"type": "error", "message": "..."}
 ```
 
-Upgrade jobs follow the same persisted lifecycle. `/api/upgrade/start` writes `kind='upgrade'` jobs with `old_path` and target quality, the worker downloads with `duplicate_action_override='redownload'`, applies the artist-mismatch safety gate before cleanup, removes stale same-album copies through `upgrade_jobs.cleanup_replaced_track_files()`, records `new_path`, and broadcasts `complete` plus `upgrade_complete`.
+Upgrade jobs follow the same persisted lifecycle. `/api/upgrade/start` writes `kind='upgrade'` jobs with `old_path` and target quality, the worker downloads with `duplicate_action_override='redownload'`, applies the artist-mismatch safety gate before cleanup, removes stale same-album copies through `upgrade_jobs.cleanup_replaced_track_files()`, records `new_path`, and broadcasts `complete` plus `upgrade_complete`. Upgrade downloads set `allow_cd_fallback=False` so a session-capped CD delivery fails the upgrade instead of replacing the file, and a replacement that fails verification is deleted before the job errors.
 
 The worker lazy-loads Tidal config/download dependencies only when it actually executes a claimed job. That keeps API startup and service tests from triggering network-backed API-key refresh work.
 

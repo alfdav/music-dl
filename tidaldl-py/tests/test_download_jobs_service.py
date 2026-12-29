@@ -1605,6 +1605,7 @@ def test_upgrade_invalid_or_cd_fallback_replacement_preserves_original(tmp_path)
 
         events = _run_with_events(svc, run_catching)
         assert old_path.is_file() and old_path.stat().st_size > 0
+        assert not new_path.exists()
         check = LibraryDB(db_path)
         check.open()
         try:
