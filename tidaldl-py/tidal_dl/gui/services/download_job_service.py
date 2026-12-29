@@ -14,7 +14,7 @@ from typing import Any
 
 import requests
 
-from tidal_dl.constants import QUALITY_STRING_TO_ENUM
+from tidal_dl.constants import COVER_NAME, EXTENSION_LYRICS, QUALITY_STRING_TO_ENUM
 from tidal_dl.download.api_pacing import retry_after_seconds, shared_pacer
 from tidal_dl.download.items import UNAVAILABLE_ON_TIDAL_REASON
 from tidal_dl.download.streams import (
@@ -1614,6 +1614,58 @@ class DownloadJobService:
             }
         )
 
+    def _cleanup_failed_upgrade_replacement(
+        self,
+        db: LibraryDB,
+        replacement: Path,
+        old_path: str,
+        *,
+        old_existed: bool,
+        lyrics_existed_before: bool,
+        cover_existed_before: bool,
+    ) -> None:
+        from tidal_dl.helper.library_scanner import LIBRARY_AUDIO_EXTENSIONS
+
+        old = Path(old_path)
+        try:
+            same_path = replacement.resolve() == old.resolve()
+        except OSError:
+            same_path = str(replacement) == old_path
+        if same_path and old_existed:
+            return
+        try:
+            replacement.unlink(missing_ok=True)
+        except OSError:
+            pass
+        if not same_path or not lyrics_existed_before:
+            try:
+                replacement.with_suffix(EXTENSION_LYRICS).unlink(missing_ok=True)
+            except OSError:
+                pass
+        if not same_path:
+            try:
+                db.release_transaction()
+                with db.write_transaction():
+                    db.remove(str(replacement))
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(
+                    "Could not remove failed replacement row for %s: %s",
+                    replacement,
+                    exc,
+                )
+        try:
+            cover = replacement.parent / COVER_NAME
+            has_other_audio = any(
+                entry.is_file() and entry.suffix.lower() in LIBRARY_AUDIO_EXTENSIONS
+                for entry in replacement.parent.iterdir()
+            )
+            same_parent = replacement.parent == old.parent
+            keep_cover = cover_existed_before if same_parent else has_other_audio
+            if cover.is_file() and not keep_cover:
+                cover.unlink(missing_ok=True)
+        except OSError:
+            pass
+
     def _execute_upgrade_job(self, job: DownloadJob) -> None:
         settings_cls, tidal_cls, download_cls, outcome_cls, register_func = (
             self._upgrade_dependency_provider()
@@ -1733,6 +1785,15 @@ class DownloadJobService:
             # An upgrade must deliver the requested tier; never accept the
             # session-capped CD fallback a normal download allows.
             dl.allow_cd_fallback = False
+            try:
+                old_file = Path(old_path)
+                old_existed = old_file.is_file()
+                lyrics_existed_before = old_file.with_suffix(EXTENSION_LYRICS).is_file()
+                cover_existed_before = (old_file.parent / COVER_NAME).is_file()
+            except OSError:
+                old_existed = True
+                lyrics_existed_before = True
+                cover_existed_before = True
             result = dl.item(
                 file_template=file_template,
                 media=track,
@@ -1763,12 +1824,16 @@ class DownloadJobService:
                 )
             except Exception:
                 # The replacement failed verification before any library file
-                # was touched; remove the freshly downloaded copy.
-                if verified_new.resolve() != Path(old_path).resolve():
-                    try:
-                        verified_new.unlink(missing_ok=True)
-                    except OSError:
-                        pass
+                # was touched; remove the freshly downloaded copy, its sidecars,
+                # and its replacement row.
+                self._cleanup_failed_upgrade_replacement(
+                    db,
+                    verified_new,
+                    old_path,
+                    old_existed=old_existed,
+                    lyrics_existed_before=lyrics_existed_before,
+                    cover_existed_before=cover_existed_before,
+                )
                 raise
 
             # Final cancellation check + atomic conditional transition immediately

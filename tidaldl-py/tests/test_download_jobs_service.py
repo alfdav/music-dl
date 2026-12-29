@@ -1516,6 +1516,8 @@ def _upgrade_provider(
             writer = state.get("writer")
             if callable(writer):
                 writer(target)
+            if state.get("register_on_item"):
+                _register(target)
             return state.get("outcome", DownloadOutcome.DOWNLOADED), target
 
     def _register(path: Path | str) -> bool:
@@ -1572,6 +1574,11 @@ def test_upgrade_invalid_or_cd_fallback_replacement_preserves_original(tmp_path)
         new_path = music / "Artist" / "Album" / "Replacement.flac"
         db_path = case_dir / "library.db"
 
+        def write_with_sidecars(target, _writer=writer):
+            _writer(target)
+            target.with_suffix(".lrc").write_text("[00:00.00] lyric")
+            (target.parent / "cover.jpg").write_bytes(b"cover")
+
         seed = LibraryDB(db_path)
         seed.open()
         seed.record(
@@ -1587,7 +1594,12 @@ def test_upgrade_invalid_or_cd_fallback_replacement_preserves_original(tmp_path)
         seed.commit()
         seed.close()
 
-        state = {"new_path": new_path, "writer": writer, "delivered_quality": delivered}
+        state = {
+            "new_path": new_path,
+            "writer": write_with_sidecars,
+            "delivered_quality": delivered,
+            "register_on_item": True,
+        }
         svc = DownloadJobService(
             db_path=db_path,
             autostart=False,
@@ -1606,15 +1618,82 @@ def test_upgrade_invalid_or_cd_fallback_replacement_preserves_original(tmp_path)
         events = _run_with_events(svc, run_catching)
         assert old_path.is_file() and old_path.stat().st_size > 0
         assert not new_path.exists()
+        assert not new_path.with_suffix(".lrc").exists()
+        assert not (new_path.parent / "cover.jpg").exists()
         check = LibraryDB(db_path)
         check.open()
         try:
             assert check.get(str(old_path)) is not None
+            assert check.get(str(new_path)) is None
         finally:
             check.close()
         stored = svc.get_job(job.id)
         assert stored is not None and stored.status.value == "error"
         assert not any(e.get("type") in ("complete", "upgrade_complete") for e in events)
+
+
+def test_upgrade_failed_replacement_at_missing_old_path_is_removed(tmp_path):
+    from tidal_dl.gui.services.download_job_service import DownloadJobService
+    from tidal_dl.gui.services.job_models import UpgradeJobInput
+    from tidal_dl.helper.library_db import LibraryDB
+
+    music = tmp_path / "music"
+    old_path = music / "Artist" / "Album" / "Original.flac"
+    db_path = tmp_path / "library.db"
+
+    seed = LibraryDB(db_path)
+    seed.open()
+    seed.record(
+        str(old_path),
+        status="tagged",
+        isrc="US-TST-00-00701",
+        artist="Artist",
+        title="Song",
+        album="Album",
+        fmt="FLAC",
+    )
+    seed.commit()
+    seed.close()
+
+    def write_bad_with_sidecars(target):
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(b"corrupt-not-flac")
+        target.with_suffix(".lrc").write_text("[00:00.00] lyric")
+        (target.parent / "cover.jpg").write_bytes(b"cover")
+
+    state = {
+        "new_path": old_path,
+        "writer": write_bad_with_sidecars,
+        "delivered_quality": "HI_RES_LOSSLESS",
+        "register_on_item": True,
+    }
+    svc = DownloadJobService(
+        db_path=db_path,
+        autostart=False,
+        upgrade_dependency_provider=_upgrade_provider(music, db_path, state),
+    )
+    svc.enqueue_upgrade([UpgradeJobInput(track_id=704, old_path=str(old_path), quality="HI_RES_LOSSLESS")])
+    job = svc.claim_next_for_test()
+
+    def run_catching():
+        try:
+            svc.execute_job_for_test(job)
+        except Exception as exc:  # noqa: BLE001
+            if svc._mark_job_error(job, exc):
+                svc._broadcast_error(job, exc)
+
+    _run_with_events(svc, run_catching)
+    assert not old_path.exists()
+    assert not old_path.with_suffix(".lrc").exists()
+    assert not (old_path.parent / "cover.jpg").exists()
+    check = LibraryDB(db_path)
+    check.open()
+    try:
+        assert check.get(str(old_path)) is not None
+    finally:
+        check.close()
+    stored = svc.get_job(job.id)
+    assert stored is not None and stored.status.value == "error"
 
 
 def test_upgrade_cancelled_before_cleanup_preserves_original(tmp_path):
