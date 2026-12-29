@@ -321,6 +321,19 @@ def _run_holding_slot(loop, slots: asyncio.Semaphore, fn: Callable[..., Any], ar
             pass
 
 
+def parallel_storage_probe(fn: Callable[[Any], bool], items: list[Any], timeout: float = 2.0) -> list[bool]:
+    """Run bounded filesystem checks on the shared probe pool without new threads."""
+    futures = [_storage_probe_pool.submit(fn, item) for item in items]
+    deadline = time.monotonic() + timeout
+    results: list[bool] = []
+    for future in futures:
+        try:
+            results.append(bool(future.result(timeout=max(0.0, deadline - time.monotonic()))))
+        except Exception:  # noqa: BLE001
+            results.append(False)
+    return results
+
+
 async def run_storage_io(fn: Callable[..., Any], *args: Any) -> Any:
     """Run music-folder file work on its own small pool with a request time limit."""
     loop = asyncio.get_running_loop()

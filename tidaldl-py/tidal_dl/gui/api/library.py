@@ -14,7 +14,6 @@ import logging
 import os
 import sqlite3
 from base64 import b64decode
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -22,10 +21,6 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel
 
 from tidal_dl.config import Settings
-
-_PLAYABLE_CHECK_POOL = ThreadPoolExecutor(
-    max_workers=16, thread_name_prefix="library-playable"
-)
 from tidal_dl.gui.services.db import configured_music_roots, library_db
 from tidal_dl.helper.library_db import is_sqlite_lock_error
 from tidal_dl.helper.library_db.utils import (
@@ -324,7 +319,9 @@ def _rows_to_tracks(rows: list[dict]) -> list[dict]:
             check_paths.append(path)
     if check_paths:
         if len(check_paths) > 1:
-            results = list(_PLAYABLE_CHECK_POOL.map(readable_audio_file, check_paths))
+            from tidal_dl.helper.library_scanner import parallel_storage_probe
+
+            results = parallel_storage_probe(readable_audio_file, check_paths)
         else:
             results = [readable_audio_file(check_paths[0])]
         for index, result in zip(check_indexes, results):

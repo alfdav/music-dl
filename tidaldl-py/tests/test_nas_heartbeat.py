@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from types import SimpleNamespace
 
 from tidal_dl.helper import library_index
 
@@ -23,7 +22,7 @@ def test_nas_heartbeat_heals_once_when_root_returns(monkeypatch, tmp_path):
         "request_heal",
         lambda **_kwargs: calls.append(True),
     )
-    library_index._nas_heartbeat_last.clear()
+    monkeypatch.setattr(library_index, "_nas_heartbeat_last", {})
 
     assert library_index.nas_heartbeat_once() == {str(root): False}
     assert calls == []

@@ -172,7 +172,7 @@ def _read_file_metadata(
         if require_file and not file_path.is_file():
             return None, False, {}, ("skip", "NotFound")
         meta = _read_metadata(file_path, scan_dirs)
-        art_available = _meta_art(meta, file_path)
+        art_available = _meta_art(meta, file_path) if meta else False
         identity_fields = _file_identity_fields(file_path, allowed_dirs=allowed_dirs)
         return meta, art_available, identity_fields, None
     except OSError as exc:
@@ -259,6 +259,32 @@ def _backfill_file_identity(
     if not updates:
         return 0
     return db.backfill_file_identity(updates)
+
+
+def _iter_metadata_reads(
+    items: list[tuple[object, str]],
+    scan_dirs: list[Path],
+    allowed_dirs: list[str],
+    *,
+    require_file: bool = False,
+):
+    """Yield (payload, metadata result) incrementally across chunked workers."""
+    if not items:
+        return
+    ctx = contextvars.copy_context()
+    workers = min(_METADATA_READ_WORKERS, len(items))
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        for offset in range(0, len(items), 100):
+            chunk = items[offset:offset + 100]
+            paths = [Path(path) for _payload, path in chunk]
+            results = pool.map(
+                lambda path: ctx.copy().run(
+                    _read_file_metadata, path, scan_dirs, allowed_dirs, require_file=require_file
+                ),
+                paths,
+            )
+            for item, result in zip(chunk, results):
+                yield item, result
 
 
 def _pending_record(
@@ -820,31 +846,22 @@ class LibraryIndex:
         report = on_progress or self._update_scan_progress
         report(phase="repairing", scanned=0, total=total, done=False)
         allowed_dirs = [str(directory) for directory in scan_dirs]
-        workers = min(_METADATA_READ_WORKERS, len(eligible))
-        ctx = contextvars.copy_context()
-        with ThreadPoolExecutor(max_workers=workers) as pool:
-            for offset in range(0, total, 100):
-                chunk = eligible[offset:offset + 100]
-                results = pool.map(
-                    lambda row: ctx.copy().run(
-                        _read_file_metadata,
-                        Path(row["path"]), scan_dirs, allowed_dirs, require_file=True,
-                    ),
-                    chunk,
-                )
-                for row, (meta, art_available, identity_fields, err) in zip(chunk, results):
-                    if err:
-                        kind, error_name = err
-                        if kind != "skip" or error_name != "NotFound":
-                            logger.warning("Skipping file: %s", error_name)
-                        continue
-                    if meta is None and not identity_fields:
-                        continue
-                    pending.append(_pending_record(row["path"], meta, art_available, identity_fields))
-                    repaired += 1
-                    report(phase="repairing", scanned=repaired, total=total, done=False)
-                    if len(pending) >= 50:
-                        _flush_scan_records(db, pending)
+        items = [(row, row["path"]) for row in eligible]
+        for (row, path), (meta, art_available, identity_fields, err) in _iter_metadata_reads(
+            items, scan_dirs, allowed_dirs, require_file=True
+        ):
+            if err:
+                kind, error_name = err
+                if kind != "skip" or error_name != "NotFound":
+                    logger.warning("Skipping file: %s", error_name)
+                continue
+            if meta is None and not identity_fields:
+                continue
+            pending.append(_pending_record(path, meta, art_available, identity_fields))
+            repaired += 1
+            report(phase="repairing", scanned=repaired, total=total, done=False)
+            if len(pending) >= 50:
+                _flush_scan_records(db, pending)
         _flush_scan_records(db, pending)
         return repaired
 
@@ -1060,38 +1077,32 @@ class LibraryIndex:
                 allowed = [str(directory) for directory in scan_dirs]
                 path_list = list(new_paths)
                 if path_list:
-                    workers = min(_METADATA_READ_WORKERS, len(path_list))
-                    ctx = contextvars.copy_context()
-                    with ThreadPoolExecutor(max_workers=workers) as pool:
-                        for offset in range(0, len(path_list), 100):
-                            batch = path_list[offset:offset + 100]
-                            listed_batch = [on_disk_by_key.get(path_str, path_str) for path_str in batch]
-                            results = pool.map(
-                                lambda listed: ctx.copy().run(
-                                    _read_file_metadata, Path(listed), scan_dirs, allowed
-                                ),
-                                listed_batch,
-                            )
-                            for listed, (meta, art_available, identity_fields, err) in zip(listed_batch, results):
-                                if err:
-                                    kind, error_name = err
-                                    if kind == "io":
-                                        io_error_dirs.add(canon_path(str(Path(listed).parent)))
-                                    logger.warning("Skipping file: %s", error_name)
-                                    continue
-                                if meta is None and not identity_fields:
-                                    io_error_dirs.add(canon_path(str(Path(listed).parent)))
-                                    continue
-                                pending.append(_pending_record(listed, meta, art_available, identity_fields))
-                                indexed += 1
-                                if len(pending) >= 50:
-                                    _flush_scan_records(db, pending)
-                                self._update_scan_progress(
-                                    phase="indexing",
-                                    scanned=indexed,
-                                    total=len(new_paths),
-                                    done=False,
-                                )
+                    items = [
+                        (on_disk_by_key.get(path_str, path_str), on_disk_by_key.get(path_str, path_str))
+                        for path_str in path_list
+                    ]
+                    for (listed, _path), (meta, art_available, identity_fields, err) in _iter_metadata_reads(
+                        items, scan_dirs, allowed
+                    ):
+                        if err:
+                            kind, error_name = err
+                            if kind == "io":
+                                io_error_dirs.add(canon_path(str(Path(listed).parent)))
+                            logger.warning("Skipping file: %s", error_name)
+                            continue
+                        if meta is None and not identity_fields:
+                            io_error_dirs.add(canon_path(str(Path(listed).parent)))
+                            continue
+                        pending.append(_pending_record(listed, meta, art_available, identity_fields))
+                        indexed += 1
+                        if len(pending) >= 50:
+                            _flush_scan_records(db, pending)
+                        self._update_scan_progress(
+                            phase="indexing",
+                            scanned=indexed,
+                            total=len(new_paths),
+                            done=False,
+                        )
                 _flush_scan_records(db, pending)
                 if not full_walk:
                     backfilled = _backfill_file_identity(
