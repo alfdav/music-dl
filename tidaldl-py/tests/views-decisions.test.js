@@ -3055,7 +3055,19 @@ describe('Home insight fan decisions', () => {
     expect(css).not.toContain('.home-fan-fact');
     expect(css).not.toContain('.home-fan-chevron');
     expect(css).not.toContain('.home-fan-back');
-    expect(cssBlock(css, '.home-fan-card')).toMatch(/background:\s*#1b1816/);
+    expect(cssBlock(css, '.home-fan-card')).toMatch(/background:\s*var\(--bg-elevated\)/);
+    // The token itself must stay opaque in BOTH appearances (HIG-MAT-01):
+    // a translucent --bg-elevated would pass the rule above but re-introduce
+    // glass. Scope each assertion to its scheme block and pin the full
+    // declaration so a swapped or 8-digit-alpha value cannot pass.
+    const rootBlock = css.match(/:root\s*\{[\s\S]*?\}/);
+    expect(rootBlock).toBeTruthy();
+    expect(rootBlock[0]).toMatch(/--bg-elevated:\s*#1a1814\s*;/);
+    expect(rootBlock[0]).not.toMatch(/--bg-elevated:\s*#1a1814[0-9a-fA-F]{2}\s*;/);
+    const lightBlock = css.match(/@media\s*\(prefers-color-scheme:\s*light\)\s*\{\s*:root\s*\{[\s\S]*?\}/);
+    expect(lightBlock).toBeTruthy();
+    expect(lightBlock[0]).toMatch(/--bg-elevated:\s*#ffffff\s*;/);
+    expect(lightBlock[0]).not.toMatch(/--bg-elevated:\s*#ffffff[0-9a-fA-F]{2}\s*;/);
     expect(cssBlock(css, '.home-fan-card')).not.toContain('var(--glass)');
     expect(cssBlock(css, '.home-fan-stage')).toMatch(/flex-shrink:\s*0/);
     expect(cssBlock(css, '.home-fan-overlay')).toMatch(/overflow-y:\s*auto/);

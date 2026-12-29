@@ -796,6 +796,10 @@ let _wfBars = [];
 let _wfPeaks = null;    // display-resolution peaks (100 bars)
 let _wfHires = null;    // high-res peaks (~10/sec) for animation
 let _wfPrevActive = -1; // last active bar index for cleanup
+// Reduce Motion: the breathing/ripple is decorative; under reduce we keep
+// the static amplitude waveform and only update played/active state (MOTION-09).
+let _wfReducedMotion = null;
+try { _wfReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)'); } catch (_) { _wfReducedMotion = null; }
 
 function generateWaveform(peaks, hires) {
   while (waveform.firstChild) waveform.removeChild(waveform.firstChild);
@@ -826,6 +830,7 @@ function _wfLoop() {
   const pct = audio.duration ? (audio.currentTime / audio.duration) : 0;
   const activeIdx = Math.floor(pct * total);
   const hiLen = _wfHires ? _wfHires.length : 0;
+  const reducedMotion = (typeof _wfReducedMotion !== 'undefined' && _wfReducedMotion) ? _wfReducedMotion.matches : false;
 
   for (let i = 0; i < total; i++) {
     const bar = _wfBars[i];
@@ -849,7 +854,7 @@ function _wfLoop() {
     // Bars further from the playhead show the amplitude from earlier
     // in time, as if the energy is radiating out from the play position.
     // Uses only pre-computed hires data — zero audio processing.
-    if (hiLen > 0) {
+    if (hiLen > 0 && !reducedMotion) {
       const dist = Math.abs(i - activeIdx);
       const RADIUS = 16;             // wider ripple reach
       if (dist <= RADIUS) {
@@ -2286,8 +2291,13 @@ document.addEventListener('keydown', (e) => {
 
   switch (e.code) {
     case 'Space':                                       // Space — play/pause
-    case 'KeyK':                                        // K — play/pause
+      // A focused button/link receives Space natively (activation); the
+      // focused control wins. All other shortcuts still work (HIG-A11Y-10).
+      if (e.target && (e.target.tagName === 'BUTTON' || e.target.tagName === 'A')) break;
       e.preventDefault();
+      btnPlay.click();
+      break;
+    case 'KeyK':                                        // K — play/pause
       btnPlay.click();
       break;
     case 'KeyJ':                                        // J — rewind 10s

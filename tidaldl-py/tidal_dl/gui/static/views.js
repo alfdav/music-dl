@@ -1184,7 +1184,13 @@ function _renderRecentSearches(recentEl, input, resultsArea) {
     const chip = h('div', { className: 'recent-chip' });
     chip.appendChild(textEl('span', item.query, 'recent-chip-query'));
     chip.appendChild(textEl('span', item.type, 'recent-chip-type'));
-    const x = textEl('span', '\u00d7', 'recent-chip-x');
+    const x = h('button', {
+      className: 'recent-chip-x',
+      type: 'button',
+      'aria-label': 'Remove "' + item.query + '" from recent searches',
+      title: 'Remove from recent searches',
+    });
+    x.textContent = '\u00d7';
     x.addEventListener('click', (e) => {
       e.stopPropagation();
       _removeRecentSearch(item.query, item.type);
@@ -1386,13 +1392,23 @@ function renderSearch(container) {
     }
   });
   input.addEventListener('focus', () => {
+    // Focus returned from the dropdown (e.g. Shift+Tab from Clear All):
+    // cancel any pending close so the dropdown stays open.
+    if (_blurTimer) { clearTimeout(_blurTimer); _blurTimer = null; }
     if ((input.value || '').trim().length < 2) {
       _renderRecentSearches(recentSearchesEl, input, resultsArea);
     }
   });
   var _blurTimer = null;
-  input.addEventListener('blur', () => {
+  input.addEventListener('blur', (e) => {
+    // Focus moved inside the dropdown (e.g. Tab onto the remove button):
+    // keep it open; the container's focusout closes it on the way out.
+    if (e.relatedTarget && recentSearchesEl.contains(e.relatedTarget)) return;
     // Delay to allow click events on chips/pills to fire first
+    _blurTimer = setTimeout(() => recentSearchesEl.classList.remove('visible'), 200);
+  });
+  recentSearchesEl.addEventListener('focusout', (e) => {
+    if (e.relatedTarget && recentSearchesEl.contains(e.relatedTarget)) return;
     _blurTimer = setTimeout(() => recentSearchesEl.classList.remove('visible'), 200);
   });
 
