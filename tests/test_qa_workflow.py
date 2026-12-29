@@ -116,8 +116,10 @@ def test_qa_workflow_has_safe_triggers_and_permissions():
     assert "pull_request:" in text
     assert "branches: [master]" in text
     assert "types: [opened, synchronize, reopened, labeled]" in text
-    # QA already runs on the PR; a master push would duplicate the same suite.
-    assert not re.search(r"^\s{2}push:\s*$", text, re.MULTILINE)
+    # qa also runs on every master push: a red qa at merge time (PR #330
+    # merged with qa red) must surface on master immediately instead of
+    # sitting unnoticed until the next PR runs against the merge result.
+    assert re.search(r"^  push:\n    branches: \[master\]\s*$", text, re.MULTILINE)
     assert "permissions:\n  contents: read\n  pull-requests: read" in text
 
 
