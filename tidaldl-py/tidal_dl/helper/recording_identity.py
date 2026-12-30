@@ -12,6 +12,7 @@ from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from tidal_dl.helper.cache import TTLCache
 from tidal_dl.helper.library_scanner import (
     SCAN_EXTENSIONS,
     path_has_skipped_scan_dir,
@@ -32,6 +33,26 @@ def extract_audio_isrc(path: Path) -> str | None:
         return _extract_isrc(path)
     except Exception:  # noqa: BLE001
         return None
+
+
+# Every track download scans its album folder and tags-reads each sibling
+# file; the same files repeat across tracks of one album. Key on path+mtime+size
+# so an overwritten file re-reads.
+_ISRC_CACHE = TTLCache(ttl_sec=300, max_entries=65536)
+
+
+def _cached_audio_isrc(path: Path) -> str | None:
+    try:
+        st = path.stat()
+        key = f"{path}|{st.st_mtime_ns}|{st.st_size}"
+    except OSError:
+        return extract_audio_isrc(path)
+    cached = _ISRC_CACHE.get(key)
+    if cached is not None:
+        return cached or None
+    value = extract_audio_isrc(path) or ""
+    _ISRC_CACHE.set(key, value)
+    return value or None
 
 
 def _norm_isrc(isrc: str | None) -> str:
@@ -89,7 +110,7 @@ def live_identity_paths(
     """Live files in *directory* that are the same recording as *isrc*."""
     directory = Path(directory)
     wanted = _norm_isrc(isrc)
-    extract = extract_isrc or extract_audio_isrc
+    extract = extract_isrc or _cached_audio_isrc
     found: dict[str, Path] = {}
 
     def add(path: Path | str | None) -> None:

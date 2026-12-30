@@ -102,6 +102,7 @@ def compatible_title(left: object | None, right: object | None) -> bool:
     return fold(left) == fold(right) or base_title(left) == base_title(right)
 
 
+@lru_cache(maxsize=16384)
 def edition_tokens(*texts: object | None) -> frozenset[str]:
     """Canonical Edition Tokens plus years found in album, path, or title text."""
     tokens: set[str] = set()

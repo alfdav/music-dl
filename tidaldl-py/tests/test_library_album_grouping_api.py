@@ -1,12 +1,19 @@
 """Local album grouping API integration."""
 
 import inspect
+import json
 import time
 from pathlib import Path
 
 from tidal_dl.gui.services.db import invalidate_library_db
 from tidal_dl.helper.library_db import LibraryDB
 from tidal_dl.helper.release_gallery import ReleaseGallery
+
+
+def _album_payload(response):
+    """all_albums returns a pre-encoded JSONResponse; decode it for direct calls."""
+    body = getattr(response, "body", None)
+    return json.loads(body) if body is not None else response
 
 
 def _cards(db, rows=None, **kwargs):
@@ -641,7 +648,7 @@ def test_all_albums_is_cheap_on_a_12k_row_library(tmp_path, monkeypatch):
     db.all_tracks = _raise_if_whole_library
 
     started = time.perf_counter()
-    payload = library_api.all_albums(q="")
+    payload = _album_payload(library_api.all_albums(q=""))
     warmed_ms = (time.perf_counter() - started) * 1000
 
     assert payload["total"] >= 1_565
@@ -699,7 +706,7 @@ def test_all_albums_keeps_review_identity_various_artists_and_query(
     monkeypatch.setattr(library_api, "library_db", lambda: db)
     db.all_tracks = _raise_if_whole_library
 
-    payload = library_api.all_albums(q="")
+    payload = _album_payload(library_api.all_albums(q=""))
     by_name = {album["name"]: album for album in payload["albums"]}
     review = [album for album in payload["albums"] if album["name"] in {"Album", "Album [FLAC]"}]
     identity = [
@@ -716,10 +723,10 @@ def test_all_albums_keeps_review_identity_various_artists_and_query(
     assert identity[0]["possible_duplicate"] is False
     assert by_name["Hits"]["artist"] == "Various Artists"
 
-    filtered = library_api.all_albums(q="Hits")
+    filtered = _album_payload(library_api.all_albums(q="Hits"))
     assert filtered["total"] == 1
     assert filtered["albums"][0]["name"] == "Hits"
-    assert library_api.all_albums(q="zzzz-no-match")["total"] == 0
+    assert _album_payload(library_api.all_albums(q="zzzz-no-match"))["total"] == 0
     db.close()
 
 
@@ -743,7 +750,7 @@ def test_all_albums_does_not_regroup_whole_library_when_stamps_are_complete(
 
     monkeypatch.setattr(ReleaseGallery, "regroup", spy)
 
-    payload = library_api.all_albums(q="")
+    payload = _album_payload(library_api.all_albums(q=""))
 
     assert payload["total"] == 1
     assert calls == []

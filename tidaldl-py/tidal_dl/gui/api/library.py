@@ -22,6 +22,7 @@ from pydantic import BaseModel
 
 from tidal_dl.config import Settings
 from tidal_dl.gui.services.db import configured_music_roots, library_db
+from tidal_dl.helper.cache import TTLCache
 from tidal_dl.helper.library_db import is_sqlite_lock_error
 from tidal_dl.helper.library_db.utils import (
     canonical_library_path,
@@ -274,17 +275,36 @@ def _present_library_path(row: dict) -> tuple[dict, bool]:
     return row, playable
 
 
+# Gallery cards each resolve a cover URL through layout-heal probes (a
+# filesystem stat on NAS paths). The gallery is re-fetched on every view, so
+# cache resolved URLs briefly; library DB invalidation clears it immediately.
+_COVER_URL_CACHE = TTLCache(ttl_sec=30, max_entries=8192)
+
+
+def clear_cover_url_cache() -> None:
+    _COVER_URL_CACHE.clear()
+
+
 def _surface_cover_url(path: str | None, art_available: bool | int | None) -> str:
     if not path:
         return ""
     from tidal_dl.helper.library_reconcile import artist_album_layout_candidate
 
+    cache_key = f"{path}|{int(bool(art_available))}"
+    cached = _COVER_URL_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
     if not artist_album_layout_candidate(path):
-        return _local_cover_url(path, art_available)
-    presented, playable = _present_library_path({"path": path, "art_available": art_available})
-    if not playable:
-        return ""
-    return _local_cover_url(presented.get("path"), presented.get("art_available", art_available))
+        url = _local_cover_url(path, art_available)
+    else:
+        presented, playable = _present_library_path({"path": path, "art_available": art_available})
+        url = (
+            _local_cover_url(presented.get("path"), presented.get("art_available", art_available))
+            if playable
+            else ""
+        )
+    _COVER_URL_CACHE.set(cache_key, url)
+    return url
 
 
 def _rows_to_tracks(rows: list[dict]) -> list[dict]:
@@ -429,7 +449,11 @@ def all_albums(
         payload["limit"] = page_limit
         payload["offset"] = page_offset
         payload["has_more"] = bool(serialized) and (page_offset + len(serialized)) < page.total
-    return payload
+    # The full gallery is ~1 MB; FastAPI's jsonable_encoder walk costs more than
+    # the SQL and the JSON encode combined, and the payload is already plain JSON.
+    from fastapi.responses import JSONResponse
+
+    return JSONResponse(payload)
 
 
 @router.get("/library/recent-albums")

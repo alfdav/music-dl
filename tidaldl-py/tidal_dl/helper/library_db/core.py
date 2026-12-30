@@ -98,7 +98,7 @@ def _path_key_or_none(path: object) -> str | None:
 class LibraryDBCore:
     """Thin wrapper around a SQLite scan ledger."""
 
-    _SCHEMA_VERSION = 22
+    _SCHEMA_VERSION = 23
 
     def __init__(self, db_path: pathlib.Path) -> None:
         self._path = db_path
@@ -699,6 +699,22 @@ class LibraryDBCore:
                 source        TEXT,
                 skipped_at    INTEGER NOT NULL
             )"""
+        )
+
+        # v22 → v23: per-artist stats (Home) and download-history identity
+        # lookups (title/artist/album) were full scans of `scanned` per query.
+        self._conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_scanned_artist ON scanned(artist)"
+        )
+        self._conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_scanned_identity "
+            "ON scanned(title, artist, album)"
+        )
+        self._conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_scanned_album ON scanned(album)"
+        )
+        self._conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_scanned_isrc_album ON scanned(isrc, album)"
         )
 
     def _ensure_visible_indexes(self) -> None:

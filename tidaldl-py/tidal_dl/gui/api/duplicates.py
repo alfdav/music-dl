@@ -10,6 +10,7 @@ import os
 import re
 import shutil
 import time
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -129,6 +130,7 @@ def _find_active_manifest() -> dict | None:
     return best
 
 
+@lru_cache(maxsize=32768)
 def _is_recycle_path(path: str) -> bool:
     """True when ``#recycle`` is a directory component (NAS trash, any vendor)."""
     return any(part.casefold() == "#recycle" for part in Path(path).parts[:-1])

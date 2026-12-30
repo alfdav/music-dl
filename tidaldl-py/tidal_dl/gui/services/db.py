@@ -35,6 +35,12 @@ def invalidate_library_db() -> None:
     _close_thread_db()
     with _lock:
         _generation += 1
+    try:
+        from tidal_dl.gui.api.library import clear_cover_url_cache
+
+        clear_cover_url_cache()
+    except Exception:  # noqa: BLE001, S110
+        pass
 
 
 def shutdown_library_db() -> None:

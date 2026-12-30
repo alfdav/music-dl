@@ -7,6 +7,21 @@ import pathlib
 import re
 import sqlite3
 import unicodedata
+from functools import lru_cache
+
+# Every `scanned` column except the waveform blobs (~15 KB per row). List,
+# gallery, and search reads never use them; SELECT * made SQLite read the
+# waveform text for every row. `get()` keeps SELECT * for the waveform route.
+SCANNED_ROW_COLUMNS = (
+    "path, isrc, status, artist, title, scanned_at, album, duration, quality, "
+    "format, play_count, last_played, genre, art_available, codec, "
+    "metadata_complete, album_artist, release_date, track_number, track_total, "
+    "disc_number, disc_total, musicbrainz_release_id, "
+    "musicbrainz_release_group_id, provider_namespace, provider_album_id, "
+    "barcode, release_id, file_size, file_mtime, file_inode, file_device, "
+    "missing_since, path_key, metadata_source, audio_digest, "
+    "audio_digest_kind, stream_audio_digest"
+)
 
 _SQLITE_CORRUPTION_MESSAGES = (
     "file is not a database",
@@ -98,14 +113,20 @@ def _normalize_track_text(value: str | None) -> str:
     return (value or "").strip().casefold()
 
 
-def fold_search_text(value: object | None) -> str:
-    """ASCII-fold for accent-insensitive library search (`fría` ↔ `fria`)."""
-    text = str(value or "")
+@lru_cache(maxsize=65536)
+def _fold_search_text_cached(text: str) -> str:
     # NFKD + combining strip is the identity on ASCII, and this runs per row.
     if text.isascii():
         return text.casefold()
     decomposed = unicodedata.normalize("NFKD", text)
     return "".join(ch for ch in decomposed if not unicodedata.combining(ch)).casefold()
+
+
+def fold_search_text(value: object | None) -> str:
+    """ASCII-fold for accent-insensitive library search (`fría` ↔ `fria`)."""
+    # Registered as a SQLite UDF and called once per row per search; the
+    # library strings repeat across queries, so cache the fold.
+    return _fold_search_text_cached(str(value or ""))
 
 
 # Sort CASEs shared by the visible-row expression index and the queries that
@@ -145,6 +166,7 @@ def local_quality_label(
     return quality or (fmt or "")
 
 
+@lru_cache(maxsize=4096)
 def _local_quality_rank(
     quality: str | None,
     fmt: str | None,
