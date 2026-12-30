@@ -1,0 +1,18 @@
+namespace isrc
+
+test "accepts canonical and hyphenated isrc" {
+    assert valid_isrc(.Some("USAAA2000001")) == .Some("USAAA2000001")
+    assert valid_isrc(.Some("US-AAA-20-00001")) == .Some("USAAA2000001")
+    assert valid_isrc(.Some(" us-aaa-20-00001 ")) == .Some("USAAA2000001")
+}
+
+test "rejects wrong shapes" {
+    assert valid_isrc(.None) == .None
+    assert valid_isrc(.Some("")) == .None
+    assert valid_isrc(.Some("USBBB200001")) == .None
+    assert valid_isrc(.Some("USAAA20000011")) == .None
+    assert valid_isrc(.Some("U1AAA2000001")) == .None
+    assert valid_isrc(.Some("USAAA200000A")) == .None
+    assert valid_isrc(.Some("US-AA-20-00001")) == .None
+    assert valid_isrc(.Some("US-AAA-20-0001")) == .None
+}

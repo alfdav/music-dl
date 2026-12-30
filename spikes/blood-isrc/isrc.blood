@@ -1,0 +1,45 @@
+namespace isrc
+
+// Port of tidal_dl.helper.album_grouping.valid_isrc.
+// Strip non-alphanumerics, uppercase, then require ^[A-Z]{2}[A-Z0-9]{3}[0-9]{7}$.
+pub fn valid_isrc(value: Option<str>) -> Option<str> {
+    let .Some(raw) = value else { return .None }
+    let out = std.bytes.Bytes.with_capacity(raw.len())
+    for c in raw.chars() {
+        let u: u32 = c
+        if u >= '0' && u <= '9' {
+            out.push_byte(u.to_u8())
+        } else if u >= 'A' && u <= 'Z' {
+            out.push_byte(u.to_u8())
+        } else if u >= 'a' && u <= 'z' {
+            out.push_byte((u - 32).to_u8())
+        }
+    }
+    let cleaned = out.view_of()
+    if cleaned.len() != 12 {
+        return .None
+    }
+    let at: u64 = 0
+    while at < 2 {
+        if !(cleaned[at] >= 'A' && cleaned[at] <= 'Z') {
+            return .None
+        }
+        at += 1
+    }
+    while at < 5 {
+        let b = cleaned[at]
+        if !(b >= 'A' && b <= 'Z' || b >= '0' && b <= '9') {
+            return .None
+        }
+        at += 1
+    }
+    while at < 12 {
+        let b = cleaned[at]
+        if !(b >= '0' && b <= '9') {
+            return .None
+        }
+        at += 1
+    }
+    let text = out.to_str() ?? ""
+    .Some(text)
+}

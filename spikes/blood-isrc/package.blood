@@ -1,0 +1,4 @@
+Package {
+    name: "isrc"
+    version: "0.1.0"
+}
