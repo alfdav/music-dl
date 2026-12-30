@@ -1,11 +1,9 @@
 #!/usr/bin/env python
-import importlib.metadata
 from pathlib import Path
 import re
+import sys
 import tomllib
 from urllib.parse import urlparse
-
-import requests
 
 from tidal_dl.constants import APP_NAME, REQUESTS_TIMEOUT_SEC
 from tidal_dl.model.meta import ProjectInformation, ReleaseLatest
@@ -37,6 +35,8 @@ def metadata_project() -> ProjectInformation:
         )
     else:
         try:
+            import importlib.metadata
+
             meta_info = importlib.metadata.metadata(distribution_name())
             repo_url = meta_info["Home-page"]
 
@@ -77,6 +77,8 @@ def repository_path() -> str:
 
 
 def latest_version_information() -> ReleaseLatest:
+    import requests
+
     release_info: ReleaseLatest
     repo_path: str = repository_path()
     url: str = f"https://api.github.com/repos{repo_path}/releases/latest"
@@ -113,7 +115,11 @@ def is_dev_env() -> bool:
     # Check if package is running from source code == dev mode
     # If package is not running in Nuitka environment, try to import it from pip libraries.
     # If this also fails, it is dev mode.
-    if "__compiled__" not in globals():
+    # Frozen (PyInstaller) builds are never a dev checkout; skip the metadata
+    # lookup so boot does not import importlib.metadata.
+    if "__compiled__" not in globals() and not getattr(sys, "frozen", False):
+        import importlib.metadata
+
         try:
             importlib.metadata.version(package_name)
         except Exception:

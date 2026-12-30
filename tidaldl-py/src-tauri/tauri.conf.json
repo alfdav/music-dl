@@ -6,7 +6,7 @@
   "build": {
     "frontendDist": "./loading",
     "devUrl": "http://localhost:8765",
-    "beforeBuildCommand": "bash -lc 'set -euo pipefail; xattr -cr src-tauri/ 2>/dev/null || true; BINARIES_DIR=\"src-tauri/binaries\"; TARGET_TRIPLE=\"$(rustc --print host-tuple)\"; SIDECAR_NAME=\"music-dl-server-${TARGET_TRIPLE}\"; SPEC_FILE=\"build/pyinstaller/music-dl-server.spec\"; rm -rf \"${TMPDIR:-/tmp}\"/_MEI* 2>/dev/null || true; .venv/bin/pyinstaller --clean --distpath \"$BINARIES_DIR\" --workpath build/pyinstaller --noconfirm \"$SPEC_FILE\"; mv \"$BINARIES_DIR/music-dl-server\" \"$BINARIES_DIR/${SIDECAR_NAME}\"; echo \"[verify] Checking bundled assets...\"; .venv/bin/python -c \"from tests.gui_js_source import read_gui_js; js=read_gui_js(); assert \\\"mediaSession\\\" in js, \\\"STALE JS: mediaSession missing\\\"; assert \\\"_wfHires\\\" in js, \\\"STALE JS: waveform hires missing\\\"; assert \\\"Continue Listening\\\" in js, \\\"STALE JS: Continue Listening missing\\\"; assert \\\"Smart Shuffle\\\" in js, \\\"STALE JS: Smart Shuffle missing\\\"; assert \\\"_renderLibraryPager\\\" in js, \\\"STALE JS: library pager missing\\\"; print(\\\"[verify] Static assets OK\\\")\"'"
+    "beforeBuildCommand": "bash -lc 'set -euo pipefail; xattr -cr src-tauri/ 2>/dev/null || true; BINARIES_DIR=\"src-tauri/binaries\"; SIDECAR_DIR=\"$BINARIES_DIR/music-dl-server\"; SPEC_FILE=\"build/pyinstaller/music-dl-server.spec\"; rm -rf \"$SIDECAR_DIR\" \"${TMPDIR:-/tmp}\"/_MEI* 2>/dev/null || true; .venv/bin/pyinstaller --clean --distpath \"$BINARIES_DIR\" --workpath build/pyinstaller --noconfirm \"$SPEC_FILE\"; echo \"[verify] Checking bundled assets...\"; .venv/bin/python -c \"from tests.gui_js_source import read_gui_js; js=read_gui_js(); assert \\\"mediaSession\\\" in js, \\\"STALE JS: mediaSession missing\\\"; assert \\\"_wfHires\\\" in js, \\\"STALE JS: waveform hires missing\\\"; assert \\\"Continue Listening\\\" in js, \\\"STALE JS: Continue Listening missing\\\"; assert \\\"Smart Shuffle\\\" in js, \\\"STALE JS: Smart Shuffle missing\\\"; assert \\\"_renderLibraryPager\\\" in js, \\\"STALE JS: library pager missing\\\"; print(\\\"[verify] Static assets OK\\\")\"'"
   },
   "app": {
     "withGlobalTauri": true,
@@ -14,6 +14,7 @@
       {
         "title": "music-dl",
         "label": "main",
+        "create": false,
         "width": 1440,
         "height": 900,
         "minWidth": 1100,
@@ -29,8 +30,8 @@
   "bundle": {
     "active": true,
     "targets": "all",
-    "externalBin": [
-      "binaries/music-dl-server"
+    "resources": [
+      "binaries/music-dl-server/"
     ],
     "icon": [
       "icons/32x32.png",

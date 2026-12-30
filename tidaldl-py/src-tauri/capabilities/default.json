@@ -6,15 +6,6 @@
   "permissions": [
     "core:default",
     "process:allow-restart",
-    {
-      "identifier": "shell:allow-spawn",
-      "allow": [
-        {
-          "name": "binaries/music-dl-server",
-          "sidecar": true
-        }
-      ]
-    },
     "allow-get-ui-secret",
     "shell:allow-open"
   ]

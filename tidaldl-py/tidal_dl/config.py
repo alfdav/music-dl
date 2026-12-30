@@ -14,12 +14,10 @@ from enum import Enum, auto
 from json import JSONDecodeError
 from pathlib import Path
 from threading import Event, Lock, RLock
-from typing import Any, Protocol, Self
+from typing import TYPE_CHECKING, Any, Protocol, Self, cast
 
 import certifi
 import requests
-import typer
-from rich.console import Console as RichConsole
 from tidalapi.exceptions import AuthenticationError, ObjectNotFound, StreamNotAvailable, TidalAPIError
 from tidalapi.media import Quality, VideoQuality
 from tidalapi.session import Config as TidalConfig
@@ -46,7 +44,29 @@ from tidal_dl.model.cfg import DEFAULT_FORMAT_PLAYLIST, LEGACY_DEFAULT_FORMAT_PL
 from tidal_dl.model.cfg import Settings as ModelSettings
 from tidal_dl.model.cfg import Token as ModelToken
 
-_console = RichConsole()
+if TYPE_CHECKING:
+    from rich.console import Console as RichConsole
+
+
+class _LazyConsole:
+    """Build the rich Console on first attribute access.
+
+    rich/typer are only used for interactive login messages; importing them
+    eagerly costs ~35ms on every GUI server boot.
+    """
+
+    def __init__(self) -> None:
+        self._console: "RichConsole | None" = None
+
+    def __getattr__(self, name: str) -> Any:
+        if self._console is None:
+            from rich.console import Console as RichConsole
+
+            self._console = RichConsole()
+        return getattr(self._console, name)
+
+
+_console: "RichConsole" = cast(Any, _LazyConsole())
 
 # Login/session calls that may fail without leaving the app unusable.
 _SESSION_ERRORS = (
@@ -1055,6 +1075,8 @@ class Tidal(BaseConfig[ModelToken]):
 
         # Try to auto-open the browser; fall back gracefully on headless systems.
         try:
+            import typer
+
             typer.launch(url)
             _console.print("[green]Browser opened.[/green] If it did not open, visit:")
         except (OSError, RuntimeError, NotImplementedError):

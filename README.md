@@ -438,7 +438,7 @@ bunx tauri build --bundles dmg
 # Output: src-tauri/target/release/bundle/
 ```
 
-The build process: PyInstaller compiles the Python backend into a standalone sidecar binary → Tauri wraps it with a native window → outputs `.app`/`.dmg` (macOS), `.AppImage`/`.deb` (Linux), or `.msi` (Windows).
+The build process: PyInstaller compiles the Python backend into a standalone onedir sidecar bundle (no runtime extraction at launch) → Tauri wraps it with a native window and ships the bundle as a resource → outputs `.app`/`.dmg` (macOS), `.AppImage`/`.deb` (Linux), or `.msi` (Windows).
 
 For Windows local builds, build and rename the PyInstaller sidecar before running Tauri, then use the CI config override so Tauri does not run the default Unix `beforeBuildCommand`:
 
@@ -448,7 +448,6 @@ uv sync --extra build
 bun install
 $TargetTriple = rustc --print host-tuple
 uv run pyinstaller --clean --distpath src-tauri/binaries --workpath build/pyinstaller --noconfirm build/pyinstaller/music-dl-server.spec
-Move-Item -Force "src-tauri/binaries/music-dl-server.exe" "src-tauri/binaries/music-dl-server-$TargetTriple.exe"
 bunx tauri build --target $TargetTriple --bundles msi --config src-tauri/tauri.ci.conf.json
 ```
 
