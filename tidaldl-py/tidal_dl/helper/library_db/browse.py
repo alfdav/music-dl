@@ -214,7 +214,7 @@ class BrowseMixin:
         else:
             rows = self._conn.execute(
                 f"""SELECT release_id, album, artist, title, path, art_available, quality
-                   FROM scanned
+                   FROM scanned INDEXED BY idx_scanned_visible_release
                    WHERE status != 'unreadable' AND missing_since IS NULL
                      AND album IS NOT NULL
                      AND release_id IS NOT NULL
@@ -313,7 +313,7 @@ class BrowseMixin:
                       MAX(scanned_at) AS recent_at,
                       COUNT(DISTINCT artist) AS artist_count,
                       MIN(artist) AS first_artist
-               FROM scanned s
+               FROM scanned s INDEXED BY idx_scanned_visible_album
                WHERE album IS NOT NULL
                  AND status != 'unreadable' AND missing_since IS NULL
                  AND {visible_scanned_path_sql()}
@@ -431,7 +431,7 @@ class BrowseMixin:
             return []
         placeholders = ",".join("?" * len(titles))
         rows = self._conn.execute(
-            f"""SELECT {SCANNED_ROW_COLUMNS} FROM scanned
+            f"""SELECT {SCANNED_ROW_COLUMNS} FROM scanned INDEXED BY idx_scanned_visible_album
                 WHERE status != 'unreadable' AND missing_since IS NULL
                   AND {visible_scanned_path_sql()}
                   AND album IN ({placeholders})""",
@@ -487,7 +487,7 @@ class BrowseMixin:
         assert self._conn
         if artist == "Various Artists":
             rows = self._conn.execute(
-                f"""SELECT {SCANNED_ROW_COLUMNS} FROM scanned
+                f"""SELECT {SCANNED_ROW_COLUMNS} FROM scanned INDEXED BY idx_scanned_visible_album
                    WHERE album = ? AND status != 'unreadable'
                      AND missing_since IS NULL
                      AND {visible_scanned_path_sql()}""",
@@ -495,7 +495,7 @@ class BrowseMixin:
             ).fetchall()
         else:
             rows = self._conn.execute(
-                f"""SELECT {SCANNED_ROW_COLUMNS} FROM scanned
+                f"""SELECT {SCANNED_ROW_COLUMNS} FROM scanned INDEXED BY idx_scanned_visible_album
                    WHERE artist = ? AND album = ? AND status != 'unreadable'
                      AND missing_since IS NULL
                      AND {visible_scanned_path_sql()}""",

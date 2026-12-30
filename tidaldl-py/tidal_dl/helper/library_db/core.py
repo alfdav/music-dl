@@ -756,14 +756,29 @@ class LibraryDBCore:
                 f"{ALBUM_ORDER_CASE_SQL} ASC, album COLLATE NOCASE ASC, path ASC) "
                 f"{visible_where}"
             ),
+            # Gallery aggregate reads: covering so the gallery scan never hits
+            # the table, and the visibility predicate is evaluated at write
+            # time instead of per row per request.
+            "idx_scanned_visible_release": (
+                f"CREATE INDEX idx_scanned_visible_release "
+                f"ON scanned(release_id, album, artist, title, path, art_available, quality) "
+                f"{visible_where}"
+            ),
+            # Album lookups (recent albums, album tracks) seek by album among
+            # visible rows instead of scanning every visible row.
+            "idx_scanned_visible_album": (
+                f"CREATE INDEX idx_scanned_visible_album "
+                f"ON scanned(album) {visible_where}"
+            ),
         }
 
         def stale() -> list[str]:
+            placeholders = ",".join("?" for _ in desired)
             stored = {
                 row["name"]: " ".join((row["sql"] or "").split())
                 for row in self._conn.execute(
                     "SELECT name, sql FROM sqlite_master WHERE type = 'index' "
-                    "AND name IN (?, ?, ?)",
+                    f"AND name IN ({placeholders})",
                     tuple(desired),
                 )
             }
