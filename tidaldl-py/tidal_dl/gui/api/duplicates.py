@@ -18,7 +18,8 @@ from fastapi import APIRouter, Body, HTTPException, Request
 from pydantic import BaseModel
 
 from tidal_dl.gui.api.upgrade import _tier_rank_for_quality
-from tidal_dl.gui.services.db import library_db
+from tidal_dl.gui.services.db import library_db, library_revision
+from tidal_dl.helper.cache import TTLCache
 from tidal_dl.gui.services.edition_advice import advice_for_posted, preview_group, score_group
 from tidal_dl.gui.services.edition_advice_policy import resolve_delete_paths
 from tidal_dl.helper.audio_digest import (
@@ -771,6 +772,13 @@ def _index_for(request: Request | None = None):
     return index or default_index
 
 
+_PREVIEW_CACHE = TTLCache(ttl_sec=300, max_entries=8)
+
+
+def clear_preview_cache() -> None:
+    _PREVIEW_CACHE.clear()
+
+
 def _preview_sync(request: Request | None = None) -> dict:
     """Scan library for duplicate tracks and return grouped results."""
     if _index_for(request).writer_busy():
@@ -779,6 +787,14 @@ def _preview_sync(request: Request | None = None) -> dict:
         raise HTTPException(status_code=409, detail="Cleanup already in progress")
 
     db = library_db()
+    cache_key = str(db.path)
+    version = library_revision(db, "rev_scanned", "rev_edition_advice")
+    if version is not None:
+        cached = _PREVIEW_CACHE.get(cache_key)
+        if cached is not None and cached[0] == version:
+            payload = dict(cached[1])
+            payload["undo_available"] = _find_active_manifest() is not None
+            return payload
     # Preview is a UI read. Do not exists() the library (NAS timeout)
     # and do not feed #recycle path-component rows into grouping.
     # Cleanable count still follows PR 161 edition-safe law.
@@ -796,7 +812,7 @@ def _preview_sync(request: Request | None = None) -> dict:
     # Check if there's an active undo manifest (from this or a previous run)
     active_manifest = _find_active_manifest()
 
-    return {
+    payload = {
         "stale_count": 0,
         "groups": shown,
         "total_groups": len(groups),
@@ -804,6 +820,13 @@ def _preview_sync(request: Request | None = None) -> dict:
         "truncated": truncated,
         "undo_available": active_manifest is not None,
     }
+    post_version = library_revision(db, "rev_scanned", "rev_edition_advice")
+    if version is not None and post_version == version:
+        _PREVIEW_CACHE.set(
+            cache_key,
+            (version, {k: v for k, v in payload.items() if k != "undo_available"}),
+        )
+    return payload
 
 
 @router.get("/duplicates/preview")

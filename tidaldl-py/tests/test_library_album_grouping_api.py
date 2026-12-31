@@ -102,6 +102,26 @@ def test_albums_gallery_cache_invalidates_on_db_write(tmp_path, monkeypatch):
     db.close()
 
 
+def test_play_event_does_not_bump_scanned_revision(tmp_path):
+    from tidal_dl.gui.services.db import library_revision
+
+    db = LibraryDB(tmp_path / "library.db")
+    db.open()
+    db.record("/music/a.flac", status="tagged", artist="A", title="T", album="Al", duration=10)
+    db.commit()
+    before = library_revision(db, "rev_scanned", "rev_stamps")
+
+    db.increment_play("/music/a.flac")
+    db.log_play_event(path="/music/a.flac", artist="A", title="T", duration=10)
+    db.commit()
+    assert library_revision(db, "rev_scanned", "rev_stamps") == before
+
+    db.record("/music/b.flac", status="tagged", artist="A", title="T2", album="Al", duration=10)
+    db.commit()
+    assert library_revision(db, "rev_scanned", "rev_stamps") != before
+    db.close()
+
+
 def test_review_cards_expose_explainable_assessment(tmp_path):
 
     db = LibraryDB(tmp_path / "library.db")

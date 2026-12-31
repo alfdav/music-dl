@@ -1,16 +1,29 @@
 """Home view API — play tracking and stats aggregation."""
 from __future__ import annotations
 
+import datetime
 import threading
 import time
 
 from fastapi import APIRouter, Query
-from fastapi.responses import Response
+from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel
 
-from tidal_dl.gui.services.db import library_db
+from tidal_dl.gui.services.db import library_data_version, library_db
+from tidal_dl.helper.cache import TTLCache
 
 router = APIRouter()
+
+# Home tiles and insight cards are pure reads over the library DB plus today's
+# date; key both caches on the file's SQLite data_version so any commit (play
+# event, scan, download) busts them.
+_HOME_CACHE = TTLCache(ttl_sec=300, max_entries=16)
+_HOME_INSIGHTS_CACHE = TTLCache(ttl_sec=300, max_entries=16)
+
+
+def clear_home_cache() -> None:
+    _HOME_CACHE.clear()
+    _HOME_INSIGHTS_CACHE.clear()
 
 # First-call latency on /home is dominated by the NAS probe in
 # _scan_directories() (stat() on a cold-mounted remote volume). Cache the
@@ -195,6 +208,12 @@ def recent_plays(limit: int = Query(50, ge=1, le=100)):
 def home_stats():
     """Return first-paint Home tiles. Skip NAS probes and unused extras."""
     db = library_db()
+    cache_key = f"{db.path}|{datetime.date.today()}"
+    version = library_data_version(db)
+    if version is not None:
+        cached = _HOME_CACHE.get(cache_key)
+        if cached is not None and cached[0] == version:
+            return cached[1]
     stats = db.home_stats(extras=False)
     # Do not Path.is_dir()/stat the music volume on first paint. Missing
     # `false` would hide the offline banner; keep the field so existing
@@ -244,6 +263,9 @@ def home_stats():
     _decorate(stats)
     _decorate(stats.get("this_week", {}))
 
+    post_version = library_data_version(db)
+    if version is not None and post_version == version:
+        _HOME_CACHE.set(cache_key, (version, stats))
     return stats
 
 
@@ -252,7 +274,18 @@ def home_insights():
     """Return up to five ready-to-show listening insight cards."""
     from tidal_dl.helper.library_db.insights import insight_cards
 
-    return {"cards": insight_cards(library_db())}
+    db = library_db()
+    cache_key = f"{db.path}|{datetime.date.today()}"
+    version = library_data_version(db)
+    if version is not None:
+        cached = _HOME_INSIGHTS_CACHE.get(cache_key)
+        if cached is not None and cached[0] == version:
+            return Response(content=cached[1], media_type="application/json")
+    response = JSONResponse({"cards": insight_cards(db)})
+    post_version = library_data_version(db)
+    if version is not None and post_version == version:
+        _HOME_INSIGHTS_CACHE.set(cache_key, (version, response.body))
+    return response
 
 
 @router.get("/home/artist-image")

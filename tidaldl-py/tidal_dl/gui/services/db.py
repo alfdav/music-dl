@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import sqlite3
 import threading
 import time
 from pathlib import Path
@@ -15,6 +16,73 @@ _local = threading.local()
 _generation = 0
 _lock = threading.Lock()
 _DB_MAX_AGE = 300
+_VERSION_CONNS: dict[str, tuple[int, sqlite3.Connection]] = {}
+_VERSION_LOCK = threading.Lock()
+
+
+def _close_version_conns() -> None:
+    with _VERSION_LOCK:
+        for _, conn in _VERSION_CONNS.values():
+            try:
+                conn.close()
+            except sqlite3.Error:
+                pass
+        _VERSION_CONNS.clear()
+
+
+def library_revision(db: LibraryDB, *keys: str) -> str | None:
+    """Revision token for the named ``library_meta`` counters, or None.
+
+    The counters are bumped by triggers only when their tables change, so a
+    cached view keyed on them survives unrelated commits (play events). The
+    file inode is part of the token so a recreated DB file never matches.
+    """
+    try:
+        ino = Path(db.path).stat().st_ino
+    except OSError:
+        return None
+    try:
+        values = db.get_metas(keys)
+    except (sqlite3.Error, AttributeError):
+        return None
+    return f"{ino}|" + "|".join(values.get(key, "0") for key in keys)
+
+
+def library_data_version(db: LibraryDB) -> int | None:
+    """SQLite data_version for the library file, or None if unavailable.
+
+    Read from a dedicated reader connection: data_version moves on every commit
+    from any other connection (scan, download, play event, grouping decision),
+    so endpoint caches keyed on it cannot serve stale rows.
+    """
+    path = Path(db.path)
+    try:
+        ino = path.stat().st_ino
+    except OSError:
+        return None
+    key = str(path)
+    with _VERSION_LOCK:
+        entry = _VERSION_CONNS.get(key)
+        if entry is not None and entry[0] != ino:
+            try:
+                entry[1].close()
+            except sqlite3.Error:
+                pass
+            entry = None
+        if entry is None:
+            try:
+                # Shared reader connection: requests run on different worker
+                # threads; every use holds _VERSION_LOCK.
+                conn = sqlite3.connect(path, check_same_thread=False)
+            except sqlite3.Error:
+                return None
+            _VERSION_CONNS[key] = (ino, conn)
+        else:
+            conn = entry[1]
+        try:
+            return int(conn.execute("PRAGMA data_version").fetchone()[0])
+        except sqlite3.Error:
+            return None
 
 
 def _close_thread_db() -> None:
@@ -33,13 +101,31 @@ def invalidate_library_db() -> None:
     """Bump the shared DB generation so HTTP routes open fresh handles on next read."""
     global _generation
     _close_thread_db()
+    _close_version_conns()
     with _lock:
         _generation += 1
     try:
-        from tidal_dl.gui.api.library import clear_cover_url_cache, clear_gallery_cache
+        from tidal_dl.gui.api.library import (
+            clear_artists_cache,
+            clear_cover_url_cache,
+            clear_gallery_cache,
+            clear_read_cache,
+            clear_recent_albums_cache,
+        )
 
         clear_cover_url_cache()
         clear_gallery_cache()
+        clear_recent_albums_cache()
+        clear_artists_cache()
+        clear_read_cache()
+    except Exception:  # noqa: BLE001, S110
+        pass
+    try:
+        from tidal_dl.gui.api.duplicates import clear_preview_cache
+        from tidal_dl.gui.api.home import clear_home_cache
+
+        clear_preview_cache()
+        clear_home_cache()
     except Exception:  # noqa: BLE001, S110
         pass
 

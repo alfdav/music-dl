@@ -41,7 +41,7 @@ class BrowseMixin:
 
         total = self._conn.execute(
             "SELECT COUNT(DISTINCT artist) FROM scanned "
-            f"INDEXED BY idx_scanned_visible_artist_path WHERE {where}",
+            f"INDEXED BY idx_scanned_visible_artist_album WHERE {where}",
             params,
         ).fetchone()[0]
 
@@ -50,11 +50,12 @@ class BrowseMixin:
                        COUNT(DISTINCT album) as album_count,
                        MIN(s.path) as cover_path,
                        (SELECT s2.art_available FROM scanned s2
+                        INDEXED BY idx_scanned_visible_artist_album
                         WHERE s2.artist = s.artist AND s2.status != 'unreadable'
                           AND s2.missing_since IS NULL
                           AND {visible_scanned_path_sql("s2.path")}
                         ORDER BY s2.path ASC LIMIT 1) as cover_art_available
-                FROM scanned s INDEXED BY idx_scanned_visible_artist_path
+                FROM scanned s INDEXED BY idx_scanned_visible_artist_album
                 WHERE {where}
                 GROUP BY artist
                 ORDER BY {_artist_order()}
@@ -446,7 +447,7 @@ class BrowseMixin:
             f"""SELECT COUNT(*) AS album_rows,
                       SUM(CASE WHEN s.release_id IS NOT NULL THEN 1 ELSE 0 END) AS stamped,
                       SUM(CASE WHEN n.release_id IS NOT NULL THEN 1 ELSE 0 END) AS titled
-               FROM scanned s
+               FROM scanned s INDEXED BY idx_scanned_visible_release
                LEFT JOIN release_stamps n ON n.release_id = s.release_id
                WHERE s.status != 'unreadable' AND s.missing_since IS NULL
                  AND s.album IS NOT NULL

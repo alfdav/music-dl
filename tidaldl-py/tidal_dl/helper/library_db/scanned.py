@@ -443,11 +443,11 @@ class ScannedMixin:
             params,
         ).fetchone()[0]
 
-        index_name = (
-            "idx_scanned_visible_title_order"
-            if sort == "title"
-            else "idx_scanned_visible_artist_order"
-        )
+        index_name = {
+            "title": "idx_scanned_visible_title_order",
+            "recent": "idx_scanned_visible_scanned_at",
+            "plays": "idx_scanned_visible_play_count",
+        }.get(sort, "idx_scanned_visible_artist_order")
         rows = self._conn.execute(
             f"SELECT {SCANNED_ROW_COLUMNS} FROM scanned INDEXED BY {index_name} "
             f"WHERE {where} "

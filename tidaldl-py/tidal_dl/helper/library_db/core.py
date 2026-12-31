@@ -150,6 +150,7 @@ class LibraryDBCore:
                         self._conn.commit()
                         migrated = True
             self._ensure_visible_indexes()
+            self._ensure_revision_triggers()
             collapse = getattr(self, "collapse_unicode_path_twins", None)
             if collapse is not None:
                 db_key = _db_identity_key(self._path)
@@ -770,6 +771,30 @@ class LibraryDBCore:
                 f"CREATE INDEX idx_scanned_visible_album "
                 f"ON scanned(album) {visible_where}"
             ),
+            # Covering artist/album counts: artists page, home tiles, insights.
+            "idx_scanned_visible_artist_album": (
+                f"CREATE INDEX idx_scanned_visible_artist_album "
+                f"ON scanned(artist, album, path, art_available) {visible_where}"
+            ),
+            # Covering genre/artist counts for home and listening stats.
+            "idx_scanned_visible_genre": (
+                f"CREATE INDEX idx_scanned_visible_genre "
+                f"ON scanned(genre, artist, album) {visible_where}"
+            ),
+            # Ordered pages: /api/library recent and plays sorts walk the index
+            # backwards for LIMIT rows instead of sorting every visible track.
+            "idx_scanned_visible_scanned_at": (
+                f"CREATE INDEX idx_scanned_visible_scanned_at "
+                f"ON scanned(scanned_at) {visible_where}"
+            ),
+            "idx_scanned_visible_play_count": (
+                f"CREATE INDEX idx_scanned_visible_play_count "
+                f"ON scanned(play_count DESC, last_played DESC) {visible_where}"
+            ),
+            # Home unplayed count probes play_events by path per scanned row.
+            "idx_play_events_path_at": (
+                "CREATE INDEX idx_play_events_path_at ON play_events(path, played_at)"
+            ),
         }
 
         def stale() -> list[str]:
@@ -793,6 +818,67 @@ class LibraryDBCore:
         with write_lock_for(self._path):
             for name in stale():
                 self._conn.execute(f"DROP INDEX IF EXISTS {name}")
+                self._conn.execute(desired[name])
+            self._conn.commit()
+
+    def _ensure_revision_triggers(self) -> None:
+        """Keep per-domain revision counters in step with their triggers.
+
+        Endpoint caches key on these counters so a commit that touches only
+        unrelated tables (play events) does not invalidate a cached gallery.
+        """
+        assert self._conn
+        bump = (
+            "INSERT INTO library_meta(key, value) VALUES ('{key}', '1') "
+            "ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT)"
+        )
+        # Play tracking rewrites only play_count/last_played; those do not feed
+        # any revision-keyed view, so exclude them from the scanned UPDATE trigger.
+        scanned_cols = [
+            row["name"]
+            for row in self._conn.execute("PRAGMA table_info(scanned)").fetchall()
+            if row["name"] not in ("play_count", "last_played")
+        ]
+        desired: dict[str, str] = {}
+        for table, key in (
+            ("scanned", "rev_scanned"),
+            ("release_stamps", "rev_stamps"),
+            ("album_grouping_assessments", "rev_assessments"),
+            ("edition_advice", "rev_edition_advice"),
+        ):
+            for op in ("INSERT", "UPDATE", "DELETE"):
+                event = (
+                    f"UPDATE OF {', '.join(scanned_cols)}"
+                    if table == "scanned" and op == "UPDATE"
+                    else op
+                )
+                name = f"trg_{table}_{key[4:]}_{op.lower()}"
+                desired[name] = (
+                    f"CREATE TRIGGER {name} AFTER {event} ON {table} "
+                    f"BEGIN {bump.format(key=key)}; END"
+                )
+
+        def stale() -> list[str]:
+            placeholders = ",".join("?" for _ in desired)
+            stored = {
+                row["name"]: " ".join((row["sql"] or "").split())
+                for row in self._conn.execute(
+                    "SELECT name, sql FROM sqlite_master WHERE type = 'trigger' "
+                    f"AND name IN ({placeholders})",
+                    tuple(desired),
+                )
+            }
+            return [
+                name
+                for name, ddl in desired.items()
+                if stored.get(name) != " ".join(ddl.split())
+            ]
+
+        if not stale():
+            return
+        with write_lock_for(self._path):
+            for name in stale():
+                self._conn.execute(f"DROP TRIGGER IF EXISTS {name}")
                 self._conn.execute(desired[name])
             self._conn.commit()
 

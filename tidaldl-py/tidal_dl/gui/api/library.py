@@ -13,7 +13,6 @@ from __future__ import annotations
 import logging
 import os
 import sqlite3
-import threading
 from base64 import b64decode
 from pathlib import Path
 from typing import Annotated, Any
@@ -22,7 +21,12 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel
 
 from tidal_dl.config import Settings
-from tidal_dl.gui.services.db import configured_music_roots, library_db
+from tidal_dl.gui.services.db import (
+    configured_music_roots,
+    library_data_version,
+    library_db,
+    library_revision,
+)
 from tidal_dl.helper.cache import TTLCache
 from tidal_dl.helper.library_db import is_sqlite_lock_error
 from tidal_dl.helper.library_db.utils import (
@@ -309,53 +313,14 @@ def _surface_cover_url(path: str | None, art_available: bool | int | None) -> st
 
 
 # The full gallery is ~1 MB of JSON and ~40ms of SQL plus aggregation. Cache the
-# encoded body keyed by the library file's SQLite data_version, read from a
-# dedicated reader connection so commits from any other connection (scan,
-# download, grouping decision) change the version.
+# encoded body keyed by the scanned/release-stamp/assessment revision counters
+# (see library_revision), so play events do not bust it while any change to the
+# tables it reads does.
 _GALLERY_CACHE = TTLCache(ttl_sec=300, max_entries=64)
-_GALLERY_VERSION_CONNS: dict[str, tuple[int, sqlite3.Connection]] = {}
-_GALLERY_VERSION_LOCK = threading.Lock()
 
 
 def clear_gallery_cache() -> None:
     _GALLERY_CACHE.clear()
-    with _GALLERY_VERSION_LOCK:
-        for _, conn in _GALLERY_VERSION_CONNS.values():
-            try:
-                conn.close()
-            except sqlite3.Error:
-                pass
-        _GALLERY_VERSION_CONNS.clear()
-
-
-def _library_data_version(db) -> int | None:
-    """Return SQLite data_version for the library file, or None if unavailable."""
-    path = Path(db.path)
-    try:
-        ino = path.stat().st_ino
-    except OSError:
-        return None
-    key = str(path)
-    with _GALLERY_VERSION_LOCK:
-        entry = _GALLERY_VERSION_CONNS.get(key)
-        if entry is not None and entry[0] != ino:
-            try:
-                entry[1].close()
-            except sqlite3.Error:
-                pass
-            entry = None
-        if entry is None:
-            try:
-                conn = sqlite3.connect(path)
-            except sqlite3.Error:
-                return None
-            _GALLERY_VERSION_CONNS[key] = (ino, conn)
-        else:
-            conn = entry[1]
-        try:
-            return int(conn.execute("PRAGMA data_version").fetchone()[0])
-        except sqlite3.Error:
-            return None
 
 
 def _rows_to_tracks(rows: list[dict]) -> list[dict]:
@@ -436,6 +401,13 @@ def _db_row_to_track(row: dict, *, prechecked_playable: bool | None = None) -> d
 
 
 
+_ARTISTS_CACHE = TTLCache(ttl_sec=300, max_entries=64)
+
+
+def clear_artists_cache() -> None:
+    _ARTISTS_CACHE.clear()
+
+
 @router.get("/library/artists")
 def library_artists(
     limit: int = Query(50, ge=1, le=200),
@@ -444,7 +416,14 @@ def library_artists(
 ) -> dict:
     """Return paginated artists with track/album counts."""
     db = library_db()
-    rows, total = db.artists_page(limit=limit, offset=offset, query=q.strip())
+    query = q.strip()
+    cache_key = f"{db.path}|{limit}|{offset}|{query}"
+    version = library_revision(db, "rev_scanned")
+    if version is not None:
+        cached = _ARTISTS_CACHE.get(cache_key)
+        if cached is not None and cached[0] == version:
+            return cached[1]
+    rows, total = db.artists_page(limit=limit, offset=offset, query=query)
     artists = [
         {
             "name": r["artist"],
@@ -454,7 +433,11 @@ def library_artists(
         }
         for r in rows
     ]
-    return {"artists": artists, "total": total}
+    payload = {"artists": artists, "total": total}
+    post_version = library_revision(db, "rev_scanned")
+    if version is not None and post_version == version:
+        _ARTISTS_CACHE.set(cache_key, (version, payload))
+    return payload
 
 
 @router.get("/library/albums")
@@ -470,7 +453,7 @@ def all_albums(
     page_limit = (80 if limit is None else limit) if paged else None
     page_offset = 0 if offset is None else offset
     cache_key = f"{db.path}|{query}|{page_limit}|{page_offset}"
-    version = _library_data_version(db)
+    version = library_revision(db, "rev_scanned", "rev_stamps", "rev_assessments")
     if version is not None:
         cached = _GALLERY_CACHE.get(cache_key)
         if cached is not None and cached[0] == version:
@@ -513,10 +496,17 @@ def all_albums(
     from fastapi.responses import JSONResponse
 
     response = JSONResponse(payload)
-    post_version = _library_data_version(db)
+    post_version = library_revision(db, "rev_scanned", "rev_stamps", "rev_assessments")
     if version is not None and post_version == version:
         _GALLERY_CACHE.set(cache_key, (version, response.body))
     return response
+
+
+_RECENT_ALBUMS_CACHE = TTLCache(ttl_sec=300, max_entries=64)
+
+
+def clear_recent_albums_cache() -> None:
+    _RECENT_ALBUMS_CACHE.clear()
 
 
 @router.get("/library/recent-albums")
@@ -525,6 +515,12 @@ def library_recent_albums(
     offset: int = Query(0, ge=0),
 ) -> dict:
     db = library_db()
+    cache_key = f"{db.path}|{limit}|{offset}"
+    version = library_data_version(db)
+    if version is not None:
+        cached = _RECENT_ALBUMS_CACHE.get(cache_key)
+        if cached is not None and cached[0] == version:
+            return cached[1]
     page, total = db.recent_albums_page(limit=limit, offset=offset)
     titles = [row["album"] for row in page if row.get("album")]
     rows_by_path: dict[str, dict] = {}
@@ -561,7 +557,11 @@ def library_recent_albums(
             "recent_source": row["recent_source"],
             "possible_duplicate": card.possible_duplicate,
         })
-    return {"albums": albums, "total": total, "limit": limit, "offset": offset}
+    payload = {"albums": albums, "total": total, "limit": limit, "offset": offset}
+    post_version = library_data_version(db)
+    if version is not None and post_version == version:
+        _RECENT_ALBUMS_CACHE.set(cache_key, (version, payload))
+    return payload
 
 
 @router.get("/library/artist/{artist_name}/albums")
@@ -760,6 +760,27 @@ async def library_art_route(path: str = Query(..., description="Absolute path to
         return Response(content=_NO_ART_PNG, media_type="image/png")
 
 
+_READ_CACHE = TTLCache(ttl_sec=300, max_entries=128)
+
+
+def clear_read_cache() -> None:
+    _READ_CACHE.clear()
+
+
+def _cached_revision_payload(db, cache_key: str, build):
+    """Cache a pure-DB read payload keyed on the scanned-content revision."""
+    version = library_revision(db, "rev_scanned")
+    if version is not None:
+        cached = _READ_CACHE.get(cache_key)
+        if cached is not None and cached[0] == version:
+            return cached[1]
+    payload = build()
+    post_version = library_revision(db, "rev_scanned")
+    if version is not None and post_version == version:
+        _READ_CACHE.set(cache_key, (version, payload))
+    return payload
+
+
 @router.get("/library")
 def library(
     sort: str = Query("recent", description="Sort: recent, artist, album, title"),
@@ -769,11 +790,17 @@ def library(
 ) -> dict:
     """Return a page of cached library from DB. Instant, no disk I/O."""
     db = library_db()
-    rows, total = db.tracks_page(sort=sort, limit=limit, offset=offset, query=q.strip())
-    tracks = _rows_to_tracks(rows)
+    query = q.strip()
+
+    def _tracks_payload() -> dict:
+        rows, total = db.tracks_page(sort=sort, limit=limit, offset=offset, query=query)
+        return {"tracks": _rows_to_tracks(rows), "total": total}
+
+    payload = _cached_revision_payload(
+        db, f"tracks|{db.path}|{sort}|{limit}|{offset}|{query}", _tracks_payload
+    )
     return {
-        "tracks": tracks,
-        "total": total,
+        **payload,
         "scanning": bool(default_index.scan_status().get("scanning")),
     }
 
@@ -786,45 +813,61 @@ def library_search(
 ) -> dict:
     """Search the local library by title, artist, or album."""
     db = library_db()
+    query = q.strip()
 
     if type == "tracks":
-        rows, total = db.tracks_page(sort="artist", limit=limit, offset=0, query=q.strip())
-        return {"tracks": _rows_to_tracks(rows), "total": total}
+        def _search_tracks_payload() -> dict:
+            rows, total = db.tracks_page(sort="artist", limit=limit, offset=0, query=query)
+            return {"tracks": _rows_to_tracks(rows), "total": total}
+
+        return _cached_revision_payload(
+            db, f"search-tracks|{db.path}|{query}|{limit}", _search_tracks_payload
+        )
 
     if type == "albums":
         # SQL GROUP BY only — never _album_cards() on the whole library (26s).
-        rows = db.all_albums(q.strip())[:limit]
-        return {
-            "albums": [
-                {
-                    "id": "",
-                    "name": r.get("album") or "",
-                    "artist": r.get("artist") or "",
-                    "track_count": r.get("track_count") or 0,
-                    "cover_url": _surface_cover_url(r.get("cover_path"), r.get("cover_art_available")),
-                    "is_local": True,
-                    "possible_duplicate": False,
-                }
-                for r in rows
-            ],
-            "total": len(rows),
-        }
+        def _albums_payload() -> dict:
+            rows = db.all_albums(query)[:limit]
+            return {
+                "albums": [
+                    {
+                        "id": "",
+                        "name": r.get("album") or "",
+                        "artist": r.get("artist") or "",
+                        "track_count": r.get("track_count") or 0,
+                        "cover_url": _surface_cover_url(r.get("cover_path"), r.get("cover_art_available")),
+                        "is_local": True,
+                        "possible_duplicate": False,
+                    }
+                    for r in rows
+                ],
+                "total": len(rows),
+            }
+
+        return _cached_revision_payload(
+            db, f"search-albums|{db.path}|{query}|{limit}", _albums_payload
+        )
 
     if type == "artists":
-        rows = db.artist_search_counts(q, limit)
-        return {
-            "artists": [
-                {
-                    "name": r["artist"],
-                    "track_count": r["track_count"],
-                    "album_count": r["album_count"],
-                    "cover_url": _surface_cover_url(r["cover_path"], r["cover_art_available"]),
-                    "is_local": True,
-                }
-                for r in rows
-            ],
-            "total": len(rows),
-        }
+        def _artists_payload() -> dict:
+            rows = db.artist_search_counts(query, limit)
+            return {
+                "artists": [
+                    {
+                        "name": r["artist"],
+                        "track_count": r["track_count"],
+                        "album_count": r["album_count"],
+                        "cover_url": _surface_cover_url(r["cover_path"], r["cover_art_available"]),
+                        "is_local": True,
+                    }
+                    for r in rows
+                ],
+                "total": len(rows),
+            }
+
+        return _cached_revision_payload(
+            db, f"search-artists|{db.path}|{query}|{limit}", _artists_payload
+        )
 
     return {"error": "Unknown type", "total": 0}
 
