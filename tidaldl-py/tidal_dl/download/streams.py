@@ -612,7 +612,18 @@ class StreamMixin:
 
         stream_manifest = media_stream.get_stream_manifest()
         if not want_atmos:
-            _require_exact_quality(self.session.audio_quality, media_stream.audio_quality, stream_manifest.codecs)
+            try:
+                _require_exact_quality(self.session.audio_quality, media_stream.audio_quality, stream_manifest.codecs)
+            except QualityMismatchError:
+                fallback = getattr(self.tidal, "lossless_fallback_stream", None)
+                fallback_stream = fallback(media) if callable(fallback) else None
+                if fallback_stream is None:
+                    raise
+                media_stream = fallback_stream
+                stream_manifest = media_stream.get_stream_manifest()
+                _require_exact_quality(
+                    self.session.audio_quality, media_stream.audio_quality, stream_manifest.codecs
+                )
         file_extension, requires_flac_extraction = plan_flac_output(
             stream_manifest.codecs, str(stream_manifest.file_extension), self.settings.data.extract_flac
         )

@@ -1226,6 +1226,72 @@ class Tidal(BaseConfig[ModelToken]):
             "Keeping configured quality."
         )
 
+    def lossless_fallback_stream(self, media: object) -> object | None:
+        """Fetch a stream through a Tidal Web client session.
+
+        The default OAuth client returns Hi-Res for Hi-Res tracks but lossy
+        HIGH AAC for CD-only tracks. Tidal binds playback capability to the
+        client that issued the access token, so mint a Web-client token with
+        the same refresh token and fetch FLAC 16/44.1 for every track.
+        Callers hold ``stream_lock`` and retry a lossy delivery here.
+        """
+        key_index = next(
+            (
+                index
+                for index, key in enumerate(_api.getItems())
+                if key.get("clientId") == "4N3n6Q1x95LL5K7p" and key.get("valid") == "True"
+            ),
+            -1,
+        )
+        refresh_token = _nonempty_secret(getattr(self.session, "refresh_token", None))
+        if key_index < 0 or not refresh_token:
+            return None
+        session = getattr(self, "_web_lossless_session", None)
+        # shortcut: reuse the minted Web token until expiry; mint again on
+        # refresh-token change, expiry, or a failed fetch.
+        if (
+            session is not None
+            and getattr(self, "_web_lossless_refresh", None) == refresh_token
+            and isinstance(session.expiry_time, datetime)
+            and session.expiry_time > datetime.now(UTC)
+        ):
+            pass
+        else:
+            key = _api.getItem(key_index)
+            session = self._new_session()
+            session.config.client_id = key["clientId"]
+            session.config.client_secret = key["clientSecret"]
+            session.token_type = self.session.token_type
+            session.access_token = self.session.access_token
+            session.refresh_token = refresh_token
+            if not session.token_refresh(refresh_token):
+                return None
+            if not session.load_oauth_session(
+                session.token_type,
+                session.access_token,
+                session.refresh_token,
+                session.expiry_time,
+            ):
+                return None
+            self._web_lossless_session = session
+            self._web_lossless_refresh = refresh_token
+        try:
+            session.audio_quality = self.session.audio_quality
+            return session.track(str(getattr(media, "id"))).get_stream()
+        except (
+            OSError,
+            TypeError,
+            ValueError,
+            AttributeError,
+            requests.RequestException,
+            TidalAPIError,
+            AuthenticationError,
+            ObjectNotFound,
+            StreamNotAvailable,
+        ):
+            self._web_lossless_session = None
+            return None
+
     def logout(self) -> bool:
         """Remove the stored token and replace the current session.
 

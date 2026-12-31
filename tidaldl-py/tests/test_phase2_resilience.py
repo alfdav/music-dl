@@ -178,6 +178,71 @@ def test_ordinary_high_rejects_atmos_codec(codec):
         Subject()._get_track_stream_info(media)
 
 
+def _lossy_track(fallback_stream, calls):
+    from tidal_dl.download.streams import StreamMixin
+
+    lossy_manifest = type("Manifest", (), {"codecs": "mp4a.40.2", "file_extension": ".m4a"})()
+    lossy = type(
+        "Stream",
+        (),
+        {"audio_quality": Quality.low_320k, "get_stream_manifest": lambda self: lossy_manifest},
+    )()
+    media = type("Media", (), {"id": 118, "audio_modes": [], "get_stream": lambda self: lossy})()
+
+    def _fallback(_self, item):
+        calls.append(item)
+        return fallback_stream
+
+    class Subject(StreamMixin):
+        def __init__(self):
+            self.settings = type(
+                "Settings",
+                (),
+                {"data": type("Data", (), {"download_dolby_atmos": False, "extract_flac": False})()},
+            )()
+            self.session = type("Session", (), {"audio_quality": Quality.hi_res_lossless})()
+            self.tidal = type(
+                "Tidal",
+                (),
+                {
+                    "switch_to_atmos_session": lambda _self: True,
+                    "restore_normal_session": lambda _self: True,
+                    "lossless_fallback_stream": _fallback,
+                },
+            )()
+            self.fn_logger = type("Logger", (), {"error": lambda *_args: None})()
+
+    return Subject(), media
+
+
+def test_lossy_oauth_delivery_retries_through_web_fallback():
+    fallback_manifest = type("Manifest", (), {"codecs": "flac", "file_extension": ".flac"})()
+    fallback = type(
+        "Stream",
+        (),
+        {"audio_quality": Quality.high_lossless, "get_stream_manifest": lambda self: fallback_manifest},
+    )()
+    calls = []
+    subject, media = _lossy_track(fallback, calls)
+
+    result = subject._get_track_stream_info(media)
+
+    assert result.stream_manifest is fallback_manifest
+    assert result.file_extension == ".flac"
+    assert calls == [media]
+
+
+def test_lossy_oauth_delivery_without_fallback_still_raises():
+    from tidal_dl.download.streams import QualityMismatchError
+
+    calls = []
+    subject, media = _lossy_track(None, calls)
+
+    with pytest.raises(QualityMismatchError, match="received HIGH with codec mp4a"):
+        subject._get_track_stream_info(media)
+    assert calls == [media]
+
+
 def _oauth_track(delivered, codec, segment_calls):
     class Manifest:
         file_extension = ".flac"
