@@ -48,6 +48,15 @@ return 415. Poll `POST https://auth.tidal.com/v1/oauth2/token` with
 `grant_type=urn:ietf:params:oauth:grant-type:device_code`. `tidalapi`'s
 `get_link_login` sends query params and fails against this endpoint.
 
+## Executable checks
+
+- `tidaldl-py/tests/test_oauth_quality_fallback.py` — Web token minting,
+  caching, and failure paths in `Tidal.lossless_fallback_stream`.
+- `tidaldl-py/tests/test_phase2_resilience.py` — lossy delivery retry through
+  the fallback and re-validation.
+- `scripts/check_oauth_quality.py` — live contract check: Hi-Res track stays
+  Hi-Res, CD-only track returns FLAC; prints JSON and exits nonzero on failure.
+
 ## Repro
 
 Use an isolated config dir (`MUSIC_DL_CONFIG_DIR`) with a copied `token.json`
