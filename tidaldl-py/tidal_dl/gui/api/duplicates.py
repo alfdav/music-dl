@@ -787,7 +787,7 @@ def _preview_sync(request: Request | None = None) -> dict:
         raise HTTPException(status_code=409, detail="Cleanup already in progress")
 
     db = library_db()
-    cache_key = str(db.path)
+    cache_key = f"{db.path}|{int(_edition_advice_enabled())}"
     version = library_revision(db, "rev_scanned", "rev_edition_advice")
     if version is not None:
         cached = _PREVIEW_CACHE.get(cache_key)

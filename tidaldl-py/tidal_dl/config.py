@@ -1236,6 +1236,14 @@ class Tidal(BaseConfig[ModelToken]):
         Callers hold ``stream_lock`` and retry a lossy delivery here.
         Findings: tidaldl-py/docs/tidal-oauth-quality.md.
         """
+        if getattr(getattr(self.session, "config", None), "client_id", None) == "4N3n6Q1x95LL5K7p":
+            return None
+        if quality_name(getattr(self.session, "audio_quality", None)).upper() not in {
+            "LOSSLESS",
+            "HI_RES",
+            "HI_RES_LOSSLESS",
+        }:
+            return None
         key_index = next(
             (
                 index
@@ -1248,30 +1256,46 @@ class Tidal(BaseConfig[ModelToken]):
         if key_index < 0 or not refresh_token:
             return None
         session = getattr(self, "_web_lossless_session", None)
+        expiry = getattr(session, "expiry_time", None) if session is not None else None
+        if isinstance(expiry, datetime) and expiry.tzinfo is None:
+            expiry = expiry.replace(tzinfo=UTC)
         # shortcut: reuse the minted Web token until expiry; mint again on
         # refresh-token change, expiry, or a failed fetch.
         if (
             session is not None
             and getattr(self, "_web_lossless_refresh", None) == refresh_token
-            and isinstance(session.expiry_time, datetime)
-            and session.expiry_time > datetime.now(UTC)
+            and isinstance(expiry, datetime)
+            and expiry > datetime.now(UTC)
         ):
             pass
         else:
-            key = _api.getItem(key_index)
-            session = self._new_session()
-            session.config.client_id = key["clientId"]
-            session.config.client_secret = key["clientSecret"]
-            session.token_type = self.session.token_type
-            session.access_token = self.session.access_token
-            session.refresh_token = refresh_token
-            if not session.token_refresh(refresh_token):
-                return None
-            if not session.load_oauth_session(
-                session.token_type,
-                session.access_token,
-                session.refresh_token,
-                session.expiry_time,
+            try:
+                key = _api.getItem(key_index)
+                session = self._new_session()
+                session.config.client_id = key["clientId"]
+                session.config.client_secret = key["clientSecret"]
+                session.token_type = self.session.token_type
+                session.access_token = self.session.access_token
+                session.refresh_token = refresh_token
+                if not session.token_refresh(refresh_token):
+                    return None
+                if not session.load_oauth_session(
+                    session.token_type,
+                    session.access_token,
+                    session.refresh_token,
+                    session.expiry_time,
+                ):
+                    return None
+            except (
+                OSError,
+                TypeError,
+                ValueError,
+                AttributeError,
+                requests.RequestException,
+                TidalAPIError,
+                AuthenticationError,
+                ObjectNotFound,
+                StreamNotAvailable,
             ):
                 return None
             self._web_lossless_session = session
@@ -1333,6 +1357,8 @@ class Tidal(BaseConfig[ModelToken]):
             self.api_cache.clear()
             self.session_max_quality = None
             self._hires_fallback_notice_emitted = False
+            self._web_lossless_session = None
+            self._web_lossless_refresh = None
             return True
 
 

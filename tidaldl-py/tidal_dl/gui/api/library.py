@@ -295,7 +295,7 @@ def _surface_cover_url(path: str | None, art_available: bool | int | None) -> st
         return ""
     from tidal_dl.helper.library_reconcile import artist_album_layout_candidate
 
-    cache_key = f"{path}|{int(bool(art_available))}"
+    cache_key = f"{path}|{art_available!r}"
     cached = _COVER_URL_CACHE.get(cache_key)
     if cached is not None:
         return cached
@@ -767,15 +767,26 @@ def clear_read_cache() -> None:
     _READ_CACHE.clear()
 
 
-def _cached_revision_payload(db, cache_key: str, build):
-    """Cache a pure-DB read payload keyed on the scanned-content revision."""
-    version = library_revision(db, "rev_scanned")
+def _cached_revision_payload(db, cache_key: str, build, *, play_sensitive: bool = False):
+    """Cache a pure-DB read payload keyed on the scanned-content revision.
+
+    Track payloads carry ``play_count`` and ``sort=plays`` order, which play
+    events change without bumping ``rev_scanned``; include data_version there.
+    """
+    def _version() -> str | None:
+        revision = library_revision(db, "rev_scanned")
+        if revision is None or not play_sensitive:
+            return revision
+        data_version = library_data_version(db)
+        return None if data_version is None else f"{revision}|{data_version}"
+
+    version = _version()
     if version is not None:
         cached = _READ_CACHE.get(cache_key)
         if cached is not None and cached[0] == version:
             return cached[1]
     payload = build()
-    post_version = library_revision(db, "rev_scanned")
+    post_version = _version()
     if version is not None and post_version == version:
         _READ_CACHE.set(cache_key, (version, payload))
     return payload
@@ -797,7 +808,7 @@ def library(
         return {"tracks": _rows_to_tracks(rows), "total": total}
 
     payload = _cached_revision_payload(
-        db, f"tracks|{db.path}|{sort}|{limit}|{offset}|{query}", _tracks_payload
+        db, f"tracks|{db.path}|{sort}|{limit}|{offset}|{query}", _tracks_payload, play_sensitive=True
     )
     return {
         **payload,
@@ -821,7 +832,7 @@ def library_search(
             return {"tracks": _rows_to_tracks(rows), "total": total}
 
         return _cached_revision_payload(
-            db, f"search-tracks|{db.path}|{query}|{limit}", _search_tracks_payload
+            db, f"search-tracks|{db.path}|{query}|{limit}", _search_tracks_payload, play_sensitive=True
         )
 
     if type == "albums":

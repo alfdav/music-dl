@@ -143,6 +143,7 @@ install_macos_dmg() {
   if pgrep -f "${APP_NAME}.app" >/dev/null 2>&1; then
     say "Stopping running ${APP_NAME}"
     pkill -f "${APP_NAME}.app/Contents/Resources/binaries/music-dl-server/music-dl-server" 2>/dev/null || true
+    pkill -f "${APP_NAME}.app/Contents/MacOS/music-dl-server" 2>/dev/null || true
     pkill -f "${APP_NAME}.app/Contents/MacOS/music-dl" 2>/dev/null || true
     sleep 1
   fi

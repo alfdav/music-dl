@@ -51,9 +51,10 @@ def _cached_audio_isrc(path: Path) -> str | None:
     cached = _ISRC_CACHE.get(key)
     if cached is not None:
         return cached or None
-    value = extract_audio_isrc(path) or ""
-    _ISRC_CACHE.set(key, value)
-    return value or None
+    value = extract_audio_isrc(path)
+    if value:
+        _ISRC_CACHE.set(key, value)
+    return value
 
 
 def _norm_isrc(isrc: str | None) -> str:

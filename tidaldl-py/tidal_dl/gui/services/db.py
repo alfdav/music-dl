@@ -18,9 +18,11 @@ _lock = threading.Lock()
 _DB_MAX_AGE = 300
 _VERSION_CONNS: dict[str, tuple[int, sqlite3.Connection]] = {}
 _VERSION_LOCK = threading.Lock()
+_VERSION_GENERATION = 0
 
 
 def _close_version_conns() -> None:
+    global _VERSION_GENERATION
     with _VERSION_LOCK:
         for _, conn in _VERSION_CONNS.values():
             try:
@@ -28,6 +30,7 @@ def _close_version_conns() -> None:
             except sqlite3.Error:
                 pass
         _VERSION_CONNS.clear()
+        _VERSION_GENERATION += 1
 
 
 def library_revision(db: LibraryDB, *keys: str) -> str | None:
@@ -48,7 +51,7 @@ def library_revision(db: LibraryDB, *keys: str) -> str | None:
     return f"{ino}|" + "|".join(values.get(key, "0") for key in keys)
 
 
-def library_data_version(db: LibraryDB) -> int | None:
+def library_data_version(db: LibraryDB) -> str | None:
     """SQLite data_version for the library file, or None if unavailable.
 
     Read from a dedicated reader connection: data_version moves on every commit
@@ -80,9 +83,10 @@ def library_data_version(db: LibraryDB) -> int | None:
         else:
             conn = entry[1]
         try:
-            return int(conn.execute("PRAGMA data_version").fetchone()[0])
+            data_version = int(conn.execute("PRAGMA data_version").fetchone()[0])
         except sqlite3.Error:
             return None
+        return f"{ino}|{_VERSION_GENERATION}|{data_version}"
 
 
 def _close_thread_db() -> None:

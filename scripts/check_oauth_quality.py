@@ -16,6 +16,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tidaldl-py"))
 
+from tidalapi.media import Quality  # noqa: E402
+
 from tidal_dl.config import Settings, Tidal  # noqa: E402
 from tidal_dl.download import Download  # noqa: E402
 from tidal_dl.download.quality import delivered_quality_label  # noqa: E402
@@ -25,10 +27,20 @@ CD_TRACK_ID = "2317867"  # Rammstein - Mein Herz brennt (16-bit/44.1 kHz)
 LOSSLESS_LABELS = {"LOSSLESS", "HI_RES", "HI_RES_LOSSLESS"}
 
 
+class _NoopLogger:
+    def debug(self, *_a, **_k): pass
+    def info(self, *_a, **_k): pass
+    def warning(self, *_a, **_k): pass
+    def error(self, *_a, **_k): pass
+    def exception(self, *_a, **_k): pass
+
+
 def _stream_info(tidal: Tidal, track_id: str, out_dir: str) -> dict[str, object]:
-    dl = Download(tidal, out_dir, lambda *_a, **_k: None)
+    dl = Download(tidal, out_dir, _NoopLogger())
     media = tidal.session.track(track_id)
-    manifest, file_extension, _extract, stream = dl._get_stream_info(media)
+    manifest, file_extension, _extract, stream = dl._get_stream_info(
+        media, quality_audio=Quality.hi_res_lossless
+    )
     if manifest is None or stream is None:
         return {"track_id": track_id, "codecs": None, "label": None, "ext": file_extension}
     quality = getattr(stream, "audio_quality", None)
@@ -55,12 +67,19 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps({"ok": False, "error": "login failed"}))
         return 1
 
+    settings.data.download_dolby_atmos = False
     with tempfile.TemporaryDirectory() as tmp:
-        hires = _stream_info(tidal, args.hires_track, tmp)
-        cd = _stream_info(tidal, args.cd_track, tmp)
+        try:
+            hires = _stream_info(tidal, args.hires_track, tmp)
+        except Exception as exc:  # noqa: BLE001
+            hires = {"track_id": args.hires_track, "error": f"{type(exc).__name__}: {exc}"}
+        try:
+            cd = _stream_info(tidal, args.cd_track, tmp)
+        except Exception as exc:  # noqa: BLE001
+            cd = {"track_id": args.cd_track, "error": f"{type(exc).__name__}: {exc}"}
 
-    hires_ok = str(hires["codecs"] or "").upper() == "FLAC" and hires["label"] in {"HI_RES", "HI_RES_LOSSLESS"}
-    cd_ok = str(cd["codecs"] or "").upper() == "FLAC" and cd["label"] in LOSSLESS_LABELS
+    hires_ok = str(hires.get("codecs") or "").upper() == "FLAC" and hires.get("label") in {"HI_RES", "HI_RES_LOSSLESS"}
+    cd_ok = str(cd.get("codecs") or "").upper() == "FLAC" and cd.get("label") in LOSSLESS_LABELS
     result = {"ok": hires_ok and cd_ok, "hires": hires, "cd": cd}
     print(json.dumps(result, indent=2))
     return 0 if result["ok"] else 1

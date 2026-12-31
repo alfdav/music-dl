@@ -247,6 +247,14 @@ class SegmentMixin:
 
         return result
 
+    def _task_total(self, p_task: TaskID) -> float | None:
+        tasks = self.progress.tasks
+        if isinstance(tasks, dict):
+            task = tasks.get(p_task)
+        else:
+            task = next((t for t in tasks if getattr(t, "id", None) == p_task), None)
+        return None if task is None else getattr(task, "total", None)
+
     def _download_segment(
         self, url: str, path_base: pathlib.Path, block_size: int | None, p_task: TaskID, progress_to_stdout: bool
     ) -> DownloadSegmentResult:
@@ -278,7 +286,7 @@ class SegmentMixin:
 
             # Write the content to disk. If `chunk_size` is set to `None` the whole file will be written at once.
             expected_size: int = int(response.headers.get("content-length", 0))
-            if expected_size > 0 and block_size and self.progress.tasks[p_task].total is None:
+            if expected_size > 0 and block_size and self._task_total(p_task) is None:
                 self.progress.update(p_task, total=float(expected_size) / float(block_size))
             with path_segment.open("wb") as f:
                 for data in response.iter_content(chunk_size=block_size):
@@ -301,14 +309,14 @@ class SegmentMixin:
             else:
                 result = True
         except Exception as exc:  # noqa: BLE001
-            response = getattr(exc, "response", None)
-            status = getattr(response, "status_code", None)
+            exc_response = getattr(exc, "response", None)
+            status = getattr(exc_response, "status_code", None)
             record_stream_failure("download", status, type(exc).__name__)
             self.progress.advance(p_task)
         finally:
             if response is not None:
                 response.close()
-            if self.progress.tasks[p_task].total is None:
+            if self._task_total(p_task) is None:
                 # Unknown length: finish the indeterminate task now that the
                 # segment attempt is over, or the caller's loop would spin.
                 self.progress.update(p_task, total=1, completed=1)

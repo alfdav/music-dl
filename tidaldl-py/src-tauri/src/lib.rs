@@ -1086,27 +1086,36 @@ fn wait_for_health_to_stop(health_url: &str) -> bool {
     !health_answers(health_url)
 }
 
-fn show_loading_error(handle: &tauri::AppHandle, message: &str) {
-    let Some(window) = handle.get_webview_window("main") else {
-        if let Some(pending) = handle.try_state::<PendingBootError>() {
-            if let Ok(mut guard) = pending.0.lock() {
-                *guard = Some(message.to_string());
-            }
-        }
-        return;
-    };
+fn apply_loading_error(window: &tauri::WebviewWindow, message: &str) {
     let script = format!(
-        "{}{}{}",
-        "document.getElementById('spinner').style.display='none';",
-        "document.getElementById('error').style.display='block';",
-        format!(
-            "document.getElementById('error').textContent={};",
-            serde_json::to_string(message).unwrap_or_else(|_| {
-                "\"Server failed to start. Please restart the app.\"".to_string()
-            })
-        )
+        "(function(){{var msg={};var tries=0;function apply(){{var s=document.getElementById('spinner');var e=document.getElementById('error');if(!s||!e){{if(++tries<100)setTimeout(apply,50);return;}}s.style.display='none';e.style.display='block';e.textContent=msg;}}apply();}})();",
+        serde_json::to_string(message).unwrap_or_else(|_| {
+            "\"Server failed to start. Please restart the app.\"".to_string()
+        })
     );
     let _ = window.eval(&script);
+}
+
+fn show_loading_error(handle: &tauri::AppHandle, message: &str) {
+    if let Some(window) = handle.get_webview_window("main") {
+        apply_loading_error(&window, message);
+        return;
+    }
+    if let Some(pending) = handle.try_state::<PendingBootError>() {
+        if let Ok(mut guard) = pending.0.lock() {
+            *guard = Some(message.to_string());
+        }
+    }
+    // Re-check after storing: setup may have built the window and drained
+    // PendingBootError while this thread was storing the error.
+    if let Some(window) = handle.get_webview_window("main") {
+        let drained = handle
+            .try_state::<PendingBootError>()
+            .and_then(|pending| pending.0.lock().ok().and_then(|mut guard| guard.take()));
+        if let Some(message) = drained {
+            apply_loading_error(&window, &message);
+        }
+    }
 }
 
 fn navigate_initial(handle: &tauri::AppHandle, base_url: &str) {
@@ -1123,11 +1132,15 @@ fn navigate_initial(handle: &tauri::AppHandle, base_url: &str) {
         return;
     };
     let view = take_launch_view(handle);
-    let _ = window.eval(&navigation_script_for_url(&navigation_url(
-        base_url,
-        view.as_deref(),
-    )));
-    state.navigated = true;
+    if window
+        .eval(&navigation_script_for_url(&navigation_url(
+            base_url,
+            view.as_deref(),
+        )))
+        .is_ok()
+    {
+        state.navigated = true;
+    }
 }
 
 fn launch_initial_sidecar(handle: tauri::AppHandle) {

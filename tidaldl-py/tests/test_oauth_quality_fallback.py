@@ -3,13 +3,14 @@
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
+import requests
 from tidalapi.media import Quality
 
 from tidal_dl.config import Tidal
 
 
 class FakeWebSession:
-    def __init__(self, stream, refresh_ok=True, load_ok=True, track_error=None):
+    def __init__(self, stream, refresh_ok=True, load_ok=True, track_error=None, refresh_error=None):
         self.config = SimpleNamespace(client_id="", client_secret="")
         self.token_type = None
         self.access_token = None
@@ -19,6 +20,7 @@ class FakeWebSession:
         self.refresh_ok = refresh_ok
         self.load_ok = load_ok
         self.track_error = track_error
+        self.refresh_error = refresh_error
         self.stream = stream
         self.refreshed = []
         self.loaded = []
@@ -26,10 +28,13 @@ class FakeWebSession:
 
     def token_refresh(self, refresh_token):
         self.refreshed.append(refresh_token)
+        if self.refresh_error is not None:
+            raise self.refresh_error
         if not self.refresh_ok:
             return False
         self.access_token = "minted-access"
-        self.expiry_time = datetime.now(UTC) + timedelta(hours=4)
+        # tidalapi returns a naive utcnow()-based expiry.
+        self.expiry_time = datetime.now(UTC).replace(tzinfo=None) + timedelta(hours=4)
         return True
 
     def load_oauth_session(self, token_type, access_token, refresh_token, expiry_time, **_kw):
@@ -113,6 +118,32 @@ def test_missing_refresh_token_returns_none():
     web = FakeWebSession(_stream())
     tidal = _tidal(web)
     tidal.session.refresh_token = ""
+
+    assert tidal.lossless_fallback_stream(SimpleNamespace(id=1)) is None
+    assert web.refreshed == []
+
+
+def test_refresh_exception_returns_none():
+    web = FakeWebSession(_stream(), refresh_error=requests.RequestException("network"))
+    tidal = _tidal(web)
+
+    assert tidal.lossless_fallback_stream(SimpleNamespace(id=1)) is None
+    assert getattr(tidal, "_web_lossless_session", None) is None
+
+
+def test_web_client_session_returns_none():
+    web = FakeWebSession(_stream())
+    tidal = _tidal(web)
+    tidal.session.config = SimpleNamespace(client_id="4N3n6Q1x95LL5K7p")
+
+    assert tidal.lossless_fallback_stream(SimpleNamespace(id=1)) is None
+    assert web.refreshed == []
+
+
+def test_lossy_requested_quality_returns_none():
+    web = FakeWebSession(_stream())
+    tidal = _tidal(web)
+    tidal.session.audio_quality = Quality.low_320k
 
     assert tidal.lossless_fallback_stream(SimpleNamespace(id=1)) is None
     assert web.refreshed == []

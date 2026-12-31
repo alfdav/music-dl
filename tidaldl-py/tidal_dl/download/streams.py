@@ -498,7 +498,7 @@ class StreamMixin:
 
                 try:
                     if isinstance(media, Track):
-                        track_info = self._get_track_stream_info(media)
+                        track_info = self._get_track_stream_info(media, pace_api=pace_api)
 
                         if track_info.stream_manifest is None:
                             record_stream_failure("download", None, "no_stream_manifest")
@@ -579,7 +579,7 @@ class StreamMixin:
             return False
         return getattr(media, "session", None) is None or getattr(media, "requests", None) is None
 
-    def _get_track_stream_info(self, media: Track) -> TrackStreamInfo:
+    def _get_track_stream_info(self, media: Track, *, pace_api: bool = False) -> TrackStreamInfo:
         """Get stream info for a Track, handling Atmos/Normal session switching.
 
         Args:
@@ -615,6 +615,12 @@ class StreamMixin:
             try:
                 _require_exact_quality(self.session.audio_quality, media_stream.audio_quality, stream_manifest.codecs)
             except QualityMismatchError:
+                requested_name = quality_name(self.session.audio_quality).upper()
+                delivered_quality = getattr(media_stream, "audio_quality", None)
+                delivered_name = quality_name(delivered_quality).upper() if delivered_quality else ""
+                if requested_name not in _LOSSLESS_TIERS or delivered_name in _LOSSLESS_TIERS:
+                    raise
+                self._pace_stream_api(pace_api)
                 fallback = getattr(self.tidal, "lossless_fallback_stream", None)
                 fallback_stream = fallback(media) if callable(fallback) else None
                 if fallback_stream is None:
