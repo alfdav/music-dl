@@ -331,7 +331,8 @@ class ItemMixin:
                         and self.tidal.hifi_client is not None
                         and getattr(media, "album", None) is not None
                     )
-                    if not (is_hifi_resolved or has_album_from_hifi):
+                    album_complete = bool(getattr(media, "_album_complete", False))
+                    if not (is_hifi_resolved or has_album_from_hifi or album_complete):
                         media = self.session.track(str(media.id), with_album=True)
             elif isinstance(media, Album):
                 # Check if media is available not deactivated / removed from TIDAL.

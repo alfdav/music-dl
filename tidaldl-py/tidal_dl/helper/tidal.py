@@ -369,7 +369,10 @@ def instantiate_media(
 
     def _instantiate_media_oauth() -> Track | Video | Album | Playlist | Mix | Artist:
         if media_type == MediaType.TRACK:
-            return session.track(id_media, with_album=True)
+            track = session.track(id_media, with_album=True)
+            if getattr(track, "album", None) is not None:
+                track._album_complete = True
+            return track
         if media_type == MediaType.VIDEO:
             return session.video(id_media)
         if media_type == MediaType.ALBUM:

@@ -161,6 +161,56 @@ def test_download_segments_uses_concurrent_chunk_setting(monkeypatch):
     assert captured["max_workers"] == 17
 
 
+def test_single_url_segment_sets_total_from_get_without_head(monkeypatch, tmp_path):
+    from tidal_dl.download import segments
+    from tidal_dl.download.segments import SegmentMixin
+
+    class Response:
+        headers = {"content-length": str(2 * 1048576)}
+
+        def raise_for_status(self):
+            pass
+
+        def iter_content(self, chunk_size=None):
+            yield b"a" * 1048576
+            yield b"a" * 1048576
+
+        def close(self):
+            pass
+
+    class Session:
+        def get(self, url, stream=True, timeout=None):
+            return Response()
+
+    monkeypatch.setattr(segments, "_segment_session", lambda: Session())
+
+    class Task:
+        total = None
+
+    class Progress:
+        def __init__(self):
+            self.tasks = {0: Task()}
+
+        def update(self, task_id, **kwargs):
+            if "total" in kwargs:
+                self.tasks[task_id].total = kwargs["total"]
+
+        def advance(self, task_id):
+            pass
+
+    subject = SegmentMixin()
+    subject.progress = Progress()
+    subject.event_abort = Event()
+    subject.event_run = Event()
+    subject.event_run.set()
+    subject.fn_logger = MagicMock()
+
+    result = subject._download_segment("https://cdn.example/track_1.flac", tmp_path, 1048576, 0, True)
+
+    assert result.result is True
+    assert subject.progress.tasks[0].total == 2.0
+
+
 def test_download_segment_source_has_no_artificial_sleep():
     from tidal_dl.download import segments
 

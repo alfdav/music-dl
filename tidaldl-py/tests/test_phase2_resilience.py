@@ -1255,6 +1255,36 @@ def test_validate_prepare_media_does_not_refetch_track_when_hifi_active():
     assert result is track
 
 
+def test_album_complete_track_skips_oauth_refetch():
+    """Tracks from an Album collection already carry the full Album."""
+    from tidal_dl.download import Download
+
+    dl = Download.__new__(Download)
+    dl.session = mock.MagicMock()
+    dl.session.track.side_effect = AssertionError("session.track() should not be called for album-complete tracks")
+    dl.tidal = mock.MagicMock()
+    dl.tidal.active_source = DownloadSource.OAUTH
+    dl.tidal.hifi_client = None
+    dl._api_cache = None
+    dl.fn_logger = mock.MagicMock()
+
+    track = mock.MagicMock(spec=Track)
+    track.id = 222
+    track.allow_streaming = True
+    track.album = mock.MagicMock()
+    track._album_complete = True
+
+    result = Download._validate_and_prepare_media(
+        dl,
+        media=track,
+        media_id=None,
+        media_type=None,
+        video_download=True,
+    )
+
+    assert result is track
+
+
 def test_hifi_quality_map_covers_all_qualities():
     """Every tidalapi.Quality value should have a mapping."""
     for quality in (Quality.hi_res_lossless, Quality.high_lossless, Quality.low_320k, Quality.low_96k):
