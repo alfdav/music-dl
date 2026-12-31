@@ -1234,6 +1234,7 @@ class Tidal(BaseConfig[ModelToken]):
         client that issued the access token, so mint a Web-client token with
         the same refresh token and fetch FLAC 16/44.1 for every track.
         Callers hold ``stream_lock`` and retry a lossy delivery here.
+        Findings: tidaldl-py/docs/tidal-oauth-quality.md.
         """
         key_index = next(
             (
