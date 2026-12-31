@@ -13,6 +13,7 @@ from __future__ import annotations
 import logging
 import os
 import sqlite3
+import threading
 from base64 import b64decode
 from pathlib import Path
 from typing import Annotated, Any
@@ -307,6 +308,56 @@ def _surface_cover_url(path: str | None, art_available: bool | int | None) -> st
     return url
 
 
+# The full gallery is ~1 MB of JSON and ~40ms of SQL plus aggregation. Cache the
+# encoded body keyed by the library file's SQLite data_version, read from a
+# dedicated reader connection so commits from any other connection (scan,
+# download, grouping decision) change the version.
+_GALLERY_CACHE = TTLCache(ttl_sec=300, max_entries=64)
+_GALLERY_VERSION_CONNS: dict[str, tuple[int, sqlite3.Connection]] = {}
+_GALLERY_VERSION_LOCK = threading.Lock()
+
+
+def clear_gallery_cache() -> None:
+    _GALLERY_CACHE.clear()
+    with _GALLERY_VERSION_LOCK:
+        for _, conn in _GALLERY_VERSION_CONNS.values():
+            try:
+                conn.close()
+            except sqlite3.Error:
+                pass
+        _GALLERY_VERSION_CONNS.clear()
+
+
+def _library_data_version(db) -> int | None:
+    """Return SQLite data_version for the library file, or None if unavailable."""
+    path = Path(db.path)
+    try:
+        ino = path.stat().st_ino
+    except OSError:
+        return None
+    key = str(path)
+    with _GALLERY_VERSION_LOCK:
+        entry = _GALLERY_VERSION_CONNS.get(key)
+        if entry is not None and entry[0] != ino:
+            try:
+                entry[1].close()
+            except sqlite3.Error:
+                pass
+            entry = None
+        if entry is None:
+            try:
+                conn = sqlite3.connect(path)
+            except sqlite3.Error:
+                return None
+            _GALLERY_VERSION_CONNS[key] = (ino, conn)
+        else:
+            conn = entry[1]
+        try:
+            return int(conn.execute("PRAGMA data_version").fetchone()[0])
+        except sqlite3.Error:
+            return None
+
+
 def _rows_to_tracks(rows: list[dict]) -> list[dict]:
     """Convert DB rows without per-row NAS stats when scan identity proves the file.
 
@@ -414,11 +465,19 @@ def all_albums(
 ):
     """Return all albums or a paginated slice in the local library gallery."""
     db = library_db()
-    gallery = ReleaseGallery(db)
     query = q.strip().casefold()
     paged = limit is not None or offset is not None
     page_limit = (80 if limit is None else limit) if paged else None
     page_offset = 0 if offset is None else offset
+    cache_key = f"{db.path}|{query}|{page_limit}|{page_offset}"
+    version = _library_data_version(db)
+    if version is not None:
+        cached = _GALLERY_CACHE.get(cache_key)
+        if cached is not None and cached[0] == version:
+            from fastapi.responses import Response
+
+            return Response(content=cached[1], media_type="application/json")
+    gallery = ReleaseGallery(db)
     if not gallery.is_stamped():
         gallery.regroup()
     if gallery.is_stamped():
@@ -453,7 +512,11 @@ def all_albums(
     # the SQL and the JSON encode combined, and the payload is already plain JSON.
     from fastapi.responses import JSONResponse
 
-    return JSONResponse(payload)
+    response = JSONResponse(payload)
+    post_version = _library_data_version(db)
+    if version is not None and post_version == version:
+        _GALLERY_CACHE.set(cache_key, (version, response.body))
+    return response
 
 
 @router.get("/library/recent-albums")

@@ -62,6 +62,46 @@ def test_direct_identity_returns_one_stable_release_card(tmp_path):
     db.close()
 
 
+def test_albums_gallery_cache_invalidates_on_db_write(tmp_path, monkeypatch):
+    from tidal_dl.gui.api import library as library_api
+
+    db = LibraryDB(tmp_path / "library.db")
+    db.open()
+    _seed_album(db, artist="Artist", album="First", tracks=2, prefix="first")
+    monkeypatch.setattr(library_api, "library_db", lambda: db)
+    ReleaseGallery(db).regroup()
+
+    first = _album_payload(library_api.all_albums())
+    assert [a["name"] for a in first["albums"]] == ["First"]
+
+    _seed_album(db, artist="Artist", album="Second", tracks=2, prefix="second")
+    ReleaseGallery(db).regroup()
+    second = _album_payload(library_api.all_albums())
+    assert {a["name"] for a in second["albums"]} == {"First", "Second"}
+
+    # Same row count and rowid: only the data_version bump catches the update.
+    for track in range(1, 3):
+        db.record(
+            f"/music/first/{track}.flac",
+            status="tagged",
+            artist="Artist",
+            album_artist="Artist",
+            title=f"Song {track}",
+            album="Renamed",
+            duration=180,
+            track_number=track,
+            track_total=2,
+            disc_number=1,
+            disc_total=1,
+            art_available=False,
+        )
+    db.commit()
+    ReleaseGallery(db).regroup()
+    third = _album_payload(library_api.all_albums())
+    assert {a["name"] for a in third["albums"]} == {"Renamed", "Second"}
+    db.close()
+
+
 def test_review_cards_expose_explainable_assessment(tmp_path):
 
     db = LibraryDB(tmp_path / "library.db")
