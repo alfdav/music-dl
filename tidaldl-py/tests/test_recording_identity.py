@@ -170,6 +170,49 @@ def test_live_identity_finds_numbered_sibling_via_db(tmp_path):
     assert [p.resolve() for p in found] == [numbered.resolve()]
 
 
+def test_live_identity_dedupes_unicode_normalization_twin(tmp_path):
+    import unicodedata
+
+    album = tmp_path / "Artist" / "Album"
+    stored = _flac(album / unicodedata.normalize("NFD", "Meine Tränen.flac"))
+    dest = album / unicodedata.normalize("NFC", "Meine Tränen.flac")
+
+    found = live_identity_paths(
+        isrc=ISRC_A,
+        directory=album,
+        dest_path=dest,
+        extract_isrc=lambda _p: ISRC_A,
+    )
+
+    assert len(found) == 1
+    assert stored.exists()
+
+
+def test_collapse_keeps_unicode_nfc_dest_with_nfd_listing(tmp_path):
+    import unicodedata
+
+    album = tmp_path / "Artist" / "Album"
+    _flac(album / unicodedata.normalize("NFD", "Meine Tränen.flac"))
+    dest = album / unicodedata.normalize("NFC", "Meine Tränen.flac")
+    if not dest.exists():
+        return
+
+    db = _open_db(tmp_path)
+    trashed: list[str] = []
+    removed = collapse_folder_identity(
+        db,
+        isrc=ISRC_A,
+        keep_path=dest,
+        trash=trashed.append,
+        extract_isrc=lambda _p: ISRC_A,
+    )
+    db.close()
+
+    assert removed == []
+    assert trashed == []
+    assert dest.exists()
+
+
 def test_live_identity_recovers_tagged_sibling_when_db_path_is_dead(tmp_path):
     album = tmp_path / "Artist Two" / "Second Record"
     dead = album / "Opening.flac"

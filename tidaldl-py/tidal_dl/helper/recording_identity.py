@@ -8,6 +8,7 @@ or replace the live file — never write a second copy in the same album folder.
 from __future__ import annotations
 
 import logging
+import unicodedata
 from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -57,6 +58,15 @@ def _cached_audio_isrc(path: Path) -> str | None:
 
 def _norm_isrc(isrc: str | None) -> str:
     return (isrc or "").strip().upper()
+
+
+def _path_identity(path: Path | str) -> str:
+    """Unicode-normalized path key.
+
+    macOS returns decomposed (NFD) names from directory listings while a
+    caller may hold the composed (NFC) spelling; both name the same file.
+    """
+    return unicodedata.normalize("NFC", str(path))
 
 
 def _resolved_file(path: Path | str | None) -> Path | None:
@@ -118,13 +128,13 @@ def live_identity_paths(
         if resolved is None:
             return
         try:
-            if resolved.parent != directory.resolve():
+            if _path_identity(resolved.parent) != _path_identity(directory.resolve()):
                 return
         except OSError:
             return
         if path_has_skipped_scan_dir(resolved):
             return
-        found[str(resolved)] = resolved
+        found[_path_identity(resolved)] = resolved
 
     if dest_path:
         dest_file = _resolved_file(dest_path)
@@ -133,7 +143,9 @@ def live_identity_paths(
             dest_is_wanted = True
         elif dest_file is not None and db:
             dest_is_wanted = any(
-                _resolved_file(row.get("path")) == dest_file for row in _isrc_rows(db, wanted)
+                row_path is not None and _path_identity(row_path) == _path_identity(dest_file)
+                for row in _isrc_rows(db, wanted)
+                for row_path in (_resolved_file(row.get("path")),)
             )
         if dest_file is not None and not dest_is_wanted and wanted:
             dest_is_wanted = _norm_isrc(extract(dest_file)) == wanted
@@ -155,7 +167,7 @@ def live_identity_paths(
                     continue
             except OSError:
                 continue
-            if str(child.resolve()) in found:
+            if _path_identity(child.resolve()) in found:
                 continue
             tagged = extract(child)
             if _norm_isrc(tagged) == wanted:
@@ -191,17 +203,19 @@ def collapse_folder_identity(
         candidate = Path(raw)
         try:
             resolved = candidate.resolve()
-            keep_key = str(keep.resolve()) if keep.exists() else str(keep)
-            if str(resolved) == keep_key or raw == str(keep):
+            keep_key = _path_identity(keep.resolve() if keep.exists() else keep)
+            if _path_identity(resolved) == keep_key or _path_identity(raw) == keep_key:
                 return
         except OSError:
             resolved = candidate
-            if raw == str(keep):
+            if _path_identity(raw) == _path_identity(keep):
                 return
-        if raw in seen or str(resolved) in seen:
+        raw_key = _path_identity(raw)
+        resolved_key = _path_identity(resolved)
+        if raw_key in seen or resolved_key in seen:
             return
-        seen.add(raw)
-        seen.add(str(resolved))
+        seen.add(raw_key)
+        seen.add(resolved_key)
         removed.append(raw)
 
     for path in extra:
@@ -255,10 +269,11 @@ def adopt_original_name(
             continue
         candidates.append(original)
 
+    keep_key = _path_identity(keep)
     for original in candidates:
-        if not original.name or original == keep:
+        if not original.name or _path_identity(original) == keep_key:
             continue
-        if original.parent != keep.parent:
+        if _path_identity(original.parent) != _path_identity(keep.parent):
             continue
         if original.exists() or not keep.exists():
             continue
