@@ -1624,6 +1624,7 @@ class DownloadJobService:
         lyrics_existed_before: bool,
         cover_existed_before: bool,
         destination_cover_existed: bool | None,
+        destination_lyrics_existed: bool | None,
     ) -> None:
         old = Path(old_path)
         try:
@@ -1642,7 +1643,13 @@ class DownloadJobService:
             same_lyrics = replacement_lyrics.resolve() == old_lyrics.resolve()
         except OSError:
             same_lyrics = replacement_lyrics == old_lyrics
-        if not same_lyrics or not lyrics_existed_before:
+        if same_lyrics:
+            if not lyrics_existed_before:
+                try:
+                    replacement_lyrics.unlink(missing_ok=True)
+                except OSError:
+                    pass
+        elif destination_lyrics_existed is False:
             try:
                 replacement_lyrics.unlink(missing_ok=True)
             except OSError:
@@ -1660,7 +1667,10 @@ class DownloadJobService:
                 )
         try:
             cover = replacement.parent / COVER_NAME
-            same_parent = replacement.parent == old.parent
+            try:
+                same_parent = replacement.parent.resolve() == old.parent.resolve()
+            except OSError:
+                same_parent = replacement.parent == old.parent
             if cover.is_file():
                 if same_parent:
                     if not cover_existed_before:
@@ -1813,6 +1823,7 @@ class DownloadJobService:
                 defer_identity_collapse=True,
             )
             destination_cover_existed = getattr(dl, "_cover_existed_before_move", None)
+            destination_lyrics_existed = getattr(dl, "_lyrics_existed_before_move", None)
             outcome, new_path = result if isinstance(result, tuple) else (None, result)
             successful = {outcome_cls.DOWNLOADED, outcome_cls.COPIED}
             if outcome not in successful or not new_path:
@@ -1845,6 +1856,7 @@ class DownloadJobService:
                     lyrics_existed_before=lyrics_existed_before,
                     cover_existed_before=cover_existed_before,
                     destination_cover_existed=destination_cover_existed,
+                    destination_lyrics_existed=destination_lyrics_existed,
                 )
                 raise
 

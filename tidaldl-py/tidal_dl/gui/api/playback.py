@@ -439,41 +439,20 @@ def _waveform_for_path(path: str):
     try:
         row = db.get(path) or db.get(str(validated_path))
         stored_path = row["path"] if row and row.get("path") else str(validated_path)
+        cache_ok = bool(row and _waveform_cache_fresh(row, validated_path))
 
-        if (
-            row
-            and row.get("waveform")
-            and row.get("waveform_hires")
-            and _waveform_cache_fresh(row, validated_path)
-        ):
+        if row and row.get("waveform") and row.get("waveform_hires") and cache_ok:
             display = peaks_from_json(row["waveform"])
             hires = peaks_from_json(row["waveform_hires"])
             if display and hires:
                 return {"peaks": display, "hires": hires}
 
-        # Not cached — extract on demand (single ffmpeg decode) and store
+        # Not cached — extract on demand (single ffmpeg decode). Only cache
+        # when the row's stored identity already matches disk; never rewrite
+        # scanner identity columns from the playback path.
         both = extract_both(validated_path)
-        if both:
-            from tidal_dl.helper.library_db.utils import sqlite_int64
-
-            identity = {}
-            try:
-                st = validated_path.stat()
-            except OSError:
-                st = None
-            if st is not None:
-                identity = {
-                    "file_size": st.st_size,
-                    "file_mtime": int(st.st_mtime),
-                    "file_inode": sqlite_int64(st.st_ino),
-                    "file_device": sqlite_int64(st.st_dev),
-                }
-            db.set_waveform(
-                stored_path,
-                peaks_to_json(both[0]),
-                peaks_to_json(both[1]),
-                **identity,
-            )
+        if both and cache_ok:
+            db.set_waveform(stored_path, peaks_to_json(both[0]), peaks_to_json(both[1]))
     finally:
         db.release_transaction()
 
