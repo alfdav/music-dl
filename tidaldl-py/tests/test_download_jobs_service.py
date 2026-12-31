@@ -1516,6 +1516,8 @@ def _upgrade_provider(
             writer = state.get("writer")
             if callable(writer):
                 writer(target)
+            self._cover_existed_before_move = state.get("destination_cover_existed", False)
+            self._lyrics_existed_before_move = state.get("destination_lyrics_existed", False)
             if state.get("register_on_item"):
                 _register(target)
             return state.get("outcome", DownloadOutcome.DOWNLOADED), target
@@ -1709,6 +1711,8 @@ def test_failed_upgrade_cleanup_keeps_original_lyrics_and_other_dir_cover(tmp_pa
     replacement = tmp_path / "new" / "Song.flac"
     replacement.parent.mkdir()
     replacement.write_bytes(b"bad")
+    destination_lyrics = replacement.with_suffix(".lrc")
+    destination_lyrics.write_text("existing destination lyrics")
     cover = replacement.parent / "cover.jpg"
     cover.write_bytes(b"existing cover")
 
@@ -1726,9 +1730,11 @@ def test_failed_upgrade_cleanup_keeps_original_lyrics_and_other_dir_cover(tmp_pa
         lyrics_existed_before=True,
         cover_existed_before=False,
         destination_cover_existed=True,
+        destination_lyrics_existed=True,
     )
     assert not replacement.exists()
     assert old_lyrics.is_file()
+    assert destination_lyrics.is_file()
     assert cover.is_file()
     assert db.get(str(replacement)) is None
     db.close()
@@ -1761,6 +1767,7 @@ def test_failed_upgrade_cleanup_removes_cover_created_in_other_dir(tmp_path):
         lyrics_existed_before=False,
         cover_existed_before=False,
         destination_cover_existed=False,
+        destination_lyrics_existed=False,
     )
     assert not replacement.exists()
     assert not cover.exists()

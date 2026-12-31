@@ -4,8 +4,10 @@ title = "music-dl"
 useDefault = true
 
 [allowlist]
-description = "c6412c2 reflowed the existing sequential Discord fixture id onto an added line. Not a new credential. api.py intentionally bundles public TIDAL OAuth client credentials."
+description = "c6412c2 reflowed the existing sequential Discord fixture id onto an added line. Not a new credential. These are public TIDAL OAuth client secrets bundled in api.py."
 commits = ["c6412c212a4e75e72b3d345045e557fae5caa4d0"]
-paths = [
-  '''^tidaldl-py/tidal_dl/api\.py$''',
+regexes = [
+  '''1Nn9AfDAjxrgJFJbKNWLeAyKGVGmINuXPPLHVXAvxAg=''',
+  '''oKOXfJW371cX6xaZ0PyhgGNBdNLlBZd4AKKYougMjik=''',
+  '''VJKhDFqJPqvsPVNBV6ukXTJmwlvbttP7wlMlrc72se4=''',
 ]

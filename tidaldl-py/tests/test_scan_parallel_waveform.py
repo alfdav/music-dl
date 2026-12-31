@@ -117,13 +117,7 @@ def test_record_clears_legacy_waveform_when_identity_is_first_set(tmp_path) -> N
     assert row["waveform"] is None
     assert row["waveform_hires"] is None
 
-    db.set_waveform(
-        str(track),
-        "[2]",
-        "[2]",
-        file_size=5,
-        file_mtime=10,
-    )
+    db.set_waveform(str(track), "[2]", "[2]")
     row = db.get(str(track))
     assert row is not None
     assert row["file_size"] == 5
