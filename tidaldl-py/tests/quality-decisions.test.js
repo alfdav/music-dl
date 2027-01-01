@@ -131,7 +131,7 @@ function loadNowPlayingUpdater(qHelpers, dom) {
   const fn = new Function(
     'document', 'setTimeout', 'nowTitle', 'nowSub', 'nowArt', 'h',
     '_updateNowPlayingSourceChip', 'qualityLabel', 'qualityTitle', 'qualityClass',
-    '_lyricsTrackOpenable', 'artGradient', 'queuePanel',
+    '_lyricsTrackOpenable', 'artGradient', 'bindArtFallback', 'queuePanel',
     `${src[0]}\nreturn updateNowPlaying;`,
   )(
     doc,
@@ -146,6 +146,7 @@ function loadNowPlayingUpdater(qHelpers, dom) {
     qHelpers.qualityClass,
     () => false,
     () => 'grad',
+    () => {},
     { classList: { contains: () => false } },
   );
   return { updateNowPlaying: fn, nowQuality };

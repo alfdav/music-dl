@@ -430,7 +430,7 @@ function _renderContinueListening(container) {
   const art = h('div', { className: 'continue-art' });
   if (track.cover_url) {
     const img = h('img', { src: track.cover_url, alt: '', loading: 'lazy' });
-    img.onerror = function() { this.replaceWith(h('div', { className: 'art-gradient', style: { background: artGradient(track.id || track.name) } })); };
+    bindArtFallback(img, function() { this.replaceWith(h('div', { className: 'art-gradient', style: { background: artGradient(track.id || track.name) } })); });
     art.appendChild(img);
   } else {
     art.appendChild(h('div', { className: 'art-gradient', style: { background: artGradient(track.id || track.name) } }));
@@ -710,7 +710,9 @@ function _genreTile(topGenre, breakdown, fromLibrary, onRepeatTrack) {
 function _onRepeatHalf(track) {
   const half = h('div', { className: 'bento-half bento-on-repeat' });
   if (track.cover_url) {
-    half.appendChild(h('img', { className: 'bento-bg-art', src: track.cover_url, alt: '' }));
+    const bgArt = h('img', { className: 'bento-bg-art', src: track.cover_url, alt: '' });
+    bindArtFallback(bgArt, function() { this.remove(); });
+    half.appendChild(bgArt);
   }
   half.appendChild(h('div', { className: 'bento-overlay' }));
   const body = h('div', { className: 'bento-body' });
@@ -818,11 +820,11 @@ function _renderRecentStrip(container) {
     const card = h('div', { className: 'recent-card' });
     if (track.cover_url) {
       const img = h('img', { className: 'recent-card-art', src: track.cover_url, alt: '', loading: 'lazy' });
-      img.onerror = function() {
+      bindArtFallback(img, function() {
         const grad = h('div', { className: 'recent-card-art' });
         grad.style.background = artGradient(track.id || track.name);
         this.replaceWith(grad);
-      };
+      });
       card.appendChild(img);
     } else {
       const artPlaceholder = h('div', { className: 'recent-card-art' });
@@ -1656,7 +1658,7 @@ function renderUnifiedSearchResults(container, localData, tidalData, tidalAuthRe
         const artWrap = h('div', { className: 'album-card-art-wrap' });
         const img = h('img', { className: 'album-card-art', alt: a.name || '' });
         img.src = a.cover_url || '';
-        img.onerror = function() { this.style.display = 'none'; artWrap.style.background = artGradient(a.name); };
+        bindArtFallback(img, function() { this.style.display = 'none'; artWrap.style.background = artGradient(a.name); });
         artWrap.appendChild(img);
         card.appendChild(artWrap);
         const meta = h('div', { className: 'album-card-meta' });
@@ -1678,7 +1680,7 @@ function renderUnifiedSearchResults(container, localData, tidalData, tidalAuthRe
         const artWrap = h('div', { className: 'album-card-art-wrap' });
         const img = h('img', { className: 'album-card-art', alt: a.name || '' });
         img.src = a.cover_url || '';
-        img.onerror = function() { this.style.display = 'none'; artWrap.style.background = artGradient(a.name); };
+        bindArtFallback(img, function() { this.style.display = 'none'; artWrap.style.background = artGradient(a.name); });
         artWrap.appendChild(img);
         card.appendChild(artWrap);
         const meta = h('div', { className: 'album-card-meta' });
@@ -1822,10 +1824,10 @@ function renderSearchResults(container, data, showHeader = true) {
       if (item.cover_url) {
         const img = h('img', { src: item.cover_url, loading: 'lazy' });
         img.alt = item.name || '';
-        img.onerror = function() {
+        bindArtFallback(img, function() {
           this.style.display = 'none';
           artDiv.appendChild(h('div', { className: 'art-gradient', style: { background: artGradient(item.id || item.name) } }));
-        };
+        });
         artDiv.appendChild(img);
       } else {
         artDiv.appendChild(h('div', { className: 'art-gradient', style: { background: artGradient(item.id) } }));
@@ -2184,7 +2186,7 @@ function renderTrackRow(track, num, allTracks) {
   const artCell = h('div', { className: 'track-art' });
   if (track.cover_url) {
     const artImg = h('img', { className: 'track-art-img', src: track.cover_url, loading: 'lazy', alt: '' });
-    artImg.onerror = function() { this.replaceWith(_createTrackArtFallback(track.id || track.name)); };
+    bindArtFallback(artImg, function() { this.replaceWith(_createTrackArtFallback(track.id || track.name)); });
     artCell.appendChild(artImg);
   } else {
     artCell.appendChild(_createTrackArtFallback(track.id || track.name));
@@ -2440,10 +2442,10 @@ async function renderArtistGallery(container, artistName, tidalArtistId) {
       const artWrap = h('div', { className: 'album-card-art-wrap' });
       if (album.cover_url) {
         const img = h('img', { className: 'album-card-art', src: album.cover_url, alt: '', loading: index < 6 ? 'eager' : 'lazy' });
-        img.onerror = function() {
+        bindArtFallback(img, function() {
           this.style.display = 'none';
           artWrap.style.background = artGradient(album.name);
-        };
+        });
         artWrap.appendChild(img);
       } else {
         artWrap.style.background = artGradient(album.name);
@@ -2524,7 +2526,7 @@ async function renderLocalAlbumDetail(container, artistName, albumName, prefetch
   const artWrap = h('div', { className: 'album-detail-art-wrap' });
   if (coverUrl) {
     const img = h('img', { className: 'album-detail-art', src: coverUrl, alt: '' });
-    img.onerror = function() { this.style.display = 'none'; artWrap.style.background = artGradient(albumName); };
+    bindArtFallback(img, function() { this.style.display = 'none'; artWrap.style.background = artGradient(albumName); });
     artWrap.appendChild(img);
   } else {
     artWrap.style.background = artGradient(albumName);
@@ -2866,11 +2868,18 @@ async function renderAlbumDetail(container, albumId) {
     // Album header
     const header = h('div', { className: 'album-header' });
     if (album.cover_url) {
-      header.appendChild(h('img', {
+      const headerArt = h('img', {
         className: 'album-header-art',
         src: album.cover_url,
         alt: '',
-      }));
+      });
+      bindArtFallback(headerArt, function() {
+        this.replaceWith(h('div', {
+          className: 'album-header-art art-gradient',
+          style: { background: artGradient(album.id) },
+        }));
+      });
+      header.appendChild(headerArt);
     } else {
       header.appendChild(h('div', {
         className: 'album-header-art art-gradient',
@@ -3532,11 +3541,12 @@ function _renderAlbumCard(album) {
   const artWrap = h('div', { className: 'album-card-art-wrap' });
   if (album.cover_url && !_failedAlbumArtUrls.has(album.cover_url)) {
     const img = h('img', { className: 'album-card-art', src: album.cover_url, alt: '', loading: 'lazy' });
-    img.onerror = function() {
-      _failedAlbumArtUrls.add(album.cover_url);
+    bindArtFallback(img, function(reason) {
+      // Only real errors poison the URL; a 1x1 no-art PNG can be a transient outage.
+      if (reason === 'error') _failedAlbumArtUrls.add(album.cover_url);
       this.style.display = 'none';
       artWrap.style.background = artGradient(album.name);
-    };
+    });
     artWrap.appendChild(img);
   } else {
     artWrap.style.background = artGradient(album.name);
@@ -3565,10 +3575,10 @@ function renderRecentAlbumRow(album) {
   const artWrap = h('div', { className: 'recent-album-art' });
   if (album.cover_url) {
     const img = h('img', { src: album.cover_url, alt: '', loading: 'lazy' });
-    img.onerror = function() {
+    bindArtFallback(img, function() {
       this.style.display = 'none';
       artWrap.style.background = artGradient(album.name || album.artist);
-    };
+    });
     artWrap.appendChild(img);
   } else {
     artWrap.style.background = artGradient(album.name || album.artist);
@@ -4755,7 +4765,7 @@ async function loadPlaylists(resultsArea) {
       const artWrap = h('div', { className: 'album-card-art-wrap' });
       if (pl.cover_url) {
         const img = h('img', { className: 'album-card-art', src: pl.cover_url, loading: 'lazy', alt: '' });
-        img.onerror = function() { this.style.display = 'none'; artWrap.style.background = artGradient(pl.id || pl.name); };
+        bindArtFallback(img, function() { this.style.display = 'none'; artWrap.style.background = artGradient(pl.id || pl.name); });
         artWrap.appendChild(img);
       } else {
         artWrap.style.background = artGradient(pl.id || pl.name);
@@ -5176,7 +5186,7 @@ async function loadPlaylistTracks(resultsArea, pl) {
   const artWrap = h('div', { className: 'album-detail-art-wrap' });
   if (pl.cover_url) {
     const img = h('img', { className: 'album-detail-art', src: pl.cover_url, alt: '' });
-    img.onerror = function() { this.style.display = 'none'; artWrap.style.background = artGradient(pl.id); };
+    bindArtFallback(img, function() { this.style.display = 'none'; artWrap.style.background = artGradient(pl.id); });
     artWrap.appendChild(img);
   } else {
     artWrap.style.background = artGradient(pl.id || pl.name);
