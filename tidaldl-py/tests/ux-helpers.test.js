@@ -161,3 +161,55 @@ describe('home listening insight formatting', () => {
     expect(heavy.textContent).toContain('0.6h');
   });
 });
+
+function loadBindArtFallback() {
+  const start = apiSource.indexOf('function bindArtFallback(');
+  const end = apiSource.indexOf('function svgIcon(');
+  if (start < 0 || end <= start) throw new Error('bindArtFallback not found');
+  return new Function(`${apiSource.slice(start, end)}\nreturn bindArtFallback;`)();
+}
+
+function fakeArtImg(initial = {}) {
+  const listeners = {};
+  const img = {
+    naturalWidth: 0,
+    complete: false,
+    addEventListener(type, fn) { listeners[type] = fn; },
+    emit(type) { if (listeners[type]) listeners[type](); },
+    ...initial,
+  };
+  return img;
+}
+
+describe('artwork fallback', () => {
+  test('treats the 1x1 no-art PNG as missing art', () => {
+    const bindArtFallback = loadBindArtFallback();
+    const img = fakeArtImg();
+    const calls = [];
+    bindArtFallback(img, function() { calls.push(this); });
+    img.naturalWidth = 1;
+    img.emit('load');
+    expect(calls).toEqual([img]);
+  });
+
+  test('keeps real artwork and falls back once on error', () => {
+    const bindArtFallback = loadBindArtFallback();
+    const img = fakeArtImg();
+    const calls = [];
+    bindArtFallback(img, function() { calls.push(this); });
+    img.naturalWidth = 800;
+    img.emit('load');
+    expect(calls).toEqual([]);
+    img.emit('error');
+    img.emit('error');
+    expect(calls).toEqual([img]);
+  });
+
+  test('falls back immediately for an already-complete blank image', () => {
+    const bindArtFallback = loadBindArtFallback();
+    const img = fakeArtImg({ complete: true, naturalWidth: 1 });
+    const calls = [];
+    bindArtFallback(img, function() { calls.push(this); });
+    expect(calls).toEqual([img]);
+  });
+});

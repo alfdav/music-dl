@@ -93,7 +93,7 @@ class TestAppJsFeatureMarkers:
 
         assert "albums.forEach((album, index) => {" in gallery_source
         assert "loading: index < 6 ? 'eager' : 'lazy'" in gallery_source
-        assert "img.onerror = function() {" in gallery_source
+        assert "bindArtFallback(img, function() {" in gallery_source
         assert "artWrap.style.background = artGradient(album.name);" in gallery_source
         assert "albums.length + ' album' + (albums.length !== 1 ? 's' : '')" in gallery_source
         assert "data.albums.length + ' albums'" not in gallery_source

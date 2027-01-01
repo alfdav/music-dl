@@ -147,7 +147,7 @@ function loadContinueListeningRenderer(state, store) {
 
   return new Function(
     'state', 'localStorage', '_trackKey', 'formatTime', 'h', 'textEl',
-    'artGradient', 'a11yClick', 'audio', '_findTrackIndex', 'playTrack',
+    'artGradient', 'bindArtFallback', 'a11yClick', 'audio', '_findTrackIndex', 'playTrack',
     `${block}\nreturn { _renderContinueListening, _getContinueListeningState };`,
   )(
     state,
@@ -161,6 +161,7 @@ function loadContinueListeningRenderer(state, store) {
     h,
     textEl,
     () => 'gradient',
+    () => {},
     () => {},
     { addEventListener() {} },
     () => 0,
@@ -179,9 +180,9 @@ function loadRecentStripRenderer(recentlyPlayed) {
   const { h, textEl } = createH();
   return new Function(
     'h', 'textEl', 'recentlyPlayed', 'feelingLucky', 'artGradient',
-    'a11yClick', 'navigate', 'startPlaybackFromList',
+    'bindArtFallback', 'a11yClick', 'navigate', 'startPlaybackFromList',
     `${block}\nreturn _renderRecentStrip;`,
-  )(h, textEl, recentlyPlayed, () => {}, () => 'gradient', () => {}, () => {}, () => {});
+  )(h, textEl, recentlyPlayed, () => {}, () => 'gradient', () => {}, () => {}, () => {}, () => {});
 }
 
 function paperlaneResume(time) {
@@ -1271,7 +1272,7 @@ function createDownloadsHarness(opts = {}) {
   };
 
   const exports = new Function(
-    'document', 'h', 'textEl', 'svgIcon', 'ICONS', 'artGradient',
+    'document', 'h', 'textEl', 'svgIcon', 'ICONS', 'artGradient', 'bindArtFallback',
     'api', 'apiTidal', 'toast', 'inlineConfirm', 'showContextMenu',
     'qualityClass', 'qualityLabel', 'qualityTitle',
     '_revealActionLabel', '_revealedToastText',
@@ -1296,6 +1297,7 @@ return {
     () => makeNode('span'),
     { close: '<svg/>', check: '<svg/>', music: '<svg/>', folder: '<svg/>' },
     () => 'linear-gradient(#000, #111)',
+    () => {},
     apiFn,
     opts.apiTidal || (async () => ({})),
     (message, type) => toasts.push({ message, type }),
@@ -2068,6 +2070,7 @@ function loadSearchResultsRenderer(searchType) {
     'h',
     'textEl',
     'artGradient',
+    'bindArtFallback',
     'a11yClick',
     'navigateAlbum',
     'navigate',
@@ -2079,6 +2082,7 @@ function loadSearchResultsRenderer(searchType) {
     searchCardH,
     searchCardTextEl,
     () => 'gradient',
+    () => {},
     () => {},
     () => {},
     () => {},
@@ -2098,6 +2102,7 @@ function loadLocalArtistSearchRenderer() {
     'h',
     'textEl',
     'artGradient',
+    'bindArtFallback',
     'a11yClick',
     'navigate',
     'localItems',
@@ -2147,6 +2152,7 @@ describe('artist search card captions', () => {
       searchCardH,
       searchCardTextEl,
       () => 'gradient',
+      () => {},
       () => {},
       () => {},
       [{ name, cover_url: '/library/cover/1', track_count: 12 }],
@@ -2228,6 +2234,7 @@ function loadUnifiedSearchRenderer(searchType) {
     'h',
     'textEl',
     'artGradient',
+    'bindArtFallback',
     'a11yClick',
     'navigate',
     'buildLocalReleaseView',
@@ -2248,6 +2255,7 @@ function loadUnifiedSearchRenderer(searchType) {
     searchCardH,
     searchCardTextEl,
     () => 'gradient',
+    () => {},
     () => {},
     () => {},
     () => 'local-release',
@@ -3666,7 +3674,7 @@ describe('Tidal album upgrade affordance and cap clarity', () => {
     // the top of views.js; pass its literal so the harness matches production.
     const dlIconSvg = viewsSource.match(/const DL_ICON_SVG = '([^']*)';/)[1];
     const fns = new Function(
-      '_navBackControl', 'h', 'textEl', 'api', 'apiTidal', 'artGradient',
+      '_navBackControl', 'h', 'textEl', 'api', 'apiTidal', 'artGradient', 'bindArtFallback',
       'state', 'audio', 'playTrack', 'toast', 'qualityLabel', 'qualityRank',
       'refreshDlBadge', '_ensureGlobalSSE', 'renderTrackHeader', 'renderTrackRow',
       'svgIcon', 'ICONS', 'document', 'DL_ICON_SVG',
@@ -3678,6 +3686,7 @@ describe('Tidal album upgrade affordance and cap clarity', () => {
       apiImpl,
       apiImpl,
       () => 'gradient',
+      () => {},
       state,
       { paused: true, pause() {}, play() {} },
       () => {},

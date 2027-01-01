@@ -139,6 +139,27 @@ function artGradient(id) {
   return 'linear-gradient(145deg, hsl(' + hue + ', 35%, 18%), hsl(' + h2 + ', 40%, 28%), hsl(' + hue + ', 30%, 12%))';
 }
 
+/**
+ * Call onMissing (with img as `this`) when an artwork <img> errors or loads
+ * the server's 1x1 transparent "no art" PNG (offline/hung storage, no art).
+ */
+function bindArtFallback(img, onMissing) {
+  let failed = false;
+  const fail = () => {
+    if (failed) return;
+    failed = true;
+    onMissing.call(img, img);
+  };
+  img.addEventListener('error', fail);
+  img.addEventListener('load', () => {
+    if (img.naturalWidth <= 1) fail();
+  });
+  if (img.complete) {
+    if (img.naturalWidth <= 1) fail();
+    else failed = true;
+  }
+}
+
 /** Create an SVG element from a static icon template (no user data). */
 function svgIcon(pathsMarkup) {
   const wrapper = document.createElement('span');

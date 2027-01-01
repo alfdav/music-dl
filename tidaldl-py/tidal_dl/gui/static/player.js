@@ -1471,7 +1471,11 @@ function updateNowPlaying(track) {
     }
     while (nowArt.firstChild) nowArt.removeChild(nowArt.firstChild);
     if (track.cover_url) {
-      nowArt.appendChild(h('img', { className: 'now-art-img', src: track.cover_url, alt: '' }));
+      const nowArtImg = h('img', { className: 'now-art-img', src: track.cover_url, alt: '' });
+      bindArtFallback(nowArtImg, function() {
+        this.replaceWith(h('div', { className: 'art-gradient', style: { background: artGradient(track.id) } }));
+      });
+      nowArt.appendChild(nowArtImg);
     } else {
       nowArt.appendChild(h('div', { className: 'art-gradient', style: { background: artGradient(track.id) } }));
     }
@@ -2949,7 +2953,7 @@ function renderQueue() {
     const artWrap = h('div', { className: 'queue-item-art-wrap' });
     if (track.cover_url) {
       const art = h('img', { className: 'queue-item-art', src: track.cover_url, loading: 'lazy', alt: '' });
-      art.onerror = function() { this.replaceWith(_createQueueArtFallback(track.id || track.name)); };
+      bindArtFallback(art, function() { this.replaceWith(_createQueueArtFallback(track.id || track.name)); });
       artWrap.appendChild(art);
     } else {
       artWrap.appendChild(_createQueueArtFallback(track.id || track.name));

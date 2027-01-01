@@ -200,7 +200,7 @@ function loadPlaylistUi(hooks) {
   const ui = new Function(
     'h', 'textEl', 'svgIcon', 'ICONS', 'document', 'location', 'state', 'viewEl', 'navItems',
     'api', 'toast', 'btnShuffle', 'queuePanel', 'renderTrackHeader', 'renderTrackRow', 'breadcrumb',
-    'artGradient', '_cloneQueueTrack', '_saveQueue', 'renderQueue', '_setQueueOrder', 'playTrack',
+    'artGradient', 'bindArtFallback', '_cloneQueueTrack', '_saveQueue', 'renderQueue', '_setQueueOrder', 'playTrack',
     '_scanPlaylistUpgrades', '_checkErrorBanners', '_closeHomeInsightFan', 'normalizeView',
     'renderHome', 'renderSearch', 'renderLibrary', 'renderRecentlyPlayed', 'renderPlaylists',
     'renderFavorites', 'renderDownloads', 'renderSettings', 'renderDjai', 'renderUpgradeScanner',
@@ -231,6 +231,7 @@ return {
     () => h('div', { className: 'track' }),
     () => h('nav', { className: 'breadcrumb' }),
     () => 'grad',
+    noop,
     (track, id) => ({ ...track, _queueEntryId: id }),
     noop,
     hooks.renderQueue || noop,
