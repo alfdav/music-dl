@@ -75,8 +75,9 @@ def library_data_version(db: LibraryDB) -> str | None:
     """SQLite data_version for the library file, or None if unavailable.
 
     Read from a dedicated reader connection: data_version moves on every commit
-    from any other connection (scan, download, play event, grouping decision),
-    so endpoint caches keyed on it cannot serve stale rows.
+    from any other connection (scan, download, play event, grouping decision,
+    including writes on library_db()'s own handle), so endpoint caches keyed on
+    it cannot serve stale rows.
     """
     path = Path(db.path)
     try:

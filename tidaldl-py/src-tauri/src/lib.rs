@@ -4,6 +4,7 @@ use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -321,15 +322,13 @@ pub(crate) struct LaunchTarget(pub(crate) Mutex<Option<String>>);
 // can arrive before `main` exists. BootNav makes exactly one initial
 // navigation happen (thread or setup, whichever finds the window first).
 #[derive(Default)]
-pub(crate) struct BootNav(pub(crate) Mutex<BootNavState>);
-
-#[derive(Default)]
-pub(crate) struct BootNavState {
-    navigated: bool,
-}
+pub(crate) struct BootNav(pub(crate) Mutex<bool>);
 
 #[derive(Default)]
 pub(crate) struct PendingBootError(pub(crate) Mutex<Option<String>>);
+
+#[derive(Default)]
+pub(crate) struct BootPageReady(pub(crate) AtomicBool);
 
 fn parse_health_url(url: &str) -> Result<HealthEndpoint, String> {
     let rest = url
@@ -1097,24 +1096,23 @@ fn apply_loading_error(window: &tauri::WebviewWindow, message: &str) {
 }
 
 fn show_loading_error(handle: &tauri::AppHandle, message: &str) {
-    if let Some(window) = handle.get_webview_window("main") {
-        apply_loading_error(&window, message);
-        return;
-    }
     if let Some(pending) = handle.try_state::<PendingBootError>() {
         if let Ok(mut guard) = pending.0.lock() {
-            *guard = Some(message.to_string());
+            let ready = handle
+                .try_state::<BootPageReady>()
+                .is_some_and(|state| state.0.load(Ordering::SeqCst));
+            if ready {
+                if let Some(window) = handle.get_webview_window("main") {
+                    apply_loading_error(&window, message);
+                }
+            } else {
+                *guard = Some(message.to_string());
+            }
+            return;
         }
     }
-    // Re-check after storing: setup may have built the window and drained
-    // PendingBootError while this thread was storing the error.
     if let Some(window) = handle.get_webview_window("main") {
-        let drained = handle
-            .try_state::<PendingBootError>()
-            .and_then(|pending| pending.0.lock().ok().and_then(|mut guard| guard.take()));
-        if let Some(message) = drained {
-            apply_loading_error(&window, &message);
-        }
+        apply_loading_error(&window, message);
     }
 }
 
@@ -1125,7 +1123,7 @@ fn navigate_initial(handle: &tauri::AppHandle, base_url: &str) {
     let Ok(mut state) = nav.0.lock() else {
         return;
     };
-    if state.navigated {
+    if *state {
         return;
     }
     let Some(window) = handle.get_webview_window("main") else {
@@ -1135,7 +1133,7 @@ fn navigate_initial(handle: &tauri::AppHandle, base_url: &str) {
     let url = navigation_url(base_url, view.as_deref());
     if let Ok(parsed) = tauri::Url::parse(&url) {
         if window.navigate(parsed).is_ok() {
-            state.navigated = true;
+            *state = true;
         }
     }
 }
@@ -1454,6 +1452,7 @@ pub fn run() {
             app.manage(LaunchTarget(Mutex::new(None)));
             app.manage(BootNav::default());
             app.manage(PendingBootError::default());
+            app.manage(BootPageReady::default());
             app.manage(UiSecret(generate_ui_secret()));
 
             #[cfg(any(target_os = "linux", all(debug_assertions, windows)))]
@@ -1478,15 +1477,23 @@ pub fn run() {
             launch_initial_sidecar(app.handle().clone());
 
             if let Some(window_config) = app.config().app.windows.first() {
-                tauri::WebviewWindowBuilder::from_config(app.handle(), window_config)?.build()?;
+                tauri::WebviewWindowBuilder::from_config(app.handle(), window_config)?
+                    .on_page_load(|window, payload| {
+                        if payload.event() == tauri::webview::PageLoadEvent::Finished {
+                            if let Some(ready) = window.try_state::<BootPageReady>() {
+                                ready.0.store(true, Ordering::SeqCst);
+                            }
+                            let pending = window
+                                .try_state::<PendingBootError>()
+                                .and_then(|pending| pending.0.lock().ok().and_then(|mut guard| guard.take()));
+                            if let Some(message) = pending {
+                                apply_loading_error(&window, &message);
+                            }
+                        }
+                    })
+                    .build()?;
             }
 
-            if let Some(pending) = app.try_state::<PendingBootError>() {
-                let message = pending.0.lock().ok().and_then(|mut guard| guard.take());
-                if let Some(message) = message {
-                    show_loading_error(app.handle(), &message);
-                }
-            }
             if let Some(base_url) = sidecar_base_url(app.handle()) {
                 navigate_initial(app.handle(), &base_url);
             }

@@ -1300,7 +1300,7 @@ class Tidal(BaseConfig[ModelToken]):
                 return None
             except _FALLBACK_ERRORS:
                 self._web_lossless_session = None
-                if attempt == 1:
+                if not reusable or attempt == 1:
                     return None
         return None
 

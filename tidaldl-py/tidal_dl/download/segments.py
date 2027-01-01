@@ -248,6 +248,7 @@ class SegmentMixin:
         return result
 
     def _task_total(self, p_task: TaskID) -> float | None:
+        # Rich Progress.tasks is a list; test doubles use a dict keyed by id.
         tasks = self.progress.tasks
         if isinstance(tasks, dict):
             task = tasks.get(p_task)
