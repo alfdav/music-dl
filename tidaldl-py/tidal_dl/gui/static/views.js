@@ -3541,8 +3541,9 @@ function _renderAlbumCard(album) {
   const artWrap = h('div', { className: 'album-card-art-wrap' });
   if (album.cover_url && !_failedAlbumArtUrls.has(album.cover_url)) {
     const img = h('img', { className: 'album-card-art', src: album.cover_url, alt: '', loading: 'lazy' });
-    bindArtFallback(img, function() {
-      _failedAlbumArtUrls.add(album.cover_url);
+    bindArtFallback(img, function(reason) {
+      // Only real errors poison the URL; a 1x1 no-art PNG can be a transient outage.
+      if (reason === 'error') _failedAlbumArtUrls.add(album.cover_url);
       this.style.display = 'none';
       artWrap.style.background = artGradient(album.name);
     });

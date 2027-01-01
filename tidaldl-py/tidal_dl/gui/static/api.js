@@ -140,22 +140,23 @@ function artGradient(id) {
 }
 
 /**
- * Call onMissing (with img as `this`) when an artwork <img> errors or loads
- * the server's 1x1 transparent "no art" PNG (offline/hung storage, no art).
+ * Call onMissing (with img as `this`, and reason 'error' or 'noart') when an
+ * artwork <img> errors or loads the server's 1x1 transparent "no art" PNG.
+ * Deferred to a microtask so callers can append img before replaceWith/remove.
  */
 function bindArtFallback(img, onMissing) {
   let failed = false;
-  const fail = () => {
+  const fail = (reason) => {
     if (failed) return;
     failed = true;
-    onMissing.call(img, img);
+    queueMicrotask(() => onMissing.call(img, img, reason));
   };
-  img.addEventListener('error', fail);
+  img.addEventListener('error', () => fail('error'));
   img.addEventListener('load', () => {
-    if (img.naturalWidth <= 1) fail();
+    if (img.naturalWidth <= 1) fail('noart');
   });
   if (img.complete) {
-    if (img.naturalWidth <= 1) fail();
+    if (img.naturalWidth <= 1) fail('noart');
     else failed = true;
   }
 }
