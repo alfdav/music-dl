@@ -24,16 +24,30 @@ _VERSION_LOCK = threading.Lock()
 _VERSION_GENERATION = 0
 
 T = TypeVar("T")
-_ENDPOINT_CACHE = TTLCache(ttl_sec=300, max_entries=256)
+_ENDPOINT_CACHE = TTLCache(ttl_sec=300, max_entries=64)
+
+
+def endpoint_cache_get(cache_key: str, version: str | None):
+    """Return a cached endpoint value when the version token still matches."""
+    if version is None:
+        return None
+    cached = _ENDPOINT_CACHE.get(cache_key)
+    if cached is not None and cached[0] == version:
+        return cached[1]
+    return None
+
+
+def endpoint_cache_set(cache_key: str, version: str | None, value) -> None:
+    if version is not None:
+        _ENDPOINT_CACHE.set(cache_key, (version, value))
 
 
 def cached_db_read(cache_key: str, version_fn: Callable[[], str | None], build: Callable[[], T]) -> T:
     """Cache a pure-DB read keyed on a version token; skip caching mid-write."""
     version = version_fn()
-    if version is not None:
-        cached = _ENDPOINT_CACHE.get(cache_key)
-        if cached is not None and cached[0] == version:
-            return cached[1]
+    cached = endpoint_cache_get(cache_key, version)
+    if cached is not None:
+        return cached
     payload = build()
     post_version = version_fn()
     if version is not None and post_version == version:

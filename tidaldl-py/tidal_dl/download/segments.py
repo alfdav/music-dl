@@ -305,6 +305,8 @@ class SegmentMixin:
         except Exception as exc:  # noqa: BLE001
             exc_response = getattr(exc, "response", None)
             status = getattr(exc_response, "status_code", None)
+            if exc_response is not None and exc_response is not response:
+                exc_response.close()
             record_stream_failure("download", status, type(exc).__name__)
             self.progress.advance(p_task)
         finally:

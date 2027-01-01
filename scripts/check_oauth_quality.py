@@ -9,6 +9,8 @@ nonzero on any failure. No audio is downloaded.
 from __future__ import annotations
 
 import argparse
+import contextlib
+import io
 import json
 import logging
 import sys
@@ -57,22 +59,24 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--cd-track", default=CD_TRACK_ID)
     args = parser.parse_args(argv)
 
-    settings = Settings()
-    tidal = Tidal(settings)
-    if not tidal.login_token(quiet=True):
+    with contextlib.redirect_stdout(io.StringIO()):
+        settings = Settings()
+        tidal = Tidal(settings)
+        logged_in = tidal.login_token(quiet=True)
+        if logged_in:
+            settings.data.download_dolby_atmos = False
+            with tempfile.TemporaryDirectory() as tmp:
+                try:
+                    hires = _stream_info(tidal, args.hires_track, tmp)
+                except Exception as exc:  # noqa: BLE001
+                    hires = {"track_id": args.hires_track, "error": f"{type(exc).__name__}: {exc}"}
+                try:
+                    cd = _stream_info(tidal, args.cd_track, tmp)
+                except Exception as exc:  # noqa: BLE001
+                    cd = {"track_id": args.cd_track, "error": f"{type(exc).__name__}: {exc}"}
+    if not logged_in:
         print(json.dumps({"ok": False, "error": "login failed"}))
         return 1
-
-    settings.data.download_dolby_atmos = False
-    with tempfile.TemporaryDirectory() as tmp:
-        try:
-            hires = _stream_info(tidal, args.hires_track, tmp)
-        except Exception as exc:  # noqa: BLE001
-            hires = {"track_id": args.hires_track, "error": f"{type(exc).__name__}: {exc}"}
-        try:
-            cd = _stream_info(tidal, args.cd_track, tmp)
-        except Exception as exc:  # noqa: BLE001
-            cd = {"track_id": args.cd_track, "error": f"{type(exc).__name__}: {exc}"}
 
     hires_ok = str(hires.get("codecs") or "").upper() == "FLAC" and hires.get("label") in {"HI_RES", "HI_RES_LOSSLESS"}
     cd_ok = str(cd.get("codecs") or "").upper() == "FLAC" and cd.get("label") in LOSSLESS_LABELS

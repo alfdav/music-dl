@@ -25,6 +25,8 @@ from tidal_dl.config import Settings
 from tidal_dl.gui.services.db import (
     cached_db_read,
     configured_music_roots,
+    endpoint_cache_get,
+    endpoint_cache_set,
     library_data_version,
     library_db,
     library_revision,
@@ -433,6 +435,10 @@ def all_albums(
     page_limit = (80 if limit is None else limit) if paged else None
     page_offset = 0 if offset is None else offset
     cache_key = f"albums|{db.path}|{page_limit}|{page_offset}|{query}"
+    version_fn = lambda: library_revision(db, "rev_scanned", "rev_stamps", "rev_assessments")
+    cached = endpoint_cache_get(cache_key, version_fn())
+    if cached is not None:
+        return Response(content=cached, media_type="application/json")
     gallery = ReleaseGallery(db)
     if not gallery.is_stamped():
         gallery.regroup()
@@ -469,11 +475,8 @@ def all_albums(
         # The payload is already plain JSON; skip FastAPI's encoder walk.
         return JSONResponse(payload).body
 
-    body = cached_db_read(
-        cache_key,
-        lambda: library_revision(db, "rev_scanned", "rev_stamps", "rev_assessments"),
-        _gallery_body,
-    )
+    body = _gallery_body()
+    endpoint_cache_set(cache_key, version_fn(), body)
     return Response(content=body, media_type="application/json")
 
 
