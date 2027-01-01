@@ -610,7 +610,7 @@ class Tidal(BaseConfig[ModelToken]):
         index = _api.first_valid_index()
         if index < 0:
             return False
-        applied = self._apply_api_key(index)
+        applied = self._apply_preferred_api_key()
         return refreshed and applied
 
     def _preferred_client_id(self) -> str:
@@ -691,8 +691,14 @@ class Tidal(BaseConfig[ModelToken]):
                 )
 
         # All managed keys exhausted — restore original tidalapi credentials
-        # and attempt one final login with them.  Only this last-resort attempt
-        # is allowed to delete the token file on failure.
+        # and attempt one final login with them. Only this last-resort attempt
+        # is allowed to delete the token file on failure. A token bound to a
+        # different client must not be restored with the original credentials:
+        # the mismatch guard would reject it before any recovery could run.
+        stored_client = getattr(self.data, "client_id", None)
+        if isinstance(stored_client, str) and stored_client and stored_client != self.original_client_id:
+            self._apply_preferred_api_key()
+            return False
         self.session.config.client_id = self.original_client_id
         self.session.config.client_secret = self.original_client_secret
         restored = self.login_token(do_pkce=self.is_pkce, delete_on_failure=not quiet, quiet=quiet)

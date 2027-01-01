@@ -153,6 +153,10 @@ class FileMixin:
         """Move a lyrics file to the destination."""
         # Build tmp lyrics filename
         path_file_lyrics: pathlib.Path = file_media_dst.with_suffix(EXTENSION_LYRICS)
+        try:
+            self._lyrics_existed_before_move = path_file_lyrics.is_file()
+        except OSError:
+            self._lyrics_existed_before_move = True
         result: bool = self._move_file(path_lyrics, path_file_lyrics)
 
         return result

@@ -940,3 +940,56 @@ def test_failed_rotation_restores_preferred_client_for_stored_and_legacy(tmp_pat
             assert items[tidal._active_key_index]["clientId"] == expected
         finally:
             reset_singletons()
+
+
+def test_refresh_api_keys_applies_preferred_client(tmp_path, monkeypatch):
+    from tidal_dl.config import Tidal, reset_singletons
+
+    monkeypatch.setenv("MUSIC_DL_CONFIG_DIR", str(tmp_path))
+    reset_singletons()
+    tidal = Tidal()
+    try:
+        tidal.data.client_id = "4N3n6Q1x95LL5K7p"
+        items = [
+            {"platform": "Tidal", "clientId": "fX2JxdmntZWK0ixT", "clientSecret": "x", "valid": "True"},
+            {"platform": "Tidal Web", "clientId": "4N3n6Q1x95LL5K7p", "clientSecret": "x", "valid": "True"},
+        ]
+        monkeypatch.setattr("tidal_dl.config._api.refresh_api_keys", lambda timeout=None: True)
+        monkeypatch.setattr("tidal_dl.config._api.getItems", lambda: items)
+        monkeypatch.setattr("tidal_dl.config._api.getItem", lambda i: items[i])
+        monkeypatch.setattr("tidal_dl.config._api.first_valid_index", lambda: 0)
+
+        assert tidal.refresh_api_keys() is True
+        assert tidal.session.config.client_id == "4N3n6Q1x95LL5K7p"
+    finally:
+        reset_singletons()
+
+
+def test_rotation_skips_original_fallback_for_other_stored_client(tmp_path, monkeypatch):
+    from tidal_dl.config import Tidal, reset_singletons
+
+    monkeypatch.setenv("MUSIC_DL_CONFIG_DIR", str(tmp_path))
+    reset_singletons()
+    tidal = Tidal()
+    try:
+        tidal.data.client_id = "4N3n6Q1x95LL5K7p"
+        tidal.original_client_id = "fX2JxdmntZWK0ixT"
+        items = [
+            {"platform": "Tidal Web", "clientId": "4N3n6Q1x95LL5K7p", "clientSecret": "x", "valid": "True"},
+            {"platform": "Tidal", "clientId": "fX2JxdmntZWK0ixT", "clientSecret": "x", "valid": "True"},
+        ]
+        monkeypatch.setattr("tidal_dl.config._api.refresh_api_keys", lambda timeout=None: True)
+        monkeypatch.setattr("tidal_dl.config._api.getItems", lambda: items)
+        monkeypatch.setattr("tidal_dl.config._api.getItem", lambda i: items[i])
+        seen = []
+        monkeypatch.setattr(
+            tidal,
+            "login_token",
+            lambda **_kw: (seen.append(tidal.session.config.client_id) or False),
+        )
+
+        assert tidal._try_login_with_key_rotation(quiet=True) is False
+        assert seen == ["4N3n6Q1x95LL5K7p", "fX2JxdmntZWK0ixT"]
+        assert tidal.session.config.client_id == "4N3n6Q1x95LL5K7p"
+    finally:
+        reset_singletons()
