@@ -27,7 +27,14 @@ fn ensure_debug_sidecar_placeholder() {
         Ok(value) => value,
         Err(_) => return,
     };
-    let sidecar_path = PathBuf::from("binaries").join(format!("music-dl-server-{target}"));
+    let exe_name = if target.contains("windows") {
+        "music-dl-server.exe"
+    } else {
+        "music-dl-server"
+    };
+    let sidecar_path = PathBuf::from("binaries")
+        .join("music-dl-server")
+        .join(exe_name);
     if sidecar_path.exists() {
         return;
     }

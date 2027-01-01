@@ -52,6 +52,35 @@ class PlaybackMixin:
             ).fetchone()
         return row["path"] if row else None
 
+    def _artist_cover_paths(self, artists: list[str], since: int) -> dict[str, str]:
+        """Batched _artist_cover_path: one query for plays, one for the fallback."""
+        assert self._conn
+        result: dict[str, str] = {}
+        if not artists:
+            return result
+        placeholders = ",".join("?" for _ in artists)
+        rows = self._conn.execute(
+            f"""SELECT pe.artist, pe.path, COUNT(*) AS plays
+                FROM play_events pe
+                JOIN scanned s ON s.path = pe.path AND s.missing_since IS NULL
+                WHERE pe.artist IN ({placeholders}) AND pe.path IS NOT NULL AND pe.played_at >= ?
+                GROUP BY pe.artist, pe.path
+                ORDER BY plays DESC""",
+            (*artists, since),
+        ).fetchall()
+        for r in rows:
+            result.setdefault(r["artist"], r["path"])
+        missing = [artist for artist in artists if artist not in result]
+        if missing:
+            fallback_placeholders = ",".join("?" for _ in missing)
+            for r in self._conn.execute(
+                "SELECT artist, path FROM scanned "
+                f"WHERE artist IN ({fallback_placeholders}) AND missing_since IS NULL",
+                missing,
+            ):
+                result.setdefault(r["artist"], r["path"])
+        return result
+
     def increment_play(self, path: str) -> None:
         """Bump play_count and set last_played for a scanned track."""
         assert self._conn
@@ -174,7 +203,7 @@ class PlaybackMixin:
                    WHERE path IS NOT NULL AND path != ''
                    GROUP BY path
                ) latest
-               JOIN scanned s ON s.path = latest.path
+               CROSS JOIN scanned s ON s.path = latest.path
                WHERE s.status != 'unreadable' AND s.missing_since IS NULL
                  AND {visible_scanned_path_sql("s.path")}
                ORDER BY latest.played_at DESC
@@ -213,28 +242,43 @@ class PlaybackMixin:
 
         top_artist = None
         top_artists = []
+        artist_names = [r["artist"] for r in top_artists_rows]
+        covers = self._artist_cover_paths(artist_names, start)
+        scanned_stats: dict[str, tuple[int, int]] = {}
+        genres: dict[str, str] = {}
+        if artist_names:
+            placeholders = ",".join("?" for _ in artist_names)
+            for r in c.execute(
+                f"""SELECT artist, COUNT(*) AS tracks, COUNT(DISTINCT album) AS albums
+                    FROM scanned INDEXED BY idx_scanned_visible_artist_album
+                    WHERE artist IN ({placeholders}) AND status != 'unreadable'
+                      AND missing_since IS NULL
+                      AND {visible_scanned_path_sql()}
+                    GROUP BY artist""",
+                artist_names,
+            ):
+                scanned_stats[r["artist"]] = (r["tracks"], r["albums"])
+            for r in c.execute(
+                f"""SELECT artist, genre, COUNT(*) AS cnt
+                    FROM scanned INDEXED BY idx_scanned_visible_genre
+                    WHERE artist IN ({placeholders}) AND status != 'unreadable'
+                      AND missing_since IS NULL
+                      AND genre IS NOT NULL AND genre != ''
+                      AND {visible_scanned_path_sql()}
+                    GROUP BY artist, genre
+                    ORDER BY cnt DESC""",
+                artist_names,
+            ):
+                genres.setdefault(r["artist"], r["genre"])
         for r in top_artists_rows:
-            best_path = self._artist_cover_path(r["artist"], start)
-            artist_tracks = c.execute(
-                "SELECT COUNT(*) FROM scanned WHERE artist = ? AND missing_since IS NULL",
-                (r["artist"],),
-            ).fetchone()[0]
-            artist_albums = c.execute(
-                "SELECT COUNT(DISTINCT album) FROM scanned WHERE artist = ? AND missing_since IS NULL",
-                (r["artist"],),
-            ).fetchone()[0]
-            artist_genre_row = c.execute(
-                "SELECT genre FROM scanned WHERE artist = ? AND missing_since IS NULL "
-                "AND genre IS NOT NULL AND genre != '' GROUP BY genre ORDER BY COUNT(*) DESC LIMIT 1",
-                (r["artist"],),
-            ).fetchone()
+            artist_tracks, artist_albums = scanned_stats.get(r["artist"], (0, 0))
             entry = {
                 "name": r["artist"],
                 "play_count": r["total"],
-                "cover_path": best_path,
+                "cover_path": covers.get(r["artist"]),
                 "track_count": artist_tracks,
                 "album_count": artist_albums,
-                "genre": artist_genre_row["genre"] if artist_genre_row else None,
+                "genre": genres.get(r["artist"]),
             }
             top_artists.append(entry)
             if top_artist is None:
@@ -339,31 +383,36 @@ class PlaybackMixin:
         listening_time_hours = round(total_seconds / 3600, 1)
         weekly_activity = [round(h, 1) for h in weekly_activity]
 
+        visible_where = (
+            f"status != 'unreadable' AND missing_since IS NULL "
+            f"AND {visible_scanned_path_sql()}"
+        )
         track_count = c.execute(
-            "SELECT COUNT(*) FROM scanned WHERE status != 'unreadable' AND missing_since IS NULL"
+            f"SELECT COUNT(*) FROM scanned INDEXED BY idx_scanned_visible_artist_album "
+            f"WHERE {visible_where}"
         ).fetchone()[0]
 
         track_genres = [
             {"genre": r["genre"], "count": r["cnt"]}
             for r in c.execute(
-                """SELECT genre, COUNT(*) as cnt FROM scanned
-                   WHERE genre IS NOT NULL AND status != 'unreadable' AND missing_since IS NULL
-                   GROUP BY genre ORDER BY cnt DESC LIMIT 4"""
+                f"""SELECT genre, COUNT(*) as cnt FROM scanned INDEXED BY idx_scanned_visible_genre
+                    WHERE genre IS NOT NULL AND {visible_where}
+                    GROUP BY genre ORDER BY cnt DESC LIMIT 4"""
             ).fetchall()
         ]
 
         album_count = c.execute(
-            "SELECT COUNT(DISTINCT album) FROM scanned WHERE album IS NOT NULL "
-            "AND status != 'unreadable' AND missing_since IS NULL"
+            f"SELECT COUNT(DISTINCT album) FROM scanned INDEXED BY idx_scanned_visible_album "
+            f"WHERE album IS NOT NULL AND {visible_where}"
         ).fetchone()[0]
 
         album_artists = [
             {"artist": r["artist"], "count": r["cnt"]}
             for r in c.execute(
-                """SELECT artist, COUNT(DISTINCT album) as cnt FROM scanned
-                   WHERE artist IS NOT NULL AND album IS NOT NULL
-                     AND status != 'unreadable' AND missing_since IS NULL
-                   GROUP BY artist ORDER BY cnt DESC LIMIT 4"""
+                f"""SELECT artist, COUNT(DISTINCT album) as cnt
+                    FROM scanned INDEXED BY idx_scanned_visible_artist_album
+                    WHERE artist IS NOT NULL AND album IS NOT NULL AND {visible_where}
+                    GROUP BY artist ORDER BY cnt DESC LIMIT 4"""
             ).fetchall()
         ]
 
@@ -413,9 +462,11 @@ class PlaybackMixin:
 
             # Tracks never played since insights_since
             unplayed_count = c.execute(
-                "SELECT COUNT(*) FROM scanned s WHERE status != 'unreadable' AND missing_since IS NULL "
-                "AND NOT EXISTS (SELECT 1 FROM play_events pe "
-                "WHERE pe.path = s.path AND pe.played_at >= ?)",
+                f"SELECT COUNT(*) FROM scanned s INDEXED BY idx_scanned_visible_artist_album "
+                f"WHERE s.status != 'unreadable' AND s.missing_since IS NULL "
+                f"AND {visible_scanned_path_sql('s.path')} "
+                f"AND NOT EXISTS (SELECT 1 FROM play_events pe "
+                f"WHERE pe.path = s.path AND pe.played_at >= ?)",
                 (play_since,),
             ).fetchone()[0]
 

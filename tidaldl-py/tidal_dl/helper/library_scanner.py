@@ -73,6 +73,7 @@ def is_skipped_scan_dir(name: str) -> bool:
     return name.casefold() in _SKIPPED_SCAN_DIR_NAMES
 
 
+@functools.lru_cache(maxsize=32768)
 def path_has_skipped_scan_dir(path: str | pathlib.Path) -> bool:
     """Return True if any parent directory of *path* is a skipped scan dir.
 

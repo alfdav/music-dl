@@ -41,7 +41,7 @@ class BrowseMixin:
 
         total = self._conn.execute(
             "SELECT COUNT(DISTINCT artist) FROM scanned "
-            f"INDEXED BY idx_scanned_visible_artist_path WHERE {where}",
+            f"INDEXED BY idx_scanned_visible_artist_album WHERE {where}",
             params,
         ).fetchone()[0]
 
@@ -50,11 +50,12 @@ class BrowseMixin:
                        COUNT(DISTINCT album) as album_count,
                        MIN(s.path) as cover_path,
                        (SELECT s2.art_available FROM scanned s2
+                        INDEXED BY idx_scanned_visible_artist_album
                         WHERE s2.artist = s.artist AND s2.status != 'unreadable'
                           AND s2.missing_since IS NULL
                           AND {visible_scanned_path_sql("s2.path")}
                         ORDER BY s2.path ASC LIMIT 1) as cover_art_available
-                FROM scanned s INDEXED BY idx_scanned_visible_artist_path
+                FROM scanned s INDEXED BY idx_scanned_visible_artist_album
                 WHERE {where}
                 GROUP BY artist
                 ORDER BY {_artist_order()}
@@ -147,33 +148,45 @@ class BrowseMixin:
     @staticmethod
     def _accumulate_stamped_rows(grouped: dict[str, dict], rows) -> None:
         """Aggregate scanned rows into per-release gallery state."""
-        for row in rows:
-            card = grouped.setdefault(row["release_id"], {
-                "id": row["release_id"],
-                "members": set(),
-                "artists": set(),
-                "track_keys": set(),
-                "cover_path": None,
-                "cover_art_available": None,
-                "best_quality": "",
-            })
-            album = (row["album"] or "").strip()
+        # Full-gallery reads run this over every scanned row (~8k); unpack the
+        # row tuple and keep the loop allocation-free instead of building a
+        # dict per row for _album_track_key.
+        for release_id, album, artist, title, path, art, quality in rows:
+            card = grouped.get(release_id)
+            if card is None:
+                card = {
+                    "id": release_id,
+                    "members": set(),
+                    "artists": set(),
+                    "track_keys": set(),
+                    "cover_path": None,
+                    "cover_art_available": None,
+                    "best_quality": "",
+                }
+                grouped[release_id] = card
+            album = (album or "").strip()
             if album:
                 card["members"].add(album)
-            if row["artist"]:
-                card["artists"].add(row["artist"])
-            card["track_keys"].add(_album_track_key({
-                "title": row["title"],
-                "artist": row["artist"],
-            }))
-            path = row["path"] or ""
-            art = row["art_available"]
-            current = (not bool(card["cover_art_available"]), card["cover_path"] or "")
-            if card["cover_path"] is None or (not bool(art), path) < current:
+            if artist:
+                card["artists"].add(artist)
+            card["track_keys"].add((
+                (title or "").strip().casefold(),
+                (artist or "").strip().casefold(),
+            ))
+            path = path or ""
+            current_path = card["cover_path"]
+            if current_path is None or (
+                not bool(art),
+                path,
+            ) < (
+                not bool(card["cover_art_available"]),
+                current_path or "",
+            ):
                 card["cover_path"] = path
                 card["cover_art_available"] = art
-            quality = str(row["quality"] or "")
-            card["best_quality"] = max(card["best_quality"], quality)
+            quality = str(quality or "")
+            if quality > card["best_quality"]:
+                card["best_quality"] = quality
 
     def stamped_album_gallery(self, release_ids: Sequence[str] | None = None) -> list[dict]:
         """Build gallery rows from stamped release ids without loading SELECT *."""
@@ -202,7 +215,7 @@ class BrowseMixin:
         else:
             rows = self._conn.execute(
                 f"""SELECT release_id, album, artist, title, path, art_available, quality
-                   FROM scanned
+                   FROM scanned INDEXED BY idx_scanned_visible_release
                    WHERE status != 'unreadable' AND missing_since IS NULL
                      AND album IS NOT NULL
                      AND release_id IS NOT NULL
@@ -301,7 +314,7 @@ class BrowseMixin:
                       MAX(scanned_at) AS recent_at,
                       COUNT(DISTINCT artist) AS artist_count,
                       MIN(artist) AS first_artist
-               FROM scanned s
+               FROM scanned s INDEXED BY idx_scanned_visible_album
                WHERE album IS NOT NULL
                  AND status != 'unreadable' AND missing_since IS NULL
                  AND {visible_scanned_path_sql()}
@@ -336,7 +349,7 @@ class BrowseMixin:
         if not folded:
             return []
         rows = self._conn.execute(
-            f"""SELECT * FROM scanned
+            f"""SELECT {SCANNED_ROW_COLUMNS} FROM scanned
                WHERE status != 'unreadable' AND missing_since IS NULL
                  AND {visible_scanned_path_sql()}
                  AND fold_search(artist) = ?""",
@@ -355,7 +368,7 @@ class BrowseMixin:
         if not folded:
             return []
         rows = self._conn.execute(
-            f"""SELECT * FROM scanned
+            f"""SELECT {SCANNED_ROW_COLUMNS} FROM scanned
                WHERE status != 'unreadable' AND missing_since IS NULL
                  AND {visible_scanned_path_sql()}
                  AND credit_includes(album_artist, ?)""",
@@ -391,7 +404,7 @@ class BrowseMixin:
             )
             params.extend([f"{album} [%", folded_artist, artist])
         rows = self._conn.execute(
-            f"""SELECT * FROM scanned
+            f"""SELECT {SCANNED_ROW_COLUMNS} FROM scanned
                WHERE status != 'unreadable' AND missing_since IS NULL
                  AND {visible_scanned_path_sql()}
                  AND ({' OR '.join(clauses)})""",
@@ -403,7 +416,7 @@ class BrowseMixin:
         """Return readable rows already stamped with a grouped release id."""
         assert self._conn
         rows = self._conn.execute(
-            f"""SELECT * FROM scanned
+            f"""SELECT {SCANNED_ROW_COLUMNS} FROM scanned
                WHERE status != 'unreadable' AND missing_since IS NULL
                  AND {visible_scanned_path_sql()}
                  AND release_id = ?""",
@@ -419,7 +432,7 @@ class BrowseMixin:
             return []
         placeholders = ",".join("?" * len(titles))
         rows = self._conn.execute(
-            f"""SELECT * FROM scanned
+            f"""SELECT {SCANNED_ROW_COLUMNS} FROM scanned INDEXED BY idx_scanned_visible_album
                 WHERE status != 'unreadable' AND missing_since IS NULL
                   AND {visible_scanned_path_sql()}
                   AND album IN ({placeholders})""",
@@ -434,7 +447,7 @@ class BrowseMixin:
             f"""SELECT COUNT(*) AS album_rows,
                       SUM(CASE WHEN s.release_id IS NOT NULL THEN 1 ELSE 0 END) AS stamped,
                       SUM(CASE WHEN n.release_id IS NOT NULL THEN 1 ELSE 0 END) AS titled
-               FROM scanned s
+               FROM scanned s INDEXED BY idx_scanned_visible_release
                LEFT JOIN release_stamps n ON n.release_id = s.release_id
                WHERE s.status != 'unreadable' AND s.missing_since IS NULL
                  AND s.album IS NOT NULL
@@ -475,7 +488,7 @@ class BrowseMixin:
         assert self._conn
         if artist == "Various Artists":
             rows = self._conn.execute(
-                f"""SELECT * FROM scanned
+                f"""SELECT {SCANNED_ROW_COLUMNS} FROM scanned INDEXED BY idx_scanned_visible_album
                    WHERE album = ? AND status != 'unreadable'
                      AND missing_since IS NULL
                      AND {visible_scanned_path_sql()}""",
@@ -483,7 +496,7 @@ class BrowseMixin:
             ).fetchall()
         else:
             rows = self._conn.execute(
-                f"""SELECT * FROM scanned
+                f"""SELECT {SCANNED_ROW_COLUMNS} FROM scanned INDEXED BY idx_scanned_visible_album
                    WHERE artist = ? AND album = ? AND status != 'unreadable'
                      AND missing_since IS NULL
                      AND {visible_scanned_path_sql()}""",
@@ -541,7 +554,7 @@ class BrowseMixin:
                 add([
                     dict(row)
                     for row in self._conn.execute(
-                        f"""SELECT * FROM scanned
+                        f"""SELECT {SCANNED_ROW_COLUMNS} FROM scanned
                            WHERE status != 'unreadable' AND missing_since IS NULL
                              AND {visible_scanned_path_sql()}
                              AND fold_search(title) LIKE ?""",

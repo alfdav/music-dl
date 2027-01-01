@@ -104,9 +104,6 @@ function Build-Msi {
       build/pyinstaller/music-dl-server.spec
     Check-ExitCode "uv run pyinstaller"
 
-    $SidecarTarget = "src-tauri/binaries/music-dl-server-$TargetTriple.exe"
-    Move-Item -Force "src-tauri/binaries/music-dl-server.exe" $SidecarTarget
-
     bunx tauri build --target $TargetTriple --bundles msi --config src-tauri/tauri.ci.conf.json
     Check-ExitCode "bunx tauri build"
 

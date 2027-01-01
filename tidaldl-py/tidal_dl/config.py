@@ -9,17 +9,15 @@ Provides:
 import json
 import os
 import time
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from enum import Enum, auto
 from json import JSONDecodeError
 from pathlib import Path
 from threading import Event, Lock, RLock
-from typing import Any, Protocol, Self
+from typing import TYPE_CHECKING, Any, Protocol, Self, cast
 
 import certifi
 import requests
-import typer
-from rich.console import Console as RichConsole
 from tidalapi.exceptions import AuthenticationError, ObjectNotFound, StreamNotAvailable, TidalAPIError
 from tidalapi.media import Quality, VideoQuality
 from tidalapi.session import Config as TidalConfig
@@ -46,7 +44,29 @@ from tidal_dl.model.cfg import DEFAULT_FORMAT_PLAYLIST, LEGACY_DEFAULT_FORMAT_PL
 from tidal_dl.model.cfg import Settings as ModelSettings
 from tidal_dl.model.cfg import Token as ModelToken
 
-_console = RichConsole()
+if TYPE_CHECKING:
+    from rich.console import Console as RichConsole
+
+
+class _LazyConsole:
+    """Build the rich Console on first attribute access.
+
+    rich/typer are only used for interactive login messages; importing them
+    eagerly costs ~35ms on every GUI server boot.
+    """
+
+    def __init__(self) -> None:
+        self._console: "RichConsole | None" = None
+
+    def __getattr__(self, name: str) -> Any:
+        if self._console is None:
+            from rich.console import Console as RichConsole
+
+            self._console = RichConsole()
+        return getattr(self._console, name)
+
+
+_console: "RichConsole" = cast(Any, _LazyConsole())
 
 # Login/session calls that may fail without leaving the app unusable.
 _SESSION_ERRORS = (
@@ -61,6 +81,9 @@ _SESSION_ERRORS = (
     TidalAPIError,
     AuthenticationError,
 )
+
+_WEB_CLIENT_ID = "4N3n6Q1x95LL5K7p"
+_FALLBACK_ERRORS = _SESSION_ERRORS + (ObjectNotFound, StreamNotAvailable)
 
 _singleton_lock = Lock()
 _token_fresh_lock = RLock()
@@ -596,7 +619,7 @@ class Tidal(BaseConfig[ModelToken]):
         if isinstance(stored, str) and stored:
             return stored
         if self.token_from_storage:
-            return "4N3n6Q1x95LL5K7p"
+            return _WEB_CLIENT_ID
         return "fX2JxdmntZWK0ixT"
 
     def _apply_preferred_api_key(self) -> bool:
@@ -1061,6 +1084,8 @@ class Tidal(BaseConfig[ModelToken]):
 
         # Try to auto-open the browser; fall back gracefully on headless systems.
         try:
+            import typer
+
             typer.launch(url)
             _console.print("[green]Browser opened.[/green] If it did not open, visit:")
         except (OSError, RuntimeError, NotImplementedError):
@@ -1210,6 +1235,87 @@ class Tidal(BaseConfig[ModelToken]):
             "Keeping configured quality."
         )
 
+    def lossless_fallback_stream(self, media: object) -> object | None:
+        """Fetch a stream through a Tidal Web client session.
+
+        The default OAuth client returns Hi-Res for Hi-Res tracks but lossy
+        HIGH AAC for CD-only tracks. Tidal binds playback capability to the
+        client that issued the access token, so mint a Web-client token with
+        the same refresh token and fetch FLAC 16/44.1 for every track.
+        Callers hold ``stream_lock`` and retry a lossy delivery here.
+        Findings: tidaldl-py/docs/tidal-oauth-quality.md.
+        """
+        if getattr(getattr(self.session, "config", None), "client_id", None) == _WEB_CLIENT_ID:
+            return None
+        if quality_name(getattr(self.session, "audio_quality", None)).upper() not in {
+            "LOSSLESS",
+            "HI_RES",
+            "HI_RES_LOSSLESS",
+        }:
+            return None
+        key_index = next(
+            (
+                index
+                for index, key in enumerate(_api.getItems())
+                if key.get("clientId") == _WEB_CLIENT_ID and key.get("valid") == "True"
+            ),
+            -1,
+        )
+        refresh_token = _nonempty_secret(getattr(self.session, "refresh_token", None))
+        if key_index < 0 or not refresh_token:
+            return None
+        with _token_fresh_lock:
+            return self._lossless_fallback_locked(media, key_index, refresh_token)
+
+    def _lossless_fallback_locked(self, media: object, key_index: int, refresh_token: str) -> object | None:
+        for attempt in (0, 1):
+            session = getattr(self, "_web_lossless_session", None)
+            expiry = getattr(session, "expiry_time", None) if session is not None else None
+            if isinstance(expiry, datetime) and expiry.tzinfo is None:
+                expiry = expiry.replace(tzinfo=UTC)
+            # shortcut: reuse the minted Web token until near expiry; mint again
+            # on refresh-token change, expiry, or a failed fetch.
+            reusable = (
+                session is not None
+                and getattr(self, "_web_lossless_refresh", None) == refresh_token
+                and isinstance(expiry, datetime)
+                and expiry > datetime.now(UTC) + timedelta(seconds=60)
+            )
+            if not reusable:
+                try:
+                    key = _api.getItem(key_index)
+                    session = self._new_session()
+                    session.config.client_id = key["clientId"]
+                    session.config.client_secret = key["clientSecret"]
+                    session.token_type = self.session.token_type
+                    session.access_token = self.session.access_token
+                    session.refresh_token = refresh_token
+                    if not session.token_refresh(refresh_token):
+                        return None
+                    if not session.load_oauth_session(
+                        session.token_type,
+                        session.access_token,
+                        session.refresh_token,
+                        session.expiry_time,
+                    ):
+                        return None
+                except _FALLBACK_ERRORS:
+                    return None
+                if _nonempty_secret(getattr(self.session, "refresh_token", None)) != refresh_token:
+                    return None
+                self._web_lossless_session = session
+                self._web_lossless_refresh = refresh_token
+            try:
+                session.audio_quality = self.session.audio_quality
+                return session.track(str(getattr(media, "id"))).get_stream()
+            except (ObjectNotFound, StreamNotAvailable):
+                return None
+            except _FALLBACK_ERRORS:
+                self._web_lossless_session = None
+                if not reusable or attempt == 1:
+                    return None
+        return None
+
     def logout(self) -> bool:
         """Remove the stored token and replace the current session.
 
@@ -1250,6 +1356,8 @@ class Tidal(BaseConfig[ModelToken]):
             self.api_cache.clear()
             self.session_max_quality = None
             self._hires_fallback_notice_emitted = False
+            self._web_lossless_session = None
+            self._web_lossless_refresh = None
             return True
 
 

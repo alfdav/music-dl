@@ -238,7 +238,7 @@ def never_played_card(db, now: int | None = None) -> dict | None:
     candidates = []
     for row in db._conn.execute(
         f"""SELECT artist, COUNT(*) AS tracks, COUNT(DISTINCT album) AS albums
-            FROM scanned
+            FROM scanned INDEXED BY idx_scanned_visible_artist_album
             WHERE artist IS NOT NULL AND artist != ''
               AND status != 'unreadable' AND missing_since IS NULL
               AND {visible_scanned_path_sql("path")}

@@ -5,6 +5,7 @@ Each test quotes the invariant it enforces and names the ADR it comes from.
 
 from __future__ import annotations
 
+import json
 import wave
 from pathlib import Path
 from types import SimpleNamespace
@@ -365,7 +366,7 @@ class TestAdr0006TwoTierLazyAudioDigest:
             monkeypatch.setattr(library_api, "library_db", lambda: db)
             writes = _spy_writes(db, monkeypatch)
 
-            albums = library_api.all_albums(q="", limit=None, offset=None)
+            albums = json.loads(library_api.all_albums(q="", limit=None, offset=None).body)
             tracks = library_api.library_search(q="Song", type="tracks", limit=20)
             album_hits = library_api.library_search(q="Album", type="albums", limit=20)
 

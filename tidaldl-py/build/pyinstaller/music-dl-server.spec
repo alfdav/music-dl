@@ -189,18 +189,18 @@ a = Analysis(
 
 pyz = PYZ(a.pure)
 
+# Onedir: no per-launch extraction to a temp dir (onefile cold start ~2s vs
+# ~0.5s onedir). UPX off: it slowed extraction and tripped AV heuristics.
 exe = EXE(
     pyz,
     a.scripts,
-    a.binaries,
-    a.datas,
     [],
+    exclude_binaries=True,
     name="music-dl-server",
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
-    upx=True,
-    upx_exclude=[],
+    upx=False,
     runtime_tmpdir=None,
     console=True,
     disable_windowed_traceback=False,
@@ -208,4 +208,13 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
+)
+
+coll = COLLECT(
+    exe,
+    a.binaries,
+    a.datas,
+    strip=False,
+    upx=False,
+    name="music-dl-server",
 )

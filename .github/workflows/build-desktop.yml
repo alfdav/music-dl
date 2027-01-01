@@ -79,29 +79,23 @@ jobs:
       - name: Build PyInstaller sidecar (Linux)
         if: runner.os == 'Linux'
         run: |
-          TARGET_TRIPLE=$(rustc --print host-tuple)
+          rm -rf src-tauri/binaries/music-dl-server
           .venv/bin/pyinstaller --clean \
             --distpath src-tauri/binaries \
             --workpath build/pyinstaller \
             --noconfirm \
             build/pyinstaller/music-dl-server.spec
-          mv src-tauri/binaries/music-dl-server \
-             src-tauri/binaries/music-dl-server-${TARGET_TRIPLE}
 
       - name: Build PyInstaller sidecar (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $TargetTriple = rustc --print host-tuple
+          Remove-Item -Recurse -Force "src-tauri/binaries/music-dl-server" -ErrorAction SilentlyContinue
           uv run pyinstaller --clean `
             --distpath src-tauri/binaries `
             --workpath build/pyinstaller `
             --noconfirm `
             build/pyinstaller/music-dl-server.spec
-          Move-Item `
-            -Path "src-tauri/binaries/music-dl-server.exe" `
-            -Destination "src-tauri/binaries/music-dl-server-$TargetTriple.exe" `
-            -Force
 
       - name: Test Rust desktop shell
         run: cargo test --manifest-path src-tauri/Cargo.toml --target ${{ matrix.target }}
@@ -116,7 +110,7 @@ jobs:
           $env:MUSIC_DL_CONFIG_DIR = Join-Path $env:RUNNER_TEMP "music-dl-config"
           New-Item -ItemType Directory -Force -Path $env:MUSIC_DL_CONFIG_DIR | Out-Null
           $MetadataPath = Join-Path $env:MUSIC_DL_CONFIG_DIR "daemon.json"
-          $Sidecar = Get-ChildItem "src-tauri/binaries/music-dl-server-*.exe" | Select-Object -First 1
+          $Sidecar = Get-Item "src-tauri/binaries/music-dl-server/music-dl-server.exe"
           $Process = Start-Process -FilePath $Sidecar.FullName -ArgumentList "8765" -PassThru
           try {
             $Ready = $false

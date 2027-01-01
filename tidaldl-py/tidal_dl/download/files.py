@@ -6,6 +6,7 @@ import secrets
 from collections.abc import Callable
 
 from tidal_dl.download._common import *
+from tidal_dl.helper.cache import TTLCache
 from tidal_dl.helper.path import resolve_library_relative
 
 
@@ -85,6 +86,9 @@ def safe_move_file(
     (copy_fn or safe_copy_file)(src_p, dst_p, verify=verify)
     src_p.unlink(missing_ok=True)
     return dst_p
+
+
+_COVER_BYTES_CACHE = TTLCache(ttl_sec=600, max_entries=64)
 
 
 class FileMixin:
@@ -199,12 +203,17 @@ class FileMixin:
         result = b""
 
         if url:
+            # Every track of an album embeds the same cover; fetch it once.
+            cached = _COVER_BYTES_CACHE.get(url)
+            if cached is not None:
+                return cached
             for attempt in range(3):
                 response = None
                 try:
                     response = requests.get(url, timeout=REQUESTS_TIMEOUT_SEC)
                     response.raise_for_status()
                     result = response.content
+                    _COVER_BYTES_CACHE.set(url, result)
                     break
                 except requests.RequestException:
                     if attempt < 2:

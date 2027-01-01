@@ -189,6 +189,12 @@ class CollectionMixin:
 
         # Get all items of the list.
         items = items_results_all(media, videos_include=video_download)
+        if isinstance(media, Album):
+            # Album.tracks()/items() attach the full parent Album to every
+            # track; skip the per-track with_album refetch in item validation.
+            for item in items:
+                if isinstance(item, Track) and getattr(item, "album", None) is not None:
+                    item._album_complete = True
 
         # Always output progress to stdout (no GUI)
         progress_stdout: bool = True

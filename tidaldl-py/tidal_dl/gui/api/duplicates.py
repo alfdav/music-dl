@@ -17,7 +17,7 @@ from fastapi import APIRouter, Body, HTTPException, Request
 from pydantic import BaseModel
 
 from tidal_dl.gui.api.upgrade import _tier_rank_for_quality
-from tidal_dl.gui.services.db import library_db
+from tidal_dl.gui.services.db import cached_db_read, library_db, library_revision
 from tidal_dl.gui.services.edition_advice import advice_for_posted, preview_group, score_group
 from tidal_dl.gui.services.edition_advice_policy import resolve_delete_paths
 from tidal_dl.helper.audio_digest import (
@@ -131,6 +131,8 @@ def _find_active_manifest() -> dict | None:
 
 def _is_recycle_path(path: str) -> bool:
     """True when ``#recycle`` is a directory component (NAS trash, any vendor)."""
+    if "#recycle" not in path.casefold():
+        return False
     return any(part.casefold() == "#recycle" for part in Path(path).parts[:-1])
 
 
@@ -777,31 +779,39 @@ def _preview_sync(request: Request | None = None) -> dict:
         raise HTTPException(status_code=409, detail="Cleanup already in progress")
 
     db = library_db()
-    # Preview is a UI read. Do not exists() the library (NAS timeout)
-    # and do not feed #recycle path-component rows into grouping.
-    # Cleanable count still follows PR 161 edition-safe law.
-    groups = _find_duplicate_groups(db, skip_recycle=True)
-    total_duplicates = _count_cleanable_duplicates(groups)
-    truncated = len(groups) > _PREVIEW_GROUP_LIMIT
-    shown = groups[:_PREVIEW_GROUP_LIMIT]
-    if _edition_advice_enabled():
-        for group in shown:
-            preview = preview_group(db, group)
-            group["edition_chip"] = preview["chip"]
-            for extra in group.get("duplicates") or []:
-                extra["edition_advice"] = preview["advice"][extra["path"]]
+    cache_key = f"duplicates-preview|{db.path}|{int(_edition_advice_enabled())}"
 
-    # Check if there's an active undo manifest (from this or a previous run)
-    active_manifest = _find_active_manifest()
+    def _build() -> dict:
+        # Preview is a UI read. Do not exists() the library (NAS timeout)
+        # and do not feed #recycle path-component rows into grouping.
+        # Cleanable count still follows PR 161 edition-safe law.
+        groups = _find_duplicate_groups(db, skip_recycle=True)
+        total_duplicates = _count_cleanable_duplicates(groups)
+        truncated = len(groups) > _PREVIEW_GROUP_LIMIT
+        shown = groups[:_PREVIEW_GROUP_LIMIT]
+        if _edition_advice_enabled():
+            for group in shown:
+                preview = preview_group(db, group)
+                group["edition_chip"] = preview["chip"]
+                for extra in group.get("duplicates") or []:
+                    extra["edition_advice"] = preview["advice"][extra["path"]]
+        return {
+            "stale_count": 0,
+            "groups": shown,
+            "total_groups": len(groups),
+            "total_duplicates": total_duplicates,
+            "truncated": truncated,
+        }
 
-    return {
-        "stale_count": 0,
-        "groups": shown,
-        "total_groups": len(groups),
-        "total_duplicates": total_duplicates,
-        "truncated": truncated,
-        "undo_available": active_manifest is not None,
-    }
+    payload = dict(
+        cached_db_read(
+            cache_key,
+            lambda: library_revision(db, "rev_scanned", "rev_edition_advice"),
+            _build,
+        )
+    )
+    payload["undo_available"] = _find_active_manifest() is not None
+    return payload
 
 
 @router.get("/duplicates/preview")

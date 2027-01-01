@@ -94,29 +94,23 @@ jobs:
       - name: Build PyInstaller sidecar (Linux)
         if: runner.os == 'Linux'
         run: |
-          TARGET_TRIPLE=$(rustc --print host-tuple)
+          rm -rf src-tauri/binaries/music-dl-server
           .venv/bin/pyinstaller --clean \
             --distpath src-tauri/binaries \
             --workpath build/pyinstaller \
             --noconfirm \
             build/pyinstaller/music-dl-server.spec
-          mv src-tauri/binaries/music-dl-server \
-             src-tauri/binaries/music-dl-server-${TARGET_TRIPLE}
 
       - name: Build PyInstaller sidecar (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $TargetTriple = rustc --print host-tuple
+          Remove-Item -Recurse -Force "src-tauri/binaries/music-dl-server" -ErrorAction SilentlyContinue
           uv run pyinstaller --clean `
             --distpath src-tauri/binaries `
             --workpath build/pyinstaller `
             --noconfirm `
             build/pyinstaller/music-dl-server.spec
-          Move-Item `
-            -Path "src-tauri/binaries/music-dl-server.exe" `
-            -Destination "src-tauri/binaries/music-dl-server-$TargetTriple.exe" `
-            -Force
 
       - name: Install Tauri dependencies
         run: bun install

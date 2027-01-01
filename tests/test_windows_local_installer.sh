@@ -31,7 +31,7 @@ assert_contains "$script_contents" "remote set-url origin" "Windows source insta
 assert_contains "$script_contents" "uv sync --extra build" "Windows source installer syncs build dependencies with uv"
 assert_contains "$script_contents" "bun install" "Windows source installer uses Bun"
 assert_contains "$script_contents" "uv run pyinstaller --clean" "Windows source installer builds the Python sidecar"
-assert_contains "$script_contents" 'music-dl-server-$TargetTriple.exe' "Windows source installer renames sidecar for Tauri"
+assert_contains "$script_contents" "build/pyinstaller/music-dl-server.spec" "Windows source installer builds the onedir sidecar bundle"
 assert_contains "$script_contents" "bunx tauri build --target" "Windows source installer builds Tauri MSI"
 assert_contains "$script_contents" "src-tauri/tauri.ci.conf.json" "Windows source installer uses CI config override"
 assert_contains "$script_contents" "msiexec.exe" "Windows source installer starts the MSI installer"

@@ -26,6 +26,17 @@ def ffprobe_executable(path_binary_ffmpeg: str | None) -> str:
 
 def audio_stream_duration_seconds(path: pathlib.Path, path_binary_ffmpeg: str | None = None) -> float | None:
     """Duration of the first audio stream. Cover art is a different stream."""
+    # Mutagen reads the container header in-process (~0.1ms) instead of
+    # spawning ffprobe (~30ms) on every downloaded track.
+    try:
+        from mutagen import File as MutagenFile
+
+        info = getattr(MutagenFile(str(path)), "info", None)
+        length = getattr(info, "length", None)
+        if length:
+            return float(length)
+    except Exception:  # noqa: BLE001 — fall back to ffprobe for unknown containers
+        pass
     try:
         proc = subprocess.run(
             [

@@ -2,10 +2,14 @@
 from __future__ import annotations
 
 import logging
+import sqlite3
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
+from typing import TypeVar
 
+from tidal_dl.helper.cache import TTLCache
 from tidal_dl.helper.library_db import LibraryDB
 from tidal_dl.helper.path import path_config_base
 
@@ -15,6 +19,109 @@ _local = threading.local()
 _generation = 0
 _lock = threading.Lock()
 _DB_MAX_AGE = 300
+_VERSION_CONNS: dict[str, tuple[int, sqlite3.Connection]] = {}
+_VERSION_LOCK = threading.Lock()
+_VERSION_GENERATION = 0
+
+T = TypeVar("T")
+_ENDPOINT_CACHE = TTLCache(ttl_sec=300, max_entries=64)
+
+
+def endpoint_cache_get(cache_key: str, version: str | None):
+    """Return a cached endpoint value when the version token still matches."""
+    if version is None:
+        return None
+    cached = _ENDPOINT_CACHE.get(cache_key)
+    if cached is not None and cached[0] == version:
+        return cached[1]
+    return None
+
+
+def endpoint_cache_set(cache_key: str, version: str | None, value) -> None:
+    if version is not None:
+        _ENDPOINT_CACHE.set(cache_key, (version, value))
+
+
+def cached_db_read(cache_key: str, version_fn: Callable[[], str | None], build: Callable[[], T]) -> T:
+    """Cache a pure-DB read keyed on a version token; skip caching mid-write."""
+    version = version_fn()
+    cached = endpoint_cache_get(cache_key, version)
+    if cached is not None:
+        return cached
+    payload = build()
+    post_version = version_fn()
+    if version is not None and post_version == version:
+        _ENDPOINT_CACHE.set(cache_key, (version, payload))
+    return payload
+
+
+def _close_version_conns() -> None:
+    global _VERSION_GENERATION
+    with _VERSION_LOCK:
+        for _, conn in _VERSION_CONNS.values():
+            try:
+                conn.close()
+            except sqlite3.Error:
+                pass
+        _VERSION_CONNS.clear()
+        _VERSION_GENERATION += 1
+
+
+def library_revision(db: LibraryDB, *keys: str) -> str | None:
+    """Revision token for the named ``library_meta`` counters, or None.
+
+    The counters are bumped by triggers only when their tables change, so a
+    cached view keyed on them survives unrelated commits (play events). The
+    file inode is part of the token so a recreated DB file never matches.
+    """
+    try:
+        ino = Path(db.path).stat().st_ino
+    except OSError:
+        return None
+    try:
+        values = db.get_metas(keys)
+    except (sqlite3.Error, AttributeError):
+        return None
+    return f"{ino}|" + "|".join(values.get(key, "0") for key in keys)
+
+
+def library_data_version(db: LibraryDB) -> str | None:
+    """SQLite data_version for the library file, or None if unavailable.
+
+    Read from a dedicated reader connection: data_version moves on every commit
+    from any other connection (scan, download, play event, grouping decision,
+    including writes on library_db()'s own handle), so endpoint caches keyed on
+    it cannot serve stale rows.
+    """
+    path = Path(db.path)
+    try:
+        ino = path.stat().st_ino
+    except OSError:
+        return None
+    key = str(path)
+    with _VERSION_LOCK:
+        entry = _VERSION_CONNS.get(key)
+        if entry is not None and entry[0] != ino:
+            try:
+                entry[1].close()
+            except sqlite3.Error:
+                pass
+            entry = None
+        if entry is None:
+            try:
+                # Shared reader connection: requests run on different worker
+                # threads; every use holds _VERSION_LOCK.
+                conn = sqlite3.connect(path, check_same_thread=False)
+            except sqlite3.Error:
+                return None
+            _VERSION_CONNS[key] = (ino, conn)
+        else:
+            conn = entry[1]
+        try:
+            data_version = int(conn.execute("PRAGMA data_version").fetchone()[0])
+        except sqlite3.Error:
+            return None
+        return f"{ino}|{_VERSION_GENERATION}|{data_version}"
 
 
 def _close_thread_db() -> None:
@@ -33,8 +140,16 @@ def invalidate_library_db() -> None:
     """Bump the shared DB generation so HTTP routes open fresh handles on next read."""
     global _generation
     _close_thread_db()
+    _close_version_conns()
     with _lock:
         _generation += 1
+    _ENDPOINT_CACHE.clear()
+    try:
+        from tidal_dl.gui.api.library import clear_cover_url_cache
+
+        clear_cover_url_cache()
+    except Exception:  # noqa: BLE001, S110
+        pass
 
 
 def shutdown_library_db() -> None:

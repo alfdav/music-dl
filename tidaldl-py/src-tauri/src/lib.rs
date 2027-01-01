@@ -4,10 +4,12 @@ use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use tauri::path::BaseDirectory;
 use tauri::Manager;
 use tauri_plugin_deep_link::DeepLinkExt;
 use tauri_plugin_shell::process::CommandChild;
@@ -22,6 +24,8 @@ const READY_STATUS: &str = "ready";
 const BROWSER_MODE: &str = "browser";
 const SIDECAR_MODE: &str = "tauri-sidecar";
 const HEALTH_PATH: &str = "/api/server/health";
+// Onedir PyInstaller bundle shipped as a Tauri resource (bundle.resources).
+const SIDECAR_RESOURCE_DIR: &str = "binaries/music-dl-server";
 const DEEP_LINK_SCHEME: &str = "music-dl";
 const POLL_INTERVAL: Duration = Duration::from_millis(200);
 const POLL_TIMEOUT: Duration = Duration::from_secs(30);
@@ -313,6 +317,18 @@ fn fill_random_bytes(buf: &mut [u8]) -> bool {
 }
 
 pub(crate) struct LaunchTarget(pub(crate) Mutex<Option<String>>);
+
+// Boot starts the sidecar before the window is built, so the first navigation
+// can arrive before `main` exists. BootNav makes exactly one initial
+// navigation happen (thread or setup, whichever finds the window first).
+#[derive(Default)]
+pub(crate) struct BootNav(pub(crate) Mutex<bool>);
+
+#[derive(Default)]
+pub(crate) struct PendingBootError(pub(crate) Mutex<Option<String>>);
+
+#[derive(Default)]
+pub(crate) struct BootPageReady(pub(crate) AtomicBool);
 
 fn parse_health_url(url: &str) -> Result<HealthEndpoint, String> {
     let rest = url
@@ -649,12 +665,6 @@ fn sidecar_base_url(handle: &tauri::AppHandle) -> Option<String> {
     base_url
 }
 
-fn take_launch_view(handle: &tauri::AppHandle) -> Option<String> {
-    let target = handle.try_state::<LaunchTarget>()?;
-    let view = target.0.lock().ok()?.take();
-    view
-}
-
 fn set_launch_view(handle: &tauri::AppHandle, view: String) {
     if let Some(target) = handle.try_state::<LaunchTarget>() {
         if let Ok(mut guard) = target.0.lock() {
@@ -688,15 +698,25 @@ where
     }
 }
 
+fn sidecar_server_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    let relative = format!(
+        "{SIDECAR_RESOURCE_DIR}/music-dl-server{}",
+        std::env::consts::EXE_SUFFIX
+    );
+    app.path()
+        .resolve(relative, BaseDirectory::Resource)
+        .map_err(|e| format!("Failed to resolve sidecar path: {e}"))
+}
+
 fn spawn_sidecar(app: &tauri::AppHandle) -> Result<CommandChild, String> {
     let secret = app
         .try_state::<UiSecret>()
         .map(|state| state.0.clone())
         .unwrap_or_else(generate_ui_secret);
+    let server_path = sidecar_server_path(app)?;
     let sidecar_cmd = app
         .shell()
-        .sidecar("music-dl-server")
-        .map_err(|e| e.to_string())?
+        .command(server_path)
         .env("MUSIC_DL_UI_SECRET", secret)
         .env("MUSIC_DL_PARENT_PID", std::process::id().to_string());
     let (_rx, child) = sidecar_cmd
@@ -981,10 +1001,11 @@ fn process_command_line(pid: u32) -> Option<String> {
 }
 
 #[cfg(not(windows))]
-fn own_executable_dir() -> Option<String> {
-    std::env::current_exe()
+fn own_server_dir(app: &tauri::AppHandle) -> Option<String> {
+    app.path()
+        .resolve(SIDECAR_RESOURCE_DIR, BaseDirectory::Resource)
         .ok()
-        .and_then(|path| path.parent().map(|dir| dir.to_string_lossy().into_owned()))
+        .map(|dir| dir.to_string_lossy().into_owned())
 }
 
 // daemon.json and /health must not contradict each other about the version. A
@@ -997,7 +1018,7 @@ fn recorded_versions_consistent(file_version: Option<&str>, live_version: Option
     }
 }
 
-fn verified_stale_sidecar(meta: &DaemonMetadata) -> bool {
+fn verified_stale_sidecar(meta: &DaemonMetadata, app: &tauri::AppHandle) -> bool {
     let Ok(endpoint) = parse_health_url(&meta.health_url) else {
         return false;
     };
@@ -1013,12 +1034,13 @@ fn verified_stale_sidecar(meta: &DaemonMetadata) -> bool {
 
     #[cfg(windows)]
     {
+        let _ = app;
         return true;
     }
 
     #[cfg(not(windows))]
     {
-        let Some(own_dir) = own_executable_dir() else {
+        let Some(own_dir) = own_server_dir(app) else {
             return false;
         };
         let Some(command) = process_command_line(meta.pid) else {
@@ -1057,20 +1079,62 @@ fn wait_for_health_to_stop(health_url: &str) -> bool {
     !health_answers(health_url)
 }
 
+fn apply_loading_error(window: &tauri::WebviewWindow, message: &str) {
+    let script = format!(
+        "(function(){{var s=document.getElementById('spinner');var e=document.getElementById('error');if(s)s.style.display='none';if(e){{e.style.display='block';e.textContent={};}}}})();",
+        serde_json::to_string(message).unwrap_or_else(|_| {
+            "\"Server failed to start. Please restart the app.\"".to_string()
+        })
+    );
+    let _ = window.eval(&script);
+}
+
 fn show_loading_error(handle: &tauri::AppHandle, message: &str) {
+    if let Some(pending) = handle.try_state::<PendingBootError>() {
+        if let Ok(mut guard) = pending.0.lock() {
+            let ready = handle
+                .try_state::<BootPageReady>()
+                .is_some_and(|state| state.0.load(Ordering::SeqCst));
+            if ready {
+                if let Some(window) = handle.get_webview_window("main") {
+                    apply_loading_error(&window, message);
+                }
+            } else {
+                *guard = Some(message.to_string());
+            }
+            return;
+        }
+    }
     if let Some(window) = handle.get_webview_window("main") {
-        let script = format!(
-            "{}{}{}",
-            "document.getElementById('spinner').style.display='none';",
-            "document.getElementById('error').style.display='block';",
-            format!(
-                "document.getElementById('error').textContent={};",
-                serde_json::to_string(message).unwrap_or_else(|_| {
-                    "\"Server failed to start. Please restart the app.\"".to_string()
-                })
-            )
-        );
-        let _ = window.eval(&script);
+        apply_loading_error(&window, message);
+    }
+}
+
+fn navigate_initial(handle: &tauri::AppHandle, base_url: &str) {
+    let Some(nav) = handle.try_state::<BootNav>() else {
+        return;
+    };
+    let Ok(mut state) = nav.0.lock() else {
+        return;
+    };
+    if *state {
+        return;
+    }
+    let Some(window) = handle.get_webview_window("main") else {
+        return;
+    };
+    let Some(target) = handle.try_state::<LaunchTarget>() else {
+        return;
+    };
+    let Ok(mut target_guard) = target.0.lock() else {
+        return;
+    };
+    let url = navigation_url(base_url, target_guard.as_deref());
+    if let Ok(parsed) = tauri::Url::parse(&url) {
+        if window.navigate(parsed).is_ok() {
+            target_guard.take();
+            *state = true;
+        }
     }
 }
 
@@ -1084,7 +1148,7 @@ fn launch_initial_sidecar(handle: tauri::AppHandle) {
                         .version
                         .as_deref()
                         .is_some_and(|version| versions_equal(version, own_version))
-                    && verified_stale_sidecar(&meta);
+                    && verified_stale_sidecar(&meta, &handle);
                 match decide_attach(meta.version.as_deref(), own_version, &meta.mode, verified) {
                     AttachDecision::Attach => {
                         match adopted_from_metadata(meta) {
@@ -1101,8 +1165,7 @@ fn launch_initial_sidecar(handle: tauri::AppHandle) {
                                 });
                                 match adopted {
                                     Some(Ok(())) => {
-                                        let view = take_launch_view(&handle);
-                                        navigate_to_view(&handle, &base_url, view.as_deref());
+                                        navigate_initial(&handle, &base_url);
                                     }
                                     Some(Err(err)) => {
                                         eprintln!("music-dl: not adopting running server: {err}");
@@ -1199,8 +1262,7 @@ fn launch_initial_sidecar(handle: tauri::AppHandle) {
                 );
                 match committed {
                     Ok(()) => {
-                        let view = take_launch_view(&handle);
-                        navigate_to_view(&handle, &base_url, view.as_deref());
+                        navigate_initial(&handle, &base_url);
                     }
                     Err(err) => {
                         // A stop/restart cancelled the spawn; that path owns
@@ -1388,6 +1450,9 @@ pub fn run() {
 
             app.manage(Sidecar(Mutex::new(SidecarState::default())));
             app.manage(LaunchTarget(Mutex::new(None)));
+            app.manage(BootNav::default());
+            app.manage(PendingBootError::default());
+            app.manage(BootPageReady::default());
             app.manage(UiSecret(generate_ui_secret()));
 
             #[cfg(any(target_os = "linux", all(debug_assertions, windows)))]
@@ -1406,7 +1471,32 @@ pub fn run() {
                 }
             });
 
+            // Spawn the sidecar before building the window so Python boot
+            // overlaps WebKit/window init (~0.3s). The window config has
+            // create=false; navigate_initial picks whichever side is ready last.
             launch_initial_sidecar(app.handle().clone());
+
+            if let Some(window_config) = app.config().app.windows.first() {
+                tauri::WebviewWindowBuilder::from_config(app.handle(), window_config)?
+                    .on_page_load(|window, payload| {
+                        if payload.event() == tauri::webview::PageLoadEvent::Finished {
+                            if let Some(ready) = window.try_state::<BootPageReady>() {
+                                ready.0.store(true, Ordering::SeqCst);
+                            }
+                            let pending = window
+                                .try_state::<PendingBootError>()
+                                .and_then(|pending| pending.0.lock().ok().and_then(|mut guard| guard.take()));
+                            if let Some(message) = pending {
+                                apply_loading_error(&window, &message);
+                            }
+                        }
+                    })
+                    .build()?;
+            }
+
+            if let Some(base_url) = sidecar_base_url(app.handle()) {
+                navigate_initial(app.handle(), &base_url);
+            }
 
             // Spawn background update check (non-blocking, release only)
             updater::spawn_update_check(app.handle());
@@ -1825,27 +1915,27 @@ mod tests {
     }
 
     #[test]
-    fn bundle_server_command_accepts_macos_bundle_path() {
-        let own_dir = "/Applications/music-dl.app/Contents/MacOS";
+    fn bundle_server_command_accepts_macos_resource_bundle_path() {
+        let own_dir = "/Applications/music-dl.app/Contents/Resources/binaries/music-dl-server";
         assert!(is_own_bundle_server_command(
-            "/Applications/music-dl.app/Contents/MacOS/music-dl-server",
+            "/Applications/music-dl.app/Contents/Resources/binaries/music-dl-server/music-dl-server",
             own_dir
         ));
         assert!(is_own_bundle_server_command(
-            "  /Applications/music-dl.app/Contents/MacOS/music-dl-server --port 9000\n",
+            "  /Applications/music-dl.app/Contents/Resources/binaries/music-dl-server/music-dl-server --port 9000\n",
             own_dir
         ));
     }
 
     #[test]
     fn bundle_server_command_rejects_lookalikes() {
-        let own_dir = "/Applications/music-dl.app/Contents/MacOS";
+        let own_dir = "/Applications/music-dl.app/Contents/Resources/binaries/music-dl-server";
         assert!(!is_own_bundle_server_command(
             "/tmp/evil/music-dl-server",
             own_dir
         ));
         assert!(!is_own_bundle_server_command(
-            "/Applications/music-dl.app/Contents/MacOS/music-dl-server-old",
+            "/Applications/music-dl.app/Contents/Resources/binaries/music-dl-server/music-dl-server-old",
             own_dir
         ));
         assert!(!is_own_bundle_server_command(

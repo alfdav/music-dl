@@ -1,7 +1,21 @@
 """Download segments helpers."""
 
+import threading
+
 from tidal_dl.download._common import *
 from tidal_dl.helper.local_log import record_stream_failure
+
+_SEGMENT_SESSIONS = threading.local()
+
+
+def _segment_session() -> requests.Session:
+    """Per-worker session so CDN TLS connections survive across tracks."""
+    session = getattr(_SEGMENT_SESSIONS, "session", None)
+    if session is None:
+        session = requests.Session()
+        session.mount("https://", HTTPAdapter(max_retries=Retry(total=5, backoff_factor=1)))
+        _SEGMENT_SESSIONS.session = session
+    return session
 
 
 class SegmentMixin:
@@ -41,30 +55,15 @@ class SegmentMixin:
         progress_total: float | None = None
         block_size: int | None = None
 
-        # Compute total iterations for progress
+        # Compute total iterations for progress. A single URL has no known size
+        # yet; _download_segment sets the total from the GET content-length so
+        # the download needs no extra HEAD round trip.
         if urls_count > 1:
             progress_total = float(urls_count)
             block_size = None
         elif urls_count == 1:
-            r = None
-            try:
-                # Get file size and compute progress steps
-                r = requests.head(urls[0], timeout=REQUESTS_TIMEOUT_SEC)
-                r.raise_for_status()
-
-                total_size_in_bytes = int(r.headers.get("content-length", 0))
-                block_size = 1048576
-                if total_size_in_bytes > 0:
-                    progress_total = float(total_size_in_bytes) / float(block_size)
-                else:
-                    # Unknown size: an indeterminate task (total=None), never a
-                    # total=0 task, which rich considers finished before any download.
-                    progress_total = None
-            finally:
-                # Truthiness of a Response is `response.ok`, so a 4xx/5xx
-                # response would never be closed by `if r:`.
-                if r is not None:
-                    r.close()
+            block_size = 1048576
+            progress_total = None
         else:
             raise ValueError
 
@@ -269,44 +268,54 @@ class SegmentMixin:
             self.event_run.wait()
 
         # Retry download on failed segments, with an exponential delay between retries
-        with requests.Session() as s:
-            retries = Retry(total=5, backoff_factor=1)
+        s = _segment_session()
+        response = None
+        total_set = False
+        try:
+            # Create the request object with stream=True, so the content won't be loaded into memory at once.
+            response = s.get(url, stream=True, timeout=REQUESTS_TIMEOUT_SEC)
 
-            s.mount("https://", HTTPAdapter(max_retries=retries))
+            response.raise_for_status()
 
-            try:
-                # Create the request object with stream=True, so the content won't be loaded into memory at once.
-                r = s.get(url, stream=True, timeout=REQUESTS_TIMEOUT_SEC)
+            # Write the content to disk. If `chunk_size` is set to `None` the whole file will be written at once.
+            expected_size: int = int(response.headers.get("content-length", 0))
+            if expected_size > 0 and block_size:
+                self.progress.update(p_task, total=float(expected_size) / float(block_size))
+                total_set = True
+            with path_segment.open("wb") as f:
+                for data in response.iter_content(chunk_size=block_size):
+                    f.write(data)
+                    # Advance progress bar.
+                    self.progress.advance(p_task)
 
-                r.raise_for_status()
-
-                # Write the content to disk. If `chunk_size` is set to `None` the whole file will be written at once.
-                expected_size: int = int(r.headers.get("content-length", 0))
-                with path_segment.open("wb") as f:
-                    for data in r.iter_content(chunk_size=block_size):
-                        f.write(data)
-                        # Advance progress bar.
-                        self.progress.advance(p_task)
-
-                # Integrity check: compare actual bytes written to Content-Length.
-                if expected_size > 0 and path_segment.is_file():
-                    actual_size = path_segment.stat().st_size
-                    if actual_size != expected_size:
-                        path_segment.unlink(missing_ok=True)
-                        self.fn_logger.warning(
-                            f"Integrity check failed for '{path_segment.name}': "
-                            f"expected {expected_size} B, got {actual_size} B. Segment discarded."
-                        )
-                        result = False
-                    else:
-                        result = True
+            # Integrity check: compare actual bytes written to Content-Length.
+            if expected_size > 0 and path_segment.is_file():
+                actual_size = path_segment.stat().st_size
+                if actual_size != expected_size:
+                    path_segment.unlink(missing_ok=True)
+                    self.fn_logger.warning(
+                        f"Integrity check failed for '{path_segment.name}': "
+                        f"expected {expected_size} B, got {actual_size} B. Segment discarded."
+                    )
+                    result = False
                 else:
                     result = True
-            except Exception as exc:  # noqa: BLE001
-                response = getattr(exc, "response", None)
-                status = getattr(response, "status_code", None)
-                record_stream_failure("download", status, type(exc).__name__)
-                self.progress.advance(p_task)
+            else:
+                result = True
+        except Exception as exc:  # noqa: BLE001
+            exc_response = getattr(exc, "response", None)
+            status = getattr(exc_response, "status_code", None)
+            if exc_response is not None and exc_response is not response:
+                exc_response.close()
+            record_stream_failure("download", status, type(exc).__name__)
+            self.progress.advance(p_task)
+        finally:
+            if response is not None:
+                response.close()
+            if block_size and not total_set:
+                # Unknown length single-URL segment: finish the indeterminate
+                # task now that the attempt is over, or the caller's loop would spin.
+                self.progress.update(p_task, total=1, completed=1)
 
         return DownloadSegmentResult(
             result=result, url=url, path_segment=path_segment, id_segment=id_segment, error=None

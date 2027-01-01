@@ -235,7 +235,7 @@ class ScannedMixin:
         from tidal_dl.helper.library_scanner import path_has_skipped_scan_dir
 
         rows = self._conn.execute(
-            f"""SELECT * FROM scanned
+            f"""SELECT {SCANNED_ROW_COLUMNS} FROM scanned
                WHERE {self._INCOMPLETE_IDENTITY_SQL}
                ORDER BY path ASC"""
         ).fetchall()
@@ -288,7 +288,7 @@ class ScannedMixin:
 
         missing_sql = "" if include_missing else "AND missing_since IS NULL"
         rows = self._conn.execute(
-            f"""SELECT * FROM scanned
+            f"""SELECT {SCANNED_ROW_COLUMNS} FROM scanned
                 WHERE isrc = ? AND status != 'unreadable'
                   {missing_sql}
                   AND {visible_scanned_path_sql()}
@@ -380,7 +380,7 @@ class ScannedMixin:
         from tidal_dl.helper.library_scanner import visible_scanned_path_sql
 
         rows = self._conn.execute(
-            f"SELECT * FROM scanned WHERE status != 'unreadable' "
+            f"SELECT {SCANNED_ROW_COLUMNS} FROM scanned WHERE status != 'unreadable' "
             f"AND missing_since IS NULL AND {visible_scanned_path_sql()}"
         ).fetchall()
         return [dict(r) for r in rows]
@@ -443,13 +443,13 @@ class ScannedMixin:
             params,
         ).fetchone()[0]
 
-        index_name = (
-            "idx_scanned_visible_title_order"
-            if sort == "title"
-            else "idx_scanned_visible_artist_order"
-        )
+        index_name = {
+            "title": "idx_scanned_visible_title_order",
+            "recent": "idx_scanned_visible_scanned_at",
+            "plays": "idx_scanned_visible_play_count",
+        }.get(sort, "idx_scanned_visible_artist_order")
         rows = self._conn.execute(
-            f"SELECT * FROM scanned INDEXED BY {index_name} "
+            f"SELECT {SCANNED_ROW_COLUMNS} FROM scanned INDEXED BY {index_name} "
             f"WHERE {where} "
             f"ORDER BY {order} LIMIT ? OFFSET ?",
             params + [limit, offset],
@@ -1183,7 +1183,7 @@ class ScannedMixin:
     def missing_rows(self) -> list[dict]:
         assert self._conn
         rows = self._conn.execute(
-            "SELECT * FROM scanned WHERE missing_since IS NOT NULL ORDER BY path ASC"
+            f"SELECT {SCANNED_ROW_COLUMNS} FROM scanned WHERE missing_since IS NOT NULL ORDER BY path ASC"
         ).fetchall()
         return [dict(row) for row in rows]
 
