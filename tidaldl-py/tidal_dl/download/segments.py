@@ -279,7 +279,7 @@ class SegmentMixin:
 
             # Write the content to disk. If `chunk_size` is set to `None` the whole file will be written at once.
             expected_size: int = int(response.headers.get("content-length", 0))
-            if expected_size > 0 and block_size and not total_set:
+            if expected_size > 0 and block_size:
                 self.progress.update(p_task, total=float(expected_size) / float(block_size))
                 total_set = True
             with path_segment.open("wb") as f:
@@ -310,9 +310,9 @@ class SegmentMixin:
         finally:
             if response is not None:
                 response.close()
-            if not total_set:
-                # Unknown length: finish the indeterminate task now that the
-                # segment attempt is over, or the caller's loop would spin.
+            if block_size and not total_set:
+                # Unknown length single-URL segment: finish the indeterminate
+                # task now that the attempt is over, or the caller's loop would spin.
                 self.progress.update(p_task, total=1, completed=1)
 
         return DownloadSegmentResult(
