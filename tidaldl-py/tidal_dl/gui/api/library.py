@@ -475,8 +475,10 @@ def all_albums(
         # The payload is already plain JSON; skip FastAPI's encoder walk.
         return JSONResponse(payload).body
 
+    version = version_fn()
     body = _gallery_body()
-    endpoint_cache_set(cache_key, version_fn(), body)
+    if version_fn() == version:
+        endpoint_cache_set(cache_key, version, body)
     return Response(content=body, media_type="application/json")
 
 
