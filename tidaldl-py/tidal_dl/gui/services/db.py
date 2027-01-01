@@ -5,8 +5,11 @@ import logging
 import sqlite3
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
+from typing import TypeVar
 
+from tidal_dl.helper.cache import TTLCache
 from tidal_dl.helper.library_db import LibraryDB
 from tidal_dl.helper.path import path_config_base
 
@@ -19,6 +22,23 @@ _DB_MAX_AGE = 300
 _VERSION_CONNS: dict[str, tuple[int, sqlite3.Connection]] = {}
 _VERSION_LOCK = threading.Lock()
 _VERSION_GENERATION = 0
+
+T = TypeVar("T")
+_ENDPOINT_CACHE = TTLCache(ttl_sec=300, max_entries=256)
+
+
+def cached_db_read(cache_key: str, version_fn: Callable[[], str | None], build: Callable[[], T]) -> T:
+    """Cache a pure-DB read keyed on a version token; skip caching mid-write."""
+    version = version_fn()
+    if version is not None:
+        cached = _ENDPOINT_CACHE.get(cache_key)
+        if cached is not None and cached[0] == version:
+            return cached[1]
+    payload = build()
+    post_version = version_fn()
+    if version is not None and post_version == version:
+        _ENDPOINT_CACHE.set(cache_key, (version, payload))
+    return payload
 
 
 def _close_version_conns() -> None:
@@ -108,28 +128,11 @@ def invalidate_library_db() -> None:
     _close_version_conns()
     with _lock:
         _generation += 1
+    _ENDPOINT_CACHE.clear()
     try:
-        from tidal_dl.gui.api.library import (
-            clear_artists_cache,
-            clear_cover_url_cache,
-            clear_gallery_cache,
-            clear_read_cache,
-            clear_recent_albums_cache,
-        )
+        from tidal_dl.gui.api.library import clear_cover_url_cache
 
         clear_cover_url_cache()
-        clear_gallery_cache()
-        clear_recent_albums_cache()
-        clear_artists_cache()
-        clear_read_cache()
-    except Exception:  # noqa: BLE001, S110
-        pass
-    try:
-        from tidal_dl.gui.api.duplicates import clear_preview_cache
-        from tidal_dl.gui.api.home import clear_home_cache
-
-        clear_preview_cache()
-        clear_home_cache()
     except Exception:  # noqa: BLE001, S110
         pass
 

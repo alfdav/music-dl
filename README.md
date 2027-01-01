@@ -441,7 +441,7 @@ bunx tauri build --bundles dmg
 
 The build process: PyInstaller compiles the Python backend into a standalone onedir sidecar bundle (no runtime extraction at launch) → Tauri wraps it with a native window and ships the bundle as a resource → outputs `.app`/`.dmg` (macOS), `.AppImage`/`.deb` (Linux), or `.msi` (Windows).
 
-For Windows local builds, build and rename the PyInstaller sidecar before running Tauri, then use the CI config override so Tauri does not run the default Unix `beforeBuildCommand`:
+For Windows local builds, build the PyInstaller sidecar before running Tauri, then use the CI config override so Tauri does not run the default Unix `beforeBuildCommand`:
 
 ```powershell
 cd tidaldl-py

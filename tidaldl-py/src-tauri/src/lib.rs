@@ -1132,14 +1132,11 @@ fn navigate_initial(handle: &tauri::AppHandle, base_url: &str) {
         return;
     };
     let view = take_launch_view(handle);
-    if window
-        .eval(&navigation_script_for_url(&navigation_url(
-            base_url,
-            view.as_deref(),
-        )))
-        .is_ok()
-    {
-        state.navigated = true;
+    let url = navigation_url(base_url, view.as_deref());
+    if let Ok(parsed) = tauri::Url::parse(&url) {
+        if window.navigate(parsed).is_ok() {
+            state.navigated = true;
+        }
     }
 }
 

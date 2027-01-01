@@ -6,25 +6,16 @@ import threading
 import time
 
 from fastapi import APIRouter, Query
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import Response
 from pydantic import BaseModel
 
-from tidal_dl.gui.services.db import library_data_version, library_db
-from tidal_dl.helper.cache import TTLCache
+from tidal_dl.gui.services.db import cached_db_read, library_data_version, library_db
 
 router = APIRouter()
 
 # Home tiles and insight cards are pure reads over the library DB plus today's
 # date; key both caches on the file's SQLite data_version so any commit (play
 # event, scan, download) busts them.
-_HOME_CACHE = TTLCache(ttl_sec=300, max_entries=16)
-_HOME_INSIGHTS_CACHE = TTLCache(ttl_sec=300, max_entries=16)
-
-
-def clear_home_cache() -> None:
-    _HOME_CACHE.clear()
-    _HOME_INSIGHTS_CACHE.clear()
-
 # First-call latency on /home is dominated by the NAS probe in
 # _scan_directories() (stat() on a cold-mounted remote volume). Cache the
 # boolean outcome for a short window so navigating away and back — or the
@@ -208,65 +199,60 @@ def recent_plays(limit: int = Query(50, ge=1, le=100)):
 def home_stats():
     """Return first-paint Home tiles. Skip NAS probes and unused extras."""
     db = library_db()
-    cache_key = f"{db.path}|{datetime.date.today()}"
-    version = library_data_version(db)
-    if version is not None:
-        cached = _HOME_CACHE.get(cache_key)
-        if cached is not None and cached[0] == version:
-            return cached[1]
-    stats = db.home_stats(extras=False)
-    # Do not Path.is_dir()/stat the music volume on first paint. Missing
-    # `false` would hide the offline banner; keep the field so existing
-    # clients still see a boolean, defaulting to reachable until extras.
-    stats["volume_available"] = True
+    cache_key = f"home|{db.path}|{datetime.date.today()}"
 
-    # Convert cover_path to cover_url for artist tiles.
-    from tidal_dl.gui.api.library import _local_cover_url
+    def _build() -> dict:
+        stats = db.home_stats(extras=False)
+        # Do not Path.is_dir()/stat() the music volume on first paint. Missing
+        # `false` would hide the offline banner; keep the field so existing
+        # clients still see a boolean, defaulting to reachable until extras.
+        stats["volume_available"] = True
 
-    def cover_url(path):
-        row = db.get(path) if path else None
-        return _local_cover_url(path, row.get("art_available") if row else None)
+        # Convert cover_path to cover_url for artist tiles.
+        from tidal_dl.gui.api.library import _local_cover_url
 
-    # Inject cached artist image URLs so frontend doesn't need a second fetch
-    def _inject_artist_image(artist_dict):
-        if not artist_dict or not artist_dict.get("name"):
-            return
-        cached = db.get_artist_image(artist_dict["name"])
-        if cached:  # truthy = real URL (not empty-string miss)
-            artist_dict["artist_image_url"] = cached
+        def cover_url(path):
+            row = db.get(path) if path else None
+            return _local_cover_url(path, row.get("art_available") if row else None)
 
-    def _decorate(section: dict) -> None:
-        """Convert cover paths to URLs, inject artist images, strip internals."""
-        if section.get("top_artist") and section["top_artist"].get("cover_path"):
-            section["top_artist"]["cover_url"] = cover_url(section["top_artist"]["cover_path"])
-        for a in section.get("top_artists", []):
-            if a.get("cover_path"):
-                a["cover_url"] = cover_url(a["cover_path"])
-        if section.get("most_replayed") and section["most_replayed"].get("cover_path"):
-            section["most_replayed"]["cover_url"] = cover_url(section["most_replayed"]["cover_path"])
-        for a in section.get("recent_albums", []):
-            if a.get("cover_path"):
-                a["cover_url"] = cover_url(a["cover_path"])
-        if section.get("top_artist"):
-            _inject_artist_image(section["top_artist"])
-        for a in section.get("top_artists", []):
-            _inject_artist_image(a)
-        if section.get("top_artist"):
-            section["top_artist"].pop("cover_path", None)
-        for a in section.get("top_artists", []):
-            a.pop("cover_path", None)
-        if section.get("most_replayed"):
-            section["most_replayed"].pop("cover_path", None)
-        for a in section.get("recent_albums", []):
-            a.pop("cover_path", None)
+        # Inject cached artist image URLs so frontend doesn't need a second fetch
+        def _inject_artist_image(artist_dict):
+            if not artist_dict or not artist_dict.get("name"):
+                return
+            cached = db.get_artist_image(artist_dict["name"])
+            if cached:  # truthy = real URL (not empty-string miss)
+                artist_dict["artist_image_url"] = cached
 
-    _decorate(stats)
-    _decorate(stats.get("this_week", {}))
+        def _decorate(section: dict) -> None:
+            """Convert cover paths to URLs, inject artist images, strip internals."""
+            if section.get("top_artist") and section["top_artist"].get("cover_path"):
+                section["top_artist"]["cover_url"] = cover_url(section["top_artist"]["cover_path"])
+            for a in section.get("top_artists", []):
+                if a.get("cover_path"):
+                    a["cover_url"] = cover_url(a["cover_path"])
+            if section.get("most_replayed") and section["most_replayed"].get("cover_path"):
+                section["most_replayed"]["cover_url"] = cover_url(section["most_replayed"]["cover_path"])
+            for a in section.get("recent_albums", []):
+                if a.get("cover_path"):
+                    a["cover_url"] = cover_url(a["cover_path"])
+            if section.get("top_artist"):
+                _inject_artist_image(section["top_artist"])
+            for a in section.get("top_artists", []):
+                _inject_artist_image(a)
+            if section.get("top_artist"):
+                section["top_artist"].pop("cover_path", None)
+            for a in section.get("top_artists", []):
+                a.pop("cover_path", None)
+            if section.get("most_replayed"):
+                section["most_replayed"].pop("cover_path", None)
+            for a in section.get("recent_albums", []):
+                a.pop("cover_path", None)
 
-    post_version = library_data_version(db)
-    if version is not None and post_version == version:
-        _HOME_CACHE.set(cache_key, (version, stats))
-    return stats
+        _decorate(stats)
+        _decorate(stats.get("this_week", {}))
+        return stats
+
+    return cached_db_read(cache_key, lambda: library_data_version(db), _build)
 
 
 @router.get("/home/insights")
@@ -275,17 +261,12 @@ def home_insights():
     from tidal_dl.helper.library_db.insights import insight_cards
 
     db = library_db()
-    cache_key = f"{db.path}|{datetime.date.today()}"
-    version = library_data_version(db)
-    if version is not None:
-        cached = _HOME_INSIGHTS_CACHE.get(cache_key)
-        if cached is not None and cached[0] == version:
-            return Response(content=cached[1], media_type="application/json")
-    response = JSONResponse({"cards": insight_cards(db)})
-    post_version = library_data_version(db)
-    if version is not None and post_version == version:
-        _HOME_INSIGHTS_CACHE.set(cache_key, (version, response.body))
-    return response
+    cache_key = f"home-insights|{db.path}|{datetime.date.today()}"
+    return cached_db_read(
+        cache_key,
+        lambda: library_data_version(db),
+        lambda: {"cards": insight_cards(db)},
+    )
 
 
 @router.get("/home/artist-image")

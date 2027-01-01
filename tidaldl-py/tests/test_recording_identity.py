@@ -15,6 +15,7 @@ from threading import Event
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
+import pytest
 from mutagen.flac import FLAC
 from tidalapi.media import Track
 
@@ -195,7 +196,7 @@ def test_collapse_keeps_unicode_nfc_dest_with_nfd_listing(tmp_path):
     _flac(album / unicodedata.normalize("NFD", "Meine Tränen.flac"))
     dest = album / unicodedata.normalize("NFC", "Meine Tränen.flac")
     if not dest.exists():
-        return
+        pytest.skip("filesystem keeps NFC and NFD names distinct")
 
     db = _open_db(tmp_path)
     trashed: list[str] = []

@@ -9,7 +9,7 @@ Provides:
 import json
 import os
 import time
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from enum import Enum, auto
 from json import JSONDecodeError
 from pathlib import Path
@@ -81,6 +81,9 @@ _SESSION_ERRORS = (
     TidalAPIError,
     AuthenticationError,
 )
+
+_WEB_CLIENT_ID = "4N3n6Q1x95LL5K7p"
+_FALLBACK_ERRORS = _SESSION_ERRORS + (ObjectNotFound, StreamNotAvailable)
 
 _singleton_lock = Lock()
 _token_fresh_lock = RLock()
@@ -616,7 +619,7 @@ class Tidal(BaseConfig[ModelToken]):
         if isinstance(stored, str) and stored:
             return stored
         if self.token_from_storage:
-            return "4N3n6Q1x95LL5K7p"
+            return _WEB_CLIENT_ID
         return "fX2JxdmntZWK0ixT"
 
     def _apply_preferred_api_key(self) -> bool:
@@ -1236,7 +1239,7 @@ class Tidal(BaseConfig[ModelToken]):
         Callers hold ``stream_lock`` and retry a lossy delivery here.
         Findings: tidaldl-py/docs/tidal-oauth-quality.md.
         """
-        if getattr(getattr(self.session, "config", None), "client_id", None) == "4N3n6Q1x95LL5K7p":
+        if getattr(getattr(self.session, "config", None), "client_id", None) == _WEB_CLIENT_ID:
             return None
         if quality_name(getattr(self.session, "audio_quality", None)).upper() not in {
             "LOSSLESS",
@@ -1248,74 +1251,58 @@ class Tidal(BaseConfig[ModelToken]):
             (
                 index
                 for index, key in enumerate(_api.getItems())
-                if key.get("clientId") == "4N3n6Q1x95LL5K7p" and key.get("valid") == "True"
+                if key.get("clientId") == _WEB_CLIENT_ID and key.get("valid") == "True"
             ),
             -1,
         )
         refresh_token = _nonempty_secret(getattr(self.session, "refresh_token", None))
         if key_index < 0 or not refresh_token:
             return None
-        session = getattr(self, "_web_lossless_session", None)
-        expiry = getattr(session, "expiry_time", None) if session is not None else None
-        if isinstance(expiry, datetime) and expiry.tzinfo is None:
-            expiry = expiry.replace(tzinfo=UTC)
-        # shortcut: reuse the minted Web token until expiry; mint again on
-        # refresh-token change, expiry, or a failed fetch.
-        if (
-            session is not None
-            and getattr(self, "_web_lossless_refresh", None) == refresh_token
-            and isinstance(expiry, datetime)
-            and expiry > datetime.now(UTC)
-        ):
-            pass
-        else:
+        for attempt in (0, 1):
+            session = getattr(self, "_web_lossless_session", None)
+            expiry = getattr(session, "expiry_time", None) if session is not None else None
+            if isinstance(expiry, datetime) and expiry.tzinfo is None:
+                expiry = expiry.replace(tzinfo=UTC)
+            # shortcut: reuse the minted Web token until near expiry; mint again
+            # on refresh-token change, expiry, or a failed fetch.
+            reusable = (
+                session is not None
+                and getattr(self, "_web_lossless_refresh", None) == refresh_token
+                and isinstance(expiry, datetime)
+                and expiry > datetime.now(UTC) + timedelta(seconds=60)
+            )
+            if not reusable:
+                try:
+                    key = _api.getItem(key_index)
+                    session = self._new_session()
+                    session.config.client_id = key["clientId"]
+                    session.config.client_secret = key["clientSecret"]
+                    session.token_type = self.session.token_type
+                    session.access_token = self.session.access_token
+                    session.refresh_token = refresh_token
+                    if not session.token_refresh(refresh_token):
+                        return None
+                    if not session.load_oauth_session(
+                        session.token_type,
+                        session.access_token,
+                        session.refresh_token,
+                        session.expiry_time,
+                    ):
+                        return None
+                except _FALLBACK_ERRORS:
+                    return None
+                self._web_lossless_session = session
+                self._web_lossless_refresh = refresh_token
             try:
-                key = _api.getItem(key_index)
-                session = self._new_session()
-                session.config.client_id = key["clientId"]
-                session.config.client_secret = key["clientSecret"]
-                session.token_type = self.session.token_type
-                session.access_token = self.session.access_token
-                session.refresh_token = refresh_token
-                if not session.token_refresh(refresh_token):
-                    return None
-                if not session.load_oauth_session(
-                    session.token_type,
-                    session.access_token,
-                    session.refresh_token,
-                    session.expiry_time,
-                ):
-                    return None
-            except (
-                OSError,
-                TypeError,
-                ValueError,
-                AttributeError,
-                requests.RequestException,
-                TidalAPIError,
-                AuthenticationError,
-                ObjectNotFound,
-                StreamNotAvailable,
-            ):
+                session.audio_quality = self.session.audio_quality
+                return session.track(str(getattr(media, "id"))).get_stream()
+            except (ObjectNotFound, StreamNotAvailable):
                 return None
-            self._web_lossless_session = session
-            self._web_lossless_refresh = refresh_token
-        try:
-            session.audio_quality = self.session.audio_quality
-            return session.track(str(getattr(media, "id"))).get_stream()
-        except (
-            OSError,
-            TypeError,
-            ValueError,
-            AttributeError,
-            requests.RequestException,
-            TidalAPIError,
-            AuthenticationError,
-            ObjectNotFound,
-            StreamNotAvailable,
-        ):
-            self._web_lossless_session = None
-            return None
+            except _FALLBACK_ERRORS:
+                self._web_lossless_session = None
+                if attempt == 1:
+                    return None
+        return None
 
     def logout(self) -> bool:
         """Remove the stored token and replace the current session.
