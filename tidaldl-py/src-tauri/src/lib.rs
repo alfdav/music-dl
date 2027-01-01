@@ -665,12 +665,6 @@ fn sidecar_base_url(handle: &tauri::AppHandle) -> Option<String> {
     base_url
 }
 
-fn take_launch_view(handle: &tauri::AppHandle) -> Option<String> {
-    let target = handle.try_state::<LaunchTarget>()?;
-    let view = target.0.lock().ok()?.take();
-    view
-}
-
 fn set_launch_view(handle: &tauri::AppHandle, view: String) {
     if let Some(target) = handle.try_state::<LaunchTarget>() {
         if let Ok(mut guard) = target.0.lock() {
@@ -1087,7 +1081,7 @@ fn wait_for_health_to_stop(health_url: &str) -> bool {
 
 fn apply_loading_error(window: &tauri::WebviewWindow, message: &str) {
     let script = format!(
-        "(function(){{var msg={};var tries=0;function apply(){{var s=document.getElementById('spinner');var e=document.getElementById('error');if(!s||!e){{if(++tries<100)setTimeout(apply,50);return;}}s.style.display='none';e.style.display='block';e.textContent=msg;}}apply();}})();",
+        "(function(){{var s=document.getElementById('spinner');var e=document.getElementById('error');if(s)s.style.display='none';if(e){{e.style.display='block';e.textContent={};}}}})();",
         serde_json::to_string(message).unwrap_or_else(|_| {
             "\"Server failed to start. Please restart the app.\"".to_string()
         })
@@ -1129,10 +1123,16 @@ fn navigate_initial(handle: &tauri::AppHandle, base_url: &str) {
     let Some(window) = handle.get_webview_window("main") else {
         return;
     };
-    let view = take_launch_view(handle);
-    let url = navigation_url(base_url, view.as_deref());
+    let Some(target) = handle.try_state::<LaunchTarget>() else {
+        return;
+    };
+    let Ok(mut target_guard) = target.0.lock() else {
+        return;
+    };
+    let url = navigation_url(base_url, target_guard.as_deref());
     if let Ok(parsed) = tauri::Url::parse(&url) {
         if window.navigate(parsed).is_ok() {
+            target_guard.take();
             *state = true;
         }
     }

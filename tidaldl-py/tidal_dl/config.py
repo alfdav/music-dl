@@ -1258,6 +1258,10 @@ class Tidal(BaseConfig[ModelToken]):
         refresh_token = _nonempty_secret(getattr(self.session, "refresh_token", None))
         if key_index < 0 or not refresh_token:
             return None
+        with _token_fresh_lock:
+            return self._lossless_fallback_locked(media, key_index, refresh_token)
+
+    def _lossless_fallback_locked(self, media: object, key_index: int, refresh_token: str) -> object | None:
         for attempt in (0, 1):
             session = getattr(self, "_web_lossless_session", None)
             expiry = getattr(session, "expiry_time", None) if session is not None else None
@@ -1290,6 +1294,8 @@ class Tidal(BaseConfig[ModelToken]):
                     ):
                         return None
                 except _FALLBACK_ERRORS:
+                    return None
+                if _nonempty_secret(getattr(self.session, "refresh_token", None)) != refresh_token:
                     return None
                 self._web_lossless_session = session
                 self._web_lossless_refresh = refresh_token

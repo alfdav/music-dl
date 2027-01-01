@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import sys
 import tempfile
 from pathlib import Path
@@ -27,16 +28,11 @@ CD_TRACK_ID = "2317867"  # Rammstein - Mein Herz brennt (16-bit/44.1 kHz)
 LOSSLESS_LABELS = {"LOSSLESS", "HI_RES", "HI_RES_LOSSLESS"}
 
 
-class _NoopLogger:
-    def debug(self, *_a, **_k): pass
-    def info(self, *_a, **_k): pass
-    def warning(self, *_a, **_k): pass
-    def error(self, *_a, **_k): pass
-    def exception(self, *_a, **_k): pass
-
-
 def _stream_info(tidal: Tidal, track_id: str, out_dir: str) -> dict[str, object]:
-    dl = Download(tidal, out_dir, _NoopLogger())
+    logger = logging.getLogger("check_oauth_quality")
+    logger.addHandler(logging.NullHandler())
+    logger.propagate = False
+    dl = Download(tidal, out_dir, logger)
     media = tidal.session.track(track_id)
     manifest, file_extension, _extract, stream = dl._get_stream_info(
         media, quality_audio=Quality.hi_res_lossless
